@@ -136,6 +136,50 @@ The tool spawns `tmux display-popup -E` as a detached process and returns as soo
 
 ---
 
+## `ask_user` tool
+
+### Configuration
+
+```json
+{
+  "ask_user": {
+    "enabled": true
+  }
+}
+```
+
+- `enabled` (`boolean`, default `false`) — makes the tool available to the model. Set it in global or trusted project configuration.
+
+### Tool usage
+
+The model can use `ask_user` when a consequential or ambiguous decision is yours to make. Enable it with [`ask_user.enabled`](#configuration-3). In the TUI, the form replaces the input editor and pauses the agent until you finish.
+
+Each question gets its own tab: `single` (default) picks one option, `multi` picks any number, `preview` picks one with a scrollable inline preview, and `text` accepts a multiline answer. Choice questions also let you type your own answer. A recommended option is marked, not preselected.
+
+| Context | Keys | Action |
+| --- | --- | --- |
+| Form navigation | Tab / Shift+Tab | Switch tabs, wrapping at either end. |
+| Form navigation | ↑ / ↓ or `k` / `j` | Move the highlight up / down. |
+| Form navigation | `gg` / `G` | Jump to the first / last item. |
+| Choice question | Enter | Select and advance on `single` or `preview`; advance without toggling on `multi`. |
+| Choice question | Space | Toggle the highlighted option without advancing. |
+| Choice question | 1–9 | Select and advance on `single` or `preview`; toggle without advancing on `multi`. |
+| Preview question | Ctrl+U / Ctrl+D | Scroll the preview. |
+| Question navigation | `n` / Shift+N | Add a note to the highlighted supplied option / the whole question. |
+| Question navigation | `d` | Toggle defer. Deferring clears the answer, keeps notes, and advances. |
+| Editor | Enter; Shift+Enter | Save; insert a newline. |
+| Editor | Tab / Shift+Tab; Esc | Keep the draft and switch tabs; go back with the draft intact. |
+| Review | Enter; 1–3 | Run the highlighted action; digits only move the highlight. |
+| Form navigation | Esc / `q` / Ctrl+C | Cancel; press twice if the form has answers or notes. |
+
+On **Review**, choose **Submit** (partial answers are fine), **Elaborate** (ask the model to address your notes first), or **Cancel** (stop the run; no answers are returned and nothing is approved).
+
+An `answered` question returns your selection or text. A `skipped` question leaves the choice to the model, which should prefer a recommendation and tell you what it chose. A `deferred` question stays undecided: the model should continue only independent work and ask about it in chat at the end of the turn. With **Elaborate**, questions with notes are marked `needs_clarification`: the model should address the notes and re-ask only unresolved questions.
+
+Outside the TUI (for example, print or RPC mode), no form opens. The tool returns a cancelled result listing all questions and options so the model can ask you in chat.
+
+---
+
 ## `multiverse` — user-defined subagents
 
 Register your own subagent definitions alongside the bundled `explorer`, `fixer`, and `visualizer`. A user-defined agent is a subagent definition markdown file that you own; once discovered, it is offered to the parent and spawned exactly like a bundled one.

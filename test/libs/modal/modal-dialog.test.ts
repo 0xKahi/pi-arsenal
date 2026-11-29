@@ -156,6 +156,142 @@ describe('ModalDialog height policies', () => {
   });
 });
 
+describe('ModalDialog dismissal requests', () => {
+  test('veto keeps the dialog open and does not complete', () => {
+    const inputs: string[] = [];
+    const completed: string[] = [];
+    let requests = 0;
+    const dialog = new ModalDialog(tui, theme, keybindings, {
+      tabs: [makeTab([], inputs)],
+      navigation: new VimNavigationScheme(),
+      cancelValue: 'closed',
+      onDismissRequest: () => {
+        requests++;
+        return false;
+      },
+      onComplete: result => completed.push(result),
+    });
+
+    dialog.handleInput('\x1b');
+    dialog.handleInput('x');
+    expect(requests).toBe(1);
+    expect(completed).toEqual([]);
+    expect(inputs).toEqual(['x']);
+  });
+
+  test('allow completes with the cancel value', () => {
+    const completed: string[] = [];
+    const dialog = new ModalDialog(tui, theme, keybindings, {
+      tabs: [makeTab([], [])],
+      navigation: new VimNavigationScheme(),
+      cancelValue: 'closed',
+      onDismissRequest: () => true,
+      onComplete: result => completed.push(result),
+    });
+
+    dialog.handleInput('\x1b');
+    expect(completed).toEqual(['closed']);
+  });
+
+  test('pops an open layer without consulting the hook', () => {
+    let requests = 0;
+    const completed: string[] = [];
+    const dialog = new ModalDialog(tui, theme, keybindings, {
+      tabs: [makeTab([], [], context => context.pushLayer(new RecordingLayer()))],
+      navigation: new VimNavigationScheme(),
+      cancelValue: 'closed',
+      onDismissRequest: () => {
+        requests++;
+        return true;
+      },
+      onComplete: result => completed.push(result),
+    });
+
+    dialog.handleInput('\x1b');
+    expect(dialog.render(30)).toContain('tab');
+    expect(requests).toBe(0);
+    expect(completed).toEqual([]);
+  });
+});
+
+describe('ModalDialog tab selection', () => {
+  test('wraps in both directions, including deltas larger than the tab count', () => {
+    const dialog = new ModalDialog(tui, theme, keybindings, {
+      tabs: [makeTab([], []), makeTab([], []), makeTab([], [])],
+      cancelValue: undefined,
+      onComplete: () => {},
+    });
+
+    dialog.moveTab(-1);
+    expect(dialog.activeIndex).toBe(2);
+    dialog.moveTab(1);
+    expect(dialog.activeIndex).toBe(0);
+    dialog.moveTab(-5);
+    expect(dialog.activeIndex).toBe(1);
+    dialog.moveTab(5);
+    expect(dialog.activeIndex).toBe(0);
+  });
+
+  test('blurs the old tab layer and focuses the new tab layer on each switch', () => {
+    const first = new RecordingLayer();
+    const second = new RecordingLayer();
+    const dialog = new ModalDialog(tui, theme, keybindings, {
+      tabs: [makeTab([], [], context => context.pushLayer(first)), makeTab([], [], context => context.pushLayer(second))],
+      cancelValue: undefined,
+      onComplete: () => {},
+    });
+
+    dialog.focused = true;
+    expect(first.focused).toBe(true);
+    expect(second.focused).toBe(false);
+    dialog.selectTab(1);
+    expect(first.focused).toBe(false);
+    expect(second.focused).toBe(true);
+    dialog.moveTab(-1);
+    expect(first.focused).toBe(true);
+    expect(second.focused).toBe(false);
+  });
+
+  test('activates the initial tab after attachment, and activates again only on tab changes', () => {
+    const events: string[] = [];
+    let initialContext: ModalTabContext | undefined;
+    const dialog = new ModalDialog(tui, theme, keybindings, {
+      tabs: [
+        { ...makeTab([], [], () => events.push('attach 0')), onActivate: () => events.push('activate 0') },
+        {
+          ...makeTab([], [], context => {
+            events.push('attach 1');
+            initialContext = context;
+          }),
+          onActivate: () => {
+            events.push('activate 1');
+            initialContext?.pushLayer(new RecordingLayer());
+          },
+        },
+        { ...makeTab([], [], () => events.push('attach 2')), onActivate: () => events.push('activate 2') },
+      ],
+      initialTabIndex: 1,
+      cancelValue: undefined,
+      onComplete: () => {},
+    });
+
+    expect(events).toEqual(['attach 0', 'attach 1', 'attach 2', 'activate 1']);
+    expect(dialog.render(30)).toContain('layer');
+    dialog.handleInput('\x1b'); // Pop the initial editor before using shell tab keys.
+    events.length = 0;
+
+    dialog.handleInput('\t');
+    dialog.handleInput('\x1b[Z');
+    dialog.moveTab(1);
+    dialog.selectTab(0);
+    dialog.selectTab(0);
+    dialog.selectTab(-1);
+    dialog.selectTab(3);
+    expect(events).toEqual(['activate 2', 'activate 1', 'activate 2', 'activate 0']);
+    expect(dialog.activeIndex).toBe(0);
+  });
+});
+
 describe('ModalDialog layer input routing', () => {
   test('normal layers retain Vim navigation-first behavior', () => {
     const actions: NavigationAction[] = [];

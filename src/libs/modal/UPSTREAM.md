@@ -41,3 +41,13 @@ This copy adds a generic modal-layer enhancement that must be mirrored into pi-q
 - Shared routing/focus coverage in `test/libs/modal/modal-dialog.test.ts`.
 
 When syncing either direction, port these contracts and tests together; do not overwrite this behavior with an older pi-qol modal directory.
+
+## Pending upstream enhancement: blocked status, dismissal, and tab activation
+
+These local adaptations are opt-in and should be mirrored into pi-qol before the next vendor refresh:
+
+- `presentModal` forwards the optional host `blocked` status to `ui.custom` in both inline and overlay layouts.
+- `ModalDialogOptions.onDismissRequest` can veto dismissal after the shell has confirmed there is no active layer to pop.
+- `ModalDialog.moveTab(delta)` wraps, and `selectTab(index)` ignores invalid or unchanged indexes. Both share the keyboard tab-switch path and call the optional `ModalTab.onActivate()` on a change. The initial tab also receives the callback after all tabs are attached.
+
+Port the presenter and dialog regression tests with these contracts.

@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { ConfigLoader, type ConfigResolver } from '../../src/config/config-loader';
+import { ConfigPartialSchema, ConfigSchema } from '../../src/schemas/config.schema';
 
 const createCtx = (trusted: boolean, cwd: string) => ({
   cwd,
@@ -35,6 +36,7 @@ describe('ConfigLoader', () => {
     const result = ConfigLoader.load(createCtx(false, tmpDir), createResolver());
     expect(result.success).toBe(true);
     if (!result.success) return;
+    expect(result.config.ask_user).toEqual({ enabled: false });
     expect(result.config.tmux_popup).toEqual({
       enabled: false,
       width: 50,
@@ -121,6 +123,43 @@ describe('ConfigLoader', () => {
     expect(result.error).toContain('layout');
     expect(result.error).toContain('inline');
     expect(result.error).toContain('overlay');
+  });
+
+  it('rejects a non-boolean ask_user.enabled', () => {
+    writeFileSync(globalPath, JSON.stringify({ ask_user: { enabled: 'true' } }));
+
+    const result = ConfigLoader.load(createCtx(false, tmpDir), createResolver(globalPath));
+    expect(result.success).toBe(false);
+    if (result.success) return;
+    expect(result.error).toContain('"ask_user"');
+    expect(result.error).toContain('"enabled"');
+    expect(result.error).toContain('expected boolean');
+  });
+
+  it('lets a trusted project enable ask_user over a global false', () => {
+    writeFileSync(globalPath, JSON.stringify({ ask_user: { enabled: false } }));
+    writeFileSync(projectPath, JSON.stringify({ ask_user: { enabled: true } }));
+    const loader = new ConfigLoader();
+
+    const result = loader.initializeConfig(createCtx(true, tmpDir), createResolver(globalPath, projectPath));
+    expect(result.success).toBe(true);
+    expect(loader.getAskUser().enabled).toBe(true);
+  });
+
+  it('ignores ask_user settings in an untrusted project', () => {
+    writeFileSync(projectPath, JSON.stringify({ ask_user: { enabled: true } }));
+
+    const result = ConfigLoader.load(createCtx(false, tmpDir), createResolver(undefined, projectPath));
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.config.ask_user.enabled).toBe(false);
+  });
+
+  it('accepts the README ask_user configuration example', () => {
+    const readme = readFileSync(new URL('../../README.md', import.meta.url), 'utf8');
+    const example = readme.split('## `ask_user` tool')[1]?.match(/```json\s*([\s\S]*?)```/)?.[1];
+    const partial = ConfigPartialSchema.parse(JSON.parse(example ?? ''));
+    expect(ConfigSchema.parse(partial).ask_user.enabled).toBe(true);
   });
 
   it('fails when dimensions are out of bounds', () => {
@@ -299,8 +338,14 @@ describe('ConfigLoader', () => {
   });
 
   it('deep-merges prototype-like preset and agent names without polluting prototypes', () => {
-    writeFileSync(globalPath, '{"multiverse":{"presets":{"constructor":{"constructor":{"provider":"global"}},"__proto__":{"fixer":{"provider":"ignored"}}}}}');
-    writeFileSync(projectPath, '{"multiverse":{"presets":{"constructor":{"constructor":{"modelId":"project"}},"__proto__":{"fixer":{"modelId":"ignored"}}}}}');
+    writeFileSync(
+      globalPath,
+      '{"multiverse":{"presets":{"constructor":{"constructor":{"provider":"global"}},"__proto__":{"fixer":{"provider":"ignored"}}}}}',
+    );
+    writeFileSync(
+      projectPath,
+      '{"multiverse":{"presets":{"constructor":{"constructor":{"modelId":"project"}},"__proto__":{"fixer":{"modelId":"ignored"}}}}}',
+    );
 
     const result = ConfigLoader.load(createCtx(true, tmpDir), createResolver(globalPath, projectPath));
     expect(result.success).toBe(true);

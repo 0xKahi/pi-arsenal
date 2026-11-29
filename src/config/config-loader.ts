@@ -42,6 +42,10 @@ export class ConfigLoader implements ConfigProvider {
     return this.config.p2p_council;
   }
 
+  public getAskUser(): Config['ask_user'] {
+    return this.config.ask_user;
+  }
+
   public getTmuxPopup(): Config['tmux_popup'] {
     return this.config.tmux_popup;
   }
@@ -123,6 +127,10 @@ export class ConfigLoader implements ConfigProvider {
   private static mergeConfig(base: Config, override: ConfigPartial): Config {
     return {
       ...base,
+      ask_user: {
+        ...base.ask_user,
+        ...override.ask_user,
+      },
       tmux_popup: {
         ...base.tmux_popup,
         ...override.tmux_popup,
