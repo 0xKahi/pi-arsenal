@@ -82,5 +82,7 @@ export interface ModalTab {
   hints(): Hint[];
   /** Receive shell services; called once when the dialog is constructed. */
   attach?(context: ModalTabContext): void;
+  /** Called when this tab becomes active, including initially after all tabs are attached. */
+  onActivate?(): void;
   invalidate?(): void;
 }

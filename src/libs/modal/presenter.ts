@@ -20,11 +20,18 @@ export type ModalComponentFactory<TResult> = (
  * host-specific overlay options, preventing consumers from configuring only
  * one half of an inline/overlay layout.
  */
-export function presentModal<TResult>(ui: ExtensionUIContext, layout: ModalLayout, factory: ModalComponentFactory<TResult>): Promise<TResult> {
+export function presentModal<TResult>(
+  ui: ExtensionUIContext,
+  layout: ModalLayout,
+  factory: ModalComponentFactory<TResult>,
+  options?: Pick<NonNullable<Parameters<ExtensionUIContext['custom']>[1]>, 'blocked'>,
+): Promise<TResult> {
   const frame: ModalFrame = layout === 'overlay' ? 'bordered' : 'inline';
-  const options =
+  const blockedOptions = options?.blocked === undefined ? undefined : { blocked: options.blocked };
+  const customOptions =
     layout === 'overlay'
       ? {
+          ...blockedOptions,
           overlay: true,
           overlayOptions: {
             anchor: 'center' as const,
@@ -32,7 +39,7 @@ export function presentModal<TResult>(ui: ExtensionUIContext, layout: ModalLayou
             margin: 1,
           },
         }
-      : undefined;
+      : blockedOptions;
 
-  return ui.custom((tui, theme, keybindings, done) => factory(tui, theme, keybindings, done, frame), options);
+  return ui.custom((tui, theme, keybindings, done) => factory(tui, theme, keybindings, done, frame), customOptions);
 }

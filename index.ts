@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { ConfigLoader } from './src/config/config-loader.ts';
+import { registerAskUser } from './src/extensions/ask-user/ask-user.extension.ts';
 import { registerMultiverse } from './src/extensions/multiverse/multiverse.extension.ts';
 import { registerP2pCouncil } from './src/extensions/p2p-council/p2p-council.extension.ts';
 import { registerTmuxPopup } from './src/extensions/tmux-popup/tmux-popup.extension.ts';
@@ -7,8 +8,8 @@ import { registerTmuxPopup } from './src/extensions/tmux-popup/tmux-popup.extens
 export default function piArsenalExtension(pi: ExtensionAPI): void {
   const config = new ConfigLoader();
 
-  // Keep config initialization registered before registerP2pCouncil: Pi invokes handlers in
-  // registration order, and the p2p session-start reconcile reads the initialized config.
+  // Pi invokes session_start handlers in registration order. Initialize config before the
+  // feature handlers below so their activation checks read the current session's settings.
   pi.on('session_start', (_event, ctx) => {
     const result = config.initializeConfig(ctx);
     if (!result.success) {
@@ -20,5 +21,7 @@ export default function piArsenalExtension(pi: ExtensionAPI): void {
 
   registerTmuxPopup(pi, { config });
   registerP2pCouncil(pi, { config });
+  registerAskUser(pi, { config });
+  // Multiverse applies its child-session tool allowlist after feature activation.
   registerMultiverse(pi, { config });
 }

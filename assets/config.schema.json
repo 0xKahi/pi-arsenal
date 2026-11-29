@@ -8,6 +8,18 @@
     "$schema": {
       "type": "string"
     },
+    "ask_user": {
+      "default": {
+        "enabled": false
+      },
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "type": "boolean"
+        }
+      }
+    },
     "tmux_popup": {
       "default": {
         "enabled": false,

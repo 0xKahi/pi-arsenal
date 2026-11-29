@@ -10,8 +10,8 @@
  *   2. Tab/Shift+Tab cycles tabs (wrapping, scheme reset).
  *   3. The navigation scheme maps a key to a semantic action; `dismiss` pops
  *      the active tab's top layer, or completes the dialog with the cancel
- *      value when no layer is open. Other actions go to the top layer, or the
- *      active tab when no layer is open.
+ *      value when no layer is open, unless the dismiss request is vetoed.
+ *      Other actions go to the top layer, or the active tab when no layer is open.
  *   4. Unhandled raw keys go to the top layer, else the filter input, else
  *      the active tab.
  */
@@ -50,6 +50,8 @@ export interface ModalDialogOptions<TResult> {
   filter?: ModalDialogFilterOptions;
   /** Value passed to `onComplete` when the dialog is dismissed. */
   cancelValue: TResult;
+  /** Return false to keep the dialog open when dismissal has no layer to pop. */
+  onDismissRequest?: () => boolean;
   onComplete: (result: TResult) => void;
 }
 
@@ -87,6 +89,8 @@ export class ModalDialog<TResult> implements Component, Focusable {
       this.filterInput.focused = this._focused;
       this.applyQuery(this.filterInput.getValue());
     }
+
+    this.activeTab.onActivate?.();
   }
 
   public get focused(): boolean {
@@ -107,6 +111,26 @@ export class ModalDialog<TResult> implements Component, Focusable {
 
   public get activeIndex(): number {
     return this.activeTabIndex;
+  }
+
+  /** Move by an integer number of tabs, wrapping at either end. */
+  public moveTab(delta: number): void {
+    const count = this.options.tabs.length;
+    const index = (this.activeTabIndex + (delta % count) + count) % count;
+    this.selectTab(index);
+  }
+
+  /** Select a tab by index. Invalid indexes and the active index are ignored. */
+  public selectTab(index: number): void {
+    if (!Number.isInteger(index) || index < 0 || index >= this.options.tabs.length || index === this.activeTabIndex) return;
+
+    const previousLayer = this.topLayer();
+    this.activeTabIndex = index;
+    if (previousLayer?.focused !== undefined) previousLayer.focused = false;
+    this.syncLayerFocus();
+    this.scheme.reset();
+    this.activeTab.onActivate?.();
+    this.tui.requestRender();
   }
 
   public invalidate(): void {
@@ -134,11 +158,11 @@ export class ModalDialog<TResult> implements Component, Focusable {
 
     if (this.options.tabs.length > 1) {
       if (matchesKey(data, Key.shift('tab'))) {
-        this.switchTab(-1);
+        this.moveTab(-1);
         return;
       }
       if (this.keybindings.matches(data, 'tui.input.tab') || matchesKey(data, Key.tab)) {
-        this.switchTab(1);
+        this.moveTab(1);
         return;
       }
     }
@@ -185,18 +209,9 @@ export class ModalDialog<TResult> implements Component, Focusable {
 
   // === Input routing internals ===
 
-  private switchTab(direction: -1 | 1): void {
-    const previousLayer = this.topLayer();
-    const count = this.options.tabs.length;
-    this.activeTabIndex = (((this.activeTabIndex + direction) % count) + count) % count;
-    if (previousLayer?.focused !== undefined) previousLayer.focused = false;
-    this.syncLayerFocus();
-    this.scheme.reset();
-    this.tui.requestRender();
-  }
-
   private dismiss(): void {
     if (this.popLayer(this.activeTab)) return;
+    if (this.options.onDismissRequest?.() === false) return;
     this.options.onComplete(this.options.cancelValue);
   }
 

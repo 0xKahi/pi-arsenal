@@ -25,7 +25,7 @@ function plainTheme(): Theme {
   } as Theme;
 }
 
-function render(component: { render(width: number): string[] }, width = 80): string[] {
+function render(component: { render(width: number): readonly string[] }, width = 80): readonly string[] {
   return component.render(width);
 }
 

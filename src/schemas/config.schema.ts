@@ -1,10 +1,12 @@
 import { z } from 'zod';
+import { AskUserConfigPartialSchema, AskUserConfigSchema } from './ask-user.config.schema';
 import { MultiverseConfigPartialSchema, MultiverseConfigSchema } from './multiverse.config.schema';
 import { P2pCouncilConfigPartialSchema, P2pCouncilConfigSchema } from './p2p-council.config.schema';
 import { TmuxPopupConfigPartialSchema, TmuxPopupConfigSchema } from './tmux-popup.config.schema';
 
 export const ConfigSchema = z.object({
   $schema: z.string().optional(),
+  ask_user: AskUserConfigSchema.default({ enabled: false }),
   tmux_popup: TmuxPopupConfigSchema.default({
     enabled: false,
     width: 50,
@@ -35,6 +37,7 @@ export type Config = z.infer<typeof ConfigSchema>;
  */
 export const ConfigPartialSchema = z.object({
   $schema: z.string().optional(),
+  ask_user: AskUserConfigPartialSchema.optional(),
   tmux_popup: TmuxPopupConfigPartialSchema.optional(),
   p2p_council: P2pCouncilConfigPartialSchema.optional(),
   multiverse: MultiverseConfigPartialSchema.optional(),
