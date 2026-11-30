@@ -1,4 +1,5 @@
 import type { ExtensionContext, Theme } from '@earendil-works/pi-coding-agent';
+import { createModalVim } from '../../../libs/mini-vim';
 import type { ModalComponentFactory, ModalLayout, ModalTab, ModalTabContext } from '../../../libs/modal';
 import { ListTab, ModalDialog, presentModal, VimNavigationScheme } from '../../../libs/modal';
 import type { P2pCouncilState } from '../p2p-council-state';
@@ -11,16 +12,18 @@ export type CouncilListItem = { kind: 'council'; entry: CouncilRegistryEntry } |
 export type P2pCouncilModalResult = { action: 'close' };
 
 /**
- * Build the (pure, host-independent) dialog factory for the council list view.
+ * Build the dialog factory for the council list view.
  * Council details and council creation are pushed layers, so the configured modal
  * presentation remains mounted for the full interaction.
  */
 export function buildCouncilModalFactory(
   state: P2pCouncilState,
   liveCouncils: readonly CouncilRegistryEntry[],
+  { cwd, onConfigError }: { cwd: string; onConfigError?: (message: string) => void },
   onConnectionChange?: (connected: boolean) => void,
 ): ModalComponentFactory<P2pCouncilModalResult> {
   return (tui, theme, keybindings, done, frame) => {
+    const vim = createModalVim({ tui, theme, cwd, onConfigError });
     let tabContext: ModalTabContext | undefined;
     const closeModal = () => done({ action: 'close' });
     const items: CouncilListItem[] = [...liveCouncils.map(entry => ({ kind: 'council' as const, entry })), { kind: 'create' as const }];
@@ -32,13 +35,14 @@ export function buildCouncilModalFactory(
       emptyMessage: 'No councils registered yet - select "create new"',
       onConfirm: item => {
         if (item.kind === 'create') {
-          tabContext?.pushLayer(new CreateCouncilLayer(theme, tui, state, closeModal, onConnectionChange, tabContext));
+          tabContext?.pushLayer(new CreateCouncilLayer(theme, tui, vim, state, closeModal, onConnectionChange, tabContext));
           return;
         }
         tabContext?.pushLayer(
           new CouncilDetailLayer(
             theme,
             tui,
+            vim,
             item.entry,
             state,
             () => tui.requestRender(),
@@ -66,7 +70,7 @@ export function buildCouncilModalFactory(
       },
     };
 
-    return new ModalDialog<P2pCouncilModalResult>(tui, theme, keybindings, {
+    const dialog = new ModalDialog<P2pCouncilModalResult>(tui, theme, keybindings, {
       tabs: [tab],
       navigation: new VimNavigationScheme(),
       frame,
@@ -77,6 +81,13 @@ export function buildCouncilModalFactory(
       },
       cancelValue: { action: 'close' },
       onComplete: done,
+    });
+    return Object.assign(dialog, {
+      dispose() {
+        vim.disposeAll();
+        // A pending submit can still change the layer stack after the host closes the dialog.
+        dialog.focused = false;
+      },
     });
   };
 }
@@ -100,5 +111,9 @@ export async function openP2pCouncilModal(
   onConnectionChange?: (connected: boolean) => void,
 ): Promise<P2pCouncilModalResult> {
   const liveCouncils = await listLiveCouncils(registry);
-  return presentModal(ctx.ui, layout, buildCouncilModalFactory(state, liveCouncils, onConnectionChange));
+  return presentModal(
+    ctx.ui,
+    layout,
+    buildCouncilModalFactory(state, liveCouncils, { cwd: ctx.cwd, onConfigError: message => ctx.ui.notify(message, 'warning') }, onConnectionChange),
+  );
 }

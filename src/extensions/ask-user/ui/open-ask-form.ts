@@ -1,4 +1,5 @@
 import type { Component, Focusable } from '@earendil-works/pi-tui';
+import { createModalVim } from '../../../libs/mini-vim';
 import { ModalDialog, presentModal } from '../../../libs/modal';
 import { AskUserFormState } from '../state/form-state';
 import { ASK_USER_TOOL_NAME } from '../types';
@@ -24,12 +25,14 @@ export const openAskForm: OpenAskForm = async (ctx, form, signal) => {
       ctx.ui,
       'inline',
       (tui, theme, keybindings, done, frame) => {
+        const vim = createModalVim({ tui, theme, cwd: ctx.cwd, onConfigError: msg => ctx.ui.notify(msg, 'warning') });
         let finished = false;
         let dismissRequested = false;
         const finish = (outcome: AskFormResult['outcome']) => {
           if (finished) return;
           finished = true;
           removeAbortListener();
+          vim.disposeAll();
           done({ outcome, state });
         };
 
@@ -47,7 +50,7 @@ export const openAskForm: OpenAskForm = async (ctx, form, signal) => {
           finish,
         };
 
-        const tabs = form.questions.map((_, index) => new QuestionTab(host, index, { tui, theme }));
+        const tabs = form.questions.map((_, index) => new QuestionTab(host, index, { tui, theme, vim }));
         const dialog = new ModalDialog<'cancel'>(tui, theme, keybindings, {
           tabs: [...tabs, new ReviewTab(host, { theme })],
           navigation: new AskNavigationScheme(),
@@ -65,9 +68,10 @@ export const openAskForm: OpenAskForm = async (ctx, form, signal) => {
           onComplete: finish,
         });
 
-        const component: Component & Focusable = {
+        const component: Component & Focusable & { dispose(): void } = {
           render: width => dialog.render(width),
           invalidate: () => dialog.invalidate(),
+          dispose: () => vim.disposeAll(),
           get focused() {
             return dialog.focused;
           },

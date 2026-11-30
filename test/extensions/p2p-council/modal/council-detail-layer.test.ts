@@ -2,18 +2,14 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Theme } from '@earendil-works/pi-coding-agent';
-import { visibleWidth } from '@earendil-works/pi-tui';
-import type { ModalLayer } from '../../../../src/libs/modal';
+import { type TUI, visibleWidth } from '@earendil-works/pi-tui';
 import { CouncilDetailLayer } from '../../../../src/extensions/p2p-council/modal/council-detail-layer';
 import { P2pCouncilState, type P2pCouncilStateDeps } from '../../../../src/extensions/p2p-council/p2p-council-state';
 import { CouncilRegistry } from '../../../../src/extensions/p2p-council/registry.util';
+import { createModalVim, type ModalVim } from '../../../../src/libs/mini-vim';
+import type { ModalLayer } from '../../../../src/libs/modal';
 import { PathUtil } from '../../../../src/utils/path.util';
-
-const theme = {
-  fg: (_color: string, text: string) => text,
-  bold: (text: string) => text,
-} as Theme;
+import { createFakeVimTui, miniVimTestTheme, withIsolatedVimConfig } from '../../../libs/mini-vim-test-support';
 
 function makeDeps(overrides: Partial<P2pCouncilStateDeps> & { name: string; registry: CouncilRegistry }): P2pCouncilStateDeps {
   return {
@@ -27,17 +23,6 @@ function makeDeps(overrides: Partial<P2pCouncilStateDeps> & { name: string; regi
     notify: () => {},
     onChange: () => {},
     ...overrides,
-  };
-}
-
-function makeTui() {
-  let renders = 0;
-  return {
-    terminal: { rows: 24 },
-    requestRender: () => renders++,
-    get renders() {
-      return renders;
-    },
   };
 }
 
@@ -61,16 +46,29 @@ function makeTabContext() {
 }
 
 describe('CouncilDetailLayer', () => {
+  let isolated: ReturnType<typeof withIsolatedVimConfig>;
+  let tui: TUI;
+  let vim: ModalVim;
+  let renders: number;
   let dir: string;
   let registry: CouncilRegistry;
   const created: P2pCouncilState[] = [];
 
   beforeEach(() => {
+    isolated = withIsolatedVimConfig();
+    ({ tui } = createFakeVimTui());
+    renders = 0;
+    tui.requestRender = () => {
+      renders++;
+    };
+    vim = createModalVim({ tui, theme: miniVimTestTheme, cwd: isolated.cwd });
     dir = mkdtempSync(join(tmpdir(), 'p2p-detail-'));
     registry = new CouncilRegistry(PathUtil.findFile(dir));
   });
 
   afterEach(() => {
+    vim.disposeAll();
+    isolated.restore();
     for (const state of created) state.dispose();
     created.length = 0;
     rmSync(dir, { recursive: true, force: true });
@@ -92,8 +90,7 @@ describe('CouncilDetailLayer', () => {
     await Bun.sleep(20);
 
     const viewer = spawn('viewer'); // not a member of the council
-    const tui = makeTui();
-    const layer = new CouncilDetailLayer(theme, tui as never, entry, viewer, () => {});
+    const layer = new CouncilDetailLayer(miniVimTestTheme, tui, vim, entry, viewer, () => {});
     expect(layer.render(60, undefined).join('\n')).toContain('Loading...');
 
     await Bun.sleep(50);
@@ -114,8 +111,7 @@ describe('CouncilDetailLayer', () => {
     const entry = registry.read('own-council');
     if (!entry) throw new Error('missing entry');
 
-    const tui = makeTui();
-    const layer = new CouncilDetailLayer(theme, tui as never, entry, host, () => {});
+    const layer = new CouncilDetailLayer(miniVimTestTheme, tui, vim, entry, host, () => {});
     await Bun.sleep(10);
 
     expect(layer.hints()).toEqual([['Enter', 'Disconnect']]);
@@ -136,7 +132,7 @@ describe('CouncilDetailLayer', () => {
     const entry = registry.read('wrapped-council');
     if (!entry) throw new Error('missing entry');
 
-    const layer = new CouncilDetailLayer(theme, makeTui() as never, entry, host, () => {});
+    const layer = new CouncilDetailLayer(miniVimTestTheme, tui, vim, entry, host, () => {});
     await Bun.sleep(10);
 
     const rendered = layer.render(28, undefined);
@@ -153,15 +149,14 @@ describe('CouncilDetailLayer', () => {
     const clientA = spawn('client-a');
     await clientA.joinCouncil(entry);
 
-    const tui = makeTui();
-    const layer = new CouncilDetailLayer(theme, tui as never, entry, host, () => {});
+    const layer = new CouncilDetailLayer(miniVimTestTheme, tui, vim, entry, host, () => {});
     await Bun.sleep(10);
     expect(layer.render(60, undefined).join('\n')).toContain('Clients (1):');
-    const priorRenders = tui.renders;
+    const priorRenders = renders;
 
     const clientB = spawn('client-b');
     await clientB.joinCouncil(entry);
-    expect(tui.renders).toBeGreaterThan(priorRenders);
+    expect(renders).toBeGreaterThan(priorRenders);
     expect(layer.render(60, undefined).join('\n')).toContain('Clients (2):');
     expect(layer.render(60, undefined).join('\n')).toContain('client-b');
 
@@ -183,12 +178,12 @@ describe('CouncilDetailLayer', () => {
     if (!entry) throw new Error('missing entry');
 
     const client = spawn('client-a');
-    const tui = makeTui();
     const connectionChanges: boolean[] = [];
     const tabContext = makeTabContext();
     const layer = new CouncilDetailLayer(
-      theme,
-      tui as never,
+      miniVimTestTheme,
+      tui,
+      vim,
       entry,
       client,
       () => {},
@@ -226,7 +221,7 @@ describe('CouncilDetailLayer', () => {
 
     const client = spawn('fixer');
     const tabContext = makeTabContext();
-    const layer = new CouncilDetailLayer(theme, makeTui() as never, entry, client, () => {}, undefined, tabContext.context);
+    const layer = new CouncilDetailLayer(miniVimTestTheme, tui, vim, entry, client, () => {}, undefined, tabContext.context);
     await Bun.sleep(10);
 
     layer.handleNavigation('confirm');
@@ -251,8 +246,9 @@ describe('CouncilDetailLayer', () => {
     const connectionChanges: boolean[] = [];
     const tabContext = makeTabContext();
     const layer = new CouncilDetailLayer(
-      theme,
-      makeTui() as never,
+      miniVimTestTheme,
+      tui,
+      vim,
       entry,
       client,
       () => {},
@@ -265,7 +261,10 @@ describe('CouncilDetailLayer', () => {
     await Bun.sleep(10);
     expect(tabContext.depth()).toBe(1);
 
-    // The dialog shell maps Esc on a pushed layer to popLayer().
+    // The dialog shell pops the layer only when its Esc hook returns false.
+    expect(tabContext.top()?.handleEscape?.()).toBe(true);
+    expect(tabContext.depth()).toBe(1);
+    expect(tabContext.top()?.handleEscape?.()).toBe(false);
     tabContext.context.popLayer();
     await Bun.sleep(20);
 
@@ -281,12 +280,12 @@ describe('CouncilDetailLayer', () => {
     const entry = registry.read('disconnect-council');
     if (!entry) throw new Error('missing entry');
 
-    const tui = makeTui();
     const connectionChanges: boolean[] = [];
     const tabContext = makeTabContext();
     const layer = new CouncilDetailLayer(
-      theme,
-      tui as never,
+      miniVimTestTheme,
+      tui,
+      vim,
       entry,
       host,
       () => {},
@@ -306,12 +305,12 @@ describe('CouncilDetailLayer', () => {
 
   test('a failed join does not report a connection transition', async () => {
     const viewer = spawn('failed-join-viewer');
-    const tui = makeTui();
     const connectionChanges: boolean[] = [];
     const tabContext = makeTabContext();
     const layer = new CouncilDetailLayer(
-      theme,
-      tui as never,
+      miniVimTestTheme,
+      tui,
+      vim,
       { name: 'missing-council', port: 1, hostPid: process.pid, createdAt: new Date().toISOString(), token: 'test-token' },
       viewer,
       () => {},
@@ -333,10 +332,10 @@ describe('CouncilDetailLayer', () => {
 
   test('an unreachable council renders an error instead of hanging', async () => {
     const viewer = spawn('viewer');
-    const tui = makeTui();
     const layer = new CouncilDetailLayer(
-      theme,
-      tui as never,
+      miniVimTestTheme,
+      tui,
+      vim,
       { name: 'ghost-council', port: 1, hostPid: process.pid, createdAt: new Date().toISOString(), token: 'test-token' },
       viewer,
       () => {},

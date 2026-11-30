@@ -1,5 +1,6 @@
 import type { Theme } from '@earendil-works/pi-coding-agent';
 import { type TUI, wrapTextWithAnsi } from '@earendil-works/pi-tui';
+import type { ModalVim } from '../../../libs/mini-vim';
 import { fitLine, type Hint, type ModalLayer, type ModalTabContext, type NavigationAction } from '../../../libs/modal';
 import { FormatUtil } from '../format.util';
 import type { P2pCouncilState, P2pRosterEntry } from '../p2p-council-state';
@@ -24,6 +25,7 @@ export class CouncilDetailLayer implements ModalLayer {
   public constructor(
     private readonly theme: Theme,
     private readonly tui: TUI,
+    private readonly vim: ModalVim,
     private readonly entry: CouncilRegistryEntry,
     private readonly state: P2pCouncilState,
     private readonly onStateChange: () => void,
@@ -111,6 +113,7 @@ export class CouncilDetailLayer implements ModalLayer {
       new MemberNameLayer(
         this.theme,
         this.tui,
+        this.vim,
         this.state.getDefaultName(),
         `Join "${this.entry.name}" as`,
         name => this.state.joinCouncil(this.entry, name),

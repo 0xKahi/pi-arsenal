@@ -1,6 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import type { ConfigProvider } from '../../../src/config/config-loader';
@@ -8,6 +6,7 @@ import { activateP2pCouncil, registerP2pCouncil } from '../../../src/extensions/
 import { resetP2pCouncilService, resolveP2pCouncilService } from '../../../src/extensions/p2p-council/p2p-council-service';
 import { P2pCouncilState, type P2pCouncilStateDeps } from '../../../src/extensions/p2p-council/p2p-council-state';
 import { CouncilRegistry } from '../../../src/extensions/p2p-council/registry.util';
+import { createFakeVimTui, miniVimTestTheme, withIsolatedVimConfig } from '../../libs/mini-vim-test-support';
 
 type Handler = (event: unknown, ctx: ExtensionContext) => void;
 
@@ -140,15 +139,17 @@ function mockConfig(enabled: boolean) {
 
 describe('registerP2pCouncil lazy activation', () => {
   let cwd: string;
+  let isolated: ReturnType<typeof withIsolatedVimConfig>;
 
   beforeEach(() => {
-    cwd = join(tmpdir(), `p2p-ext-${Math.random().toString(36).slice(2)}`);
+    isolated = withIsolatedVimConfig();
+    cwd = join(isolated.cwd, `p2p-ext-${Math.random().toString(36).slice(2)}`);
     configEnabled = false;
   });
 
   afterEach(() => {
     resetP2pCouncilService();
-    rmSync(cwd, { recursive: true, force: true });
+    isolated.restore();
   });
 
   it('deactivates its tools while disabled, keeping renderers for restored history', () => {
@@ -272,21 +273,22 @@ describe('registerP2pCouncil lazy activation', () => {
   it('activates on modal create and deactivates on manual disconnect', async () => {
     mockConfig(true);
     const runtime = makePi();
-    let dialog: { handleInput(data: string): void } | undefined;
-    const tui = { terminal: { rows: 24 }, requestRender: () => undefined };
-    const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text };
+    let dialog: { handleInput(data: string): void; dispose(): void } | undefined;
+    const { tui } = createFakeVimTui();
     const keybindings = {
-      matches: (data: string, action: string) =>
-        ({ enter: 'tui.select.confirm', esc: 'tui.select.cancel' })[data as 'enter' | 'esc'] === action,
+      matches: (data: string, action: string) => ({ enter: 'tui.select.confirm', esc: 'tui.select.cancel' })[data as 'enter' | 'esc'] === action,
     };
     const ctx = makeCtx(cwd, {
       custom: factory =>
         new Promise(resolve => {
           dialog = (factory as (tui: unknown, theme: unknown, keybindings: unknown, done: (result: unknown) => void) => typeof dialog)(
             tui,
-            theme,
+            miniVimTestTheme,
             keybindings,
-            resolve,
+            result => {
+              dialog?.dispose();
+              resolve(result);
+            },
           );
         }),
     });
@@ -327,18 +329,20 @@ describe('registerP2pCouncil lazy activation', () => {
     await host.createCouncil('cycle-council');
 
     const runtime = makePi();
-    let dialog: { handleInput(data: string): void } | undefined;
-    const tui = { terminal: { rows: 24 }, requestRender: () => undefined };
-    const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text };
+    let dialog: { handleInput(data: string): void; dispose(): void } | undefined;
+    const { tui } = createFakeVimTui();
     const keybindings = { matches: (data: string, action: string) => ({ enter: 'tui.select.confirm' })[data as 'enter'] === action };
     const ctx = makeCtx(cwd, {
       custom: factory =>
         new Promise(resolve => {
           dialog = (factory as (tui: unknown, theme: unknown, keybindings: unknown, done: (result: unknown) => void) => typeof dialog)(
             tui,
-            theme,
+            miniVimTestTheme,
             keybindings,
-            resolve,
+            result => {
+              dialog?.dispose();
+              resolve(result);
+            },
           );
         }),
     });
@@ -443,8 +447,7 @@ describe('registerP2pCouncil lazy activation', () => {
       expect(runtime.sendMessageCalls.at(-1)).toEqual({
         message: {
           customType: 'p2p_council',
-          content:
-            '[Remote prompt from "remote-peer" — your final reply is returned automatically; do not use p2p_send to answer]\n\nremote work',
+          content: '[Remote prompt from "remote-peer" — your final reply is returned automatically; do not use p2p_send to answer]\n\nremote work',
           display: true,
           details: {
             kind: 'remote_prompt',

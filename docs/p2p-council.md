@@ -45,7 +45,7 @@ create:  create new  →  council name  →  member name  →  host the council
 join:    council     →  detail view   →  member name  →  join the council
 ```
 
-The input is prefilled with the resolved default name with the caret at the end, so pressing Enter straight through keeps the old behavior. Esc pops one step at a time without connecting.
+Both name inputs open in Vim insert mode and show a mode letter before the text (`I` for insert, `N` for normal). The member-name input is prefilled with the resolved default name, with the caret at the end. Enter confirms the name in either mode. With the default Vim bindings, press Esc once to switch to normal mode, then again to go back one step without connecting.
 
 - The name must be **at least one character** and contain **no whitespace**.
 - Collisions are not checked as you type. A name already taken on the council is deduplicated by the host as usual (`fixer` → `fixer-2`).

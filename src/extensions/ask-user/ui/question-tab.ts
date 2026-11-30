@@ -1,5 +1,6 @@
 import type { Theme } from '@earendil-works/pi-coding-agent';
 import { parseKey, type TUI, wrapTextWithAnsi } from '@earendil-works/pi-tui';
+import type { ModalVim } from '../../../libs/mini-vim';
 import {
   type Hint,
   type ModalTab,
@@ -44,7 +45,7 @@ export class QuestionTab implements ModalTab {
   public constructor(
     private readonly host: AskFormHost,
     private readonly questionIndex: number,
-    private readonly deps: { tui: TUI; theme: Theme },
+    private readonly deps: { tui: TUI; theme: Theme; vim: ModalVim },
   ) {}
 
   private get question(): NormalizedQuestion {
@@ -253,7 +254,10 @@ export class QuestionTab implements ModalTab {
     return [...choice, ['n', 'Option note'], ...common];
   }
 
-  private editorOptions(options: Omit<EditorLayerOptions, 'tui' | 'theme' | 'onTabMove' | 'header'>, option?: NormalizedOption): EditorLayerOptions {
+  private editorOptions(
+    options: Omit<EditorLayerOptions, 'tui' | 'theme' | 'vim' | 'onTabMove' | 'header'>,
+    option?: NormalizedOption,
+  ): EditorLayerOptions {
     return {
       ...this.deps,
       ...options,
