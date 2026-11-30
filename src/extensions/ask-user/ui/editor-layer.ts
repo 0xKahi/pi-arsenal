@@ -1,10 +1,13 @@
+import type { MiniVimEditor } from '@0xkahi/pi-vim-keys/mini';
 import type { Theme } from '@earendil-works/pi-coding-agent';
-import { CURSOR_MARKER, Editor, type EditorTheme, getKeybindings, Key, matchesKey, type TUI, wrapTextWithAnsi } from '@earendil-works/pi-tui';
+import { CURSOR_MARKER, Key, matchesKey, type TUI, wrapTextWithAnsi } from '@earendil-works/pi-tui';
+import type { ModalVim } from '../../../libs/mini-vim';
 import { type Hint, hintRow, type ModalLayer, singleLine } from '../../../libs/modal';
 
 export interface EditorLayerOptions {
   tui: TUI;
   theme: Theme;
+  vim: ModalVim;
   title: string;
   header?: () => string[];
   initialText: string;
@@ -13,30 +16,24 @@ export interface EditorLayerOptions {
   onTabMove(delta: 1 | -1): void;
 }
 
-function editorTheme(theme: Theme): EditorTheme {
-  const accent = (text: string) => theme.fg('accent', text);
-  const muted = (text: string) => theme.fg('muted', text);
-  return {
-    borderColor: text => theme.fg('borderMuted', text),
-    selectList: { selectedPrefix: accent, selectedText: accent, description: muted, scrollInfo: muted, noMatch: muted },
-  };
-}
-
 export class EditorLayer implements ModalLayer {
   public readonly inputPolicy = 'text-focused';
   public readonly rendersHints = true;
-  private readonly editor: Editor;
+  private readonly editor: MiniVimEditor;
   private closed = false;
-  private beforeSubmit?: string;
 
   public constructor(private readonly options: EditorLayerOptions) {
-    this.editor = new Editor(options.tui, editorTheme(options.theme));
-    this.editor.setText(options.initialText);
-    this.editor.onSubmit = text => {
-      this.closed = true;
-      // Editor clears its buffer and trims its callback value on submit.
-      options.onSubmit(this.beforeSubmit ?? text);
-    };
+    this.editor = options.vim.createEditor({
+      initialMode: 'insert',
+      initialText: options.initialText,
+      cursor: 'end',
+      onSubmit: text => {
+        this.closed = true;
+        this.editor.dispose();
+        options.onSubmit(text);
+      },
+      onModeChange: () => options.tui.requestRender(),
+    });
   }
 
   public get focused(): boolean {
@@ -59,12 +56,11 @@ export class EditorLayer implements ModalLayer {
       this.options.onTabMove(backwards ? -1 : 1);
       return;
     }
-    if (matchesKey(data, Key.enter) || getKeybindings().matches(data, 'tui.input.submit')) this.beforeSubmit = this.getText();
-    try {
-      this.editor.handleInput(data);
-    } finally {
-      this.beforeSubmit = undefined;
-    }
+    this.editor.handleInput(data);
+  }
+
+  public handleEscape(): boolean {
+    return this.editor.handleEscape();
   }
 
   public handleNavigation(): void {}
@@ -76,6 +72,7 @@ export class EditorLayer implements ModalLayer {
   public dispose(): void {
     if (this.closed) return;
     this.closed = true;
+    this.editor.dispose();
     this.options.onDraft(this.getText());
   }
 
@@ -84,7 +81,7 @@ export class EditorLayer implements ModalLayer {
       ['Enter', 'Save'],
       ['Shift+Enter', 'Newline'],
       ['Tab', 'Next'],
-      ['Esc', 'Back'],
+      ['Esc', this.editor.getMode() === 'insert' ? 'Normal' : 'Back'],
     ];
   }
 

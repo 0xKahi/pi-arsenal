@@ -1,16 +1,27 @@
-import { expect, mock, spyOn, test } from 'bun:test';
+import { afterEach, beforeEach, expect, mock, spyOn, test } from 'bun:test';
+import { MiniVimEditor } from '@0xkahi/pi-vim-keys/mini';
 import type { ExtensionContext, ExtensionUIContext, KeybindingsManager, Theme } from '@earendil-works/pi-coding-agent';
-import { type Component, isFocusable, type TUI, TUI_KEYBINDINGS, KeybindingsManager as TuiKeybindingsManager } from '@earendil-works/pi-tui';
+import { type Component, CURSOR_MARKER, isFocusable, TUI_KEYBINDINGS, KeybindingsManager as TuiKeybindingsManager } from '@earendil-works/pi-tui';
 import type { NormalizedForm } from '../../../src/extensions/ask-user/types';
 import { openAskForm } from '../../../src/extensions/ask-user/ui/open-ask-form';
+import { createFakeVimTui, miniVimTestTheme, withIsolatedVimConfig } from '../../libs/mini-vim-test-support';
 
-const identityTheme = { fg: (_color: string, text: string) => text, bold: (text: string) => text } as Theme;
+let isolated: ReturnType<typeof withIsolatedVimConfig>;
+
+beforeEach(() => {
+  isolated = withIsolatedVimConfig();
+});
+
+afterEach(() => {
+  isolated.restore();
+});
+
 const taggingTheme = {
+  ...miniVimTestTheme,
   fg: (color: string, text: string) => `<${color}>${text}</${color}>`,
   bold: (text: string) => text,
 } as Theme;
 const keybindings = new TuiKeybindingsManager(TUI_KEYBINDINGS) as unknown as KeybindingsManager;
-const tui = { terminal: { rows: 36 }, requestRender: () => undefined } as unknown as TUI;
 const form: NormalizedForm = {
   title: 'Project setup',
   questions: [
@@ -23,7 +34,8 @@ const down = '\x1b[B';
 const enter = '\r';
 const notice = 'Form has answers — press Esc again to cancel';
 
-function fakeUI(theme: Theme) {
+function fakeUI(theme: Theme, disposeOnDone: boolean) {
+  const { tui, writes } = createFakeVimTui({ rows: 36 });
   let component: (Component & { dispose?(): void }) | undefined;
   const done = mock(() => {});
   const optionsSeen: Parameters<ExtensionUIContext['custom']>[1][] = [];
@@ -35,7 +47,7 @@ function fakeUI(theme: Theme) {
       const mounted = factory(tui, theme, keybindings, result => {
         done();
         closed = true;
-        component?.dispose?.();
+        if (disposeOnDone) component?.dispose?.();
         component = undefined;
         resolve(result);
       });
@@ -45,9 +57,10 @@ function fakeUI(theme: Theme) {
       if (isFocusable(mounted)) mounted.focused = true;
     });
   };
-  const ctx = { ui: { custom, setWorkingVisible } } as unknown as ExtensionContext;
+  const ctx = { cwd: isolated.cwd, ui: { custom, setWorkingVisible, notify: mock(() => {}) } } as unknown as ExtensionContext;
   return {
     ctx,
+    writes,
     done,
     setWorkingVisible,
     optionsSeen,
@@ -62,8 +75,8 @@ function fakeUI(theme: Theme) {
   };
 }
 
-function open(signal?: AbortSignal, input = form, theme = identityTheme) {
-  const ui = fakeUI(theme);
+function open(signal?: AbortSignal, input = form, theme = miniVimTestTheme, disposeOnDone = true) {
+  const ui = fakeUI(theme, disposeOnDone);
   return { ...ui, pending: openAskForm(ui.ctx, input, signal) };
 }
 
@@ -153,10 +166,14 @@ test('a pre-aborted signal never mounts or hides the working loader', async () =
   expect(ui.done).not.toHaveBeenCalled();
 });
 
-test('Escape only pops the editor, even when the form is dirty', async () => {
+test('Escape pops the editor only from normal mode and does not arm dirty cancel', async () => {
   const ui = open();
   ui.press(' ', 'n', 'Typed note draft');
-  expect(ui.view()).toContain('Option note');
+  expect(ui.view()).toContain('Esc Normal');
+  ui.press(esc);
+  expect(ui.view()?.replaceAll(CURSOR_MARKER, '')).toContain('Typed note draft');
+  expect(ui.view()).toContain('Esc Back');
+  expect(ui.view()).not.toContain(notice);
   ui.press(esc);
   expect(ui.done).not.toHaveBeenCalled();
   expect(ui.view()).not.toContain(notice);
@@ -166,4 +183,48 @@ test('Escape only pops the editor, even when the form is dirty', async () => {
   expect(ui.view()).toContain(notice);
   ui.press(esc);
   expect((await ui.pending).outcome).toBe('cancel');
+});
+
+const textForm: NormalizedForm = {
+  questions: ['first', 'second'].map(id => ({ id, label: id, prompt: 'Type an answer', type: 'text', options: [] })),
+};
+
+test.each(['submit', 'cancel', 'abort'] as const)('%s disposes both open editors before host cleanup', async outcome => {
+  const dispose = spyOn(MiniVimEditor.prototype, 'dispose');
+  try {
+    const controller = new AbortController();
+    const ui = open(controller.signal, textForm, miniVimTestTheme, false);
+    const component = ui.mounted();
+    ui.press('first draft', '\t', 'second draft');
+    expect(ui.view()).toContain('second draft');
+    expect(dispose).not.toHaveBeenCalled();
+
+    if (outcome === 'abort') {
+      controller.abort();
+    } else {
+      // Tab hides the editors but leaves both layers open.
+      ui.press('\t');
+      if (outcome === 'cancel') ui.press(down, down);
+      ui.press(enter);
+    }
+
+    expect((await ui.pending).outcome).toBe(outcome);
+    expect(ui.writes.at(-1)).toBe('\x1b[0 q');
+    expect(dispose).toHaveBeenCalledTimes(2);
+    component?.dispose?.();
+    expect(dispose).toHaveBeenCalledTimes(2);
+  } finally {
+    dispose.mockRestore();
+  }
+});
+
+test('host disposal alone restores the active editor cursor', async () => {
+  const controller = new AbortController();
+  const ui = open(controller.signal, textForm);
+  expect(ui.writes).toEqual(['\x1b[6 q']);
+  ui.mounted()?.dispose?.();
+  expect(ui.writes).toEqual(['\x1b[6 q', '\x1b[0 q']);
+  controller.abort();
+  expect((await ui.pending).outcome).toBe('abort');
+  expect(ui.writes).toHaveLength(2);
 });

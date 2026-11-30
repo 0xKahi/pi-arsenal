@@ -1,6 +1,8 @@
+import type { MiniVimInput } from '@0xkahi/pi-vim-keys/mini';
 import type { Theme } from '@earendil-works/pi-coding-agent';
-import { Input, Key, matchesKey, type TUI } from '@earendil-works/pi-tui';
-import { fitLine, type Hint, type ModalLayer, type NavigationAction } from '../../../libs/modal';
+import type { TUI } from '@earendil-works/pi-tui';
+import type { ModalVim } from '../../../libs/mini-vim';
+import { fitLine, type Hint, hintRow, type ModalLayer, type NavigationAction } from '../../../libs/modal';
 import { MEMBER_NAME_MAX_LENGTH } from '../constants';
 
 /** Outcome of the connect action a member name was collected for. */
@@ -17,7 +19,8 @@ export type MemberNameSubmitResult = { success: true } | { success: false; error
  */
 export class MemberNameLayer implements ModalLayer {
   public readonly inputPolicy = 'text-focused' as const;
-  private readonly input = new Input();
+  public readonly rendersHints = true;
+  private readonly input: MiniVimInput;
   private busy = false;
   private error: string | undefined;
   private active = true;
@@ -25,16 +28,23 @@ export class MemberNameLayer implements ModalLayer {
   public constructor(
     private readonly theme: Theme,
     private readonly tui: TUI,
+    vim: ModalVim,
     defaultName: string,
     private readonly heading: string,
     private readonly onSubmit: (name: string) => Promise<MemberNameSubmitResult>,
     private readonly onAccepted: () => void | Promise<void>,
   ) {
-    // Insert rather than setValue: setValue leaves the caret at index 0, which would make
-    // typing prepend to the prefill. Feeding the text through handleInput advances the
-    // caret to the end using only the public API, without depending on a remappable
-    // end-of-line keybinding.
-    this.input.handleInput(defaultName);
+    this.input = vim.createInput({
+      initialMode: 'insert',
+      modePrefix: true,
+      initialText: defaultName,
+      cursor: 'end',
+      onSubmit: () => void this.submit(),
+      onChange: () => {
+        this.error = undefined;
+      },
+      onModeChange: () => tui.requestRender(),
+    });
   }
 
   public get focused(): boolean {
@@ -46,17 +56,16 @@ export class MemberNameLayer implements ModalLayer {
   }
 
   public hints(): Hint[] {
-    return this.busy ? [['...', 'Connecting']] : [['Enter', 'Confirm']];
+    return [this.busy ? ['...', 'Connecting'] : ['Enter', 'Confirm'], ['Esc', this.input.getMode() === 'insert' ? 'Normal' : 'Back']];
   }
 
   public handleInput(data: string): void {
     if (this.busy) return;
-    if (matchesKey(data, Key.enter)) {
-      void this.submit();
-      return;
-    }
-    this.error = undefined;
     this.input.handleInput(data);
+  }
+
+  public handleEscape(): boolean {
+    return this.input.handleEscape();
   }
 
   public handleNavigation(_action: NavigationAction): void {
@@ -67,6 +76,7 @@ export class MemberNameLayer implements ModalLayer {
     const lines = [this.theme.fg('mdHeading', this.heading), '', ...this.input.render(width)];
     if (this.busy) lines.push('', this.theme.fg('muted', 'Connecting...'));
     else if (this.error) lines.push('', this.theme.fg('error', this.error));
+    lines.push('', hintRow(this.theme, this.hints()));
     const rendered = lines.map(line => fitLine(line, width));
     if (height === undefined) return rendered;
     const bounded = rendered.slice(0, height);
@@ -80,7 +90,7 @@ export class MemberNameLayer implements ModalLayer {
 
   public dispose(): void {
     this.active = false;
-    this.input.focused = false;
+    this.input.dispose();
   }
 
   private async submit(): Promise<void> {

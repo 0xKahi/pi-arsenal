@@ -1,41 +1,81 @@
-import { describe, expect, test } from 'bun:test';
-import type { Theme } from '@earendil-works/pi-coding-agent';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { MEMBER_NAME_MAX_LENGTH } from '../../../../src/extensions/p2p-council/constants';
 import { MemberNameLayer, type MemberNameSubmitResult } from '../../../../src/extensions/p2p-council/modal/member-name-layer';
-
-const theme = {
-  fg: (_color: string, text: string) => text,
-  bold: (text: string) => text,
-} as Theme;
-
-function makeTui() {
-  let renders = 0;
-  return {
-    terminal: { rows: 24 },
-    requestRender: () => renders++,
-    get renders() {
-      return renders;
-    },
-  };
-}
+import { createModalVim, type ModalVim } from '../../../../src/libs/mini-vim';
+import { createFakeVimTui, miniVimTestTheme, withIsolatedVimConfig } from '../../../libs/mini-vim-test-support';
 
 const ENTER = '\r';
+let isolated: ReturnType<typeof withIsolatedVimConfig>;
+const factories: ModalVim[] = [];
 
 function makeLayer(
   defaultName: string,
   onSubmit: (name: string) => Promise<MemberNameSubmitResult> = async () => ({ success: true }),
 ): { layer: MemberNameLayer; accepted: () => number } {
   let acceptedCount = 0;
-  const layer = new MemberNameLayer(theme, makeTui() as never, defaultName, 'Your Member Name', onSubmit, () => {
+  const { tui } = createFakeVimTui();
+  const vim = createModalVim({ tui, theme: miniVimTestTheme, cwd: isolated.cwd });
+  factories.push(vim);
+  const layer = new MemberNameLayer(miniVimTestTheme, tui, vim, defaultName, 'Your Member Name', onSubmit, () => {
     acceptedCount++;
   });
   return { layer, accepted: () => acceptedCount };
 }
 
 describe('MemberNameLayer', () => {
-  test('prefills the input with the supplied default name', () => {
+  beforeEach(() => {
+    isolated = withIsolatedVimConfig();
+  });
+
+  afterEach(() => {
+    for (const vim of factories.splice(0)) vim.disposeAll();
+    isolated.restore();
+  });
+
+  test('opens in insert mode, prefills the default name, and hints at switching modes', () => {
     const { layer } = makeLayer('fixer');
-    expect(layer.render(40, undefined).join('\n')).toContain('fixer');
+    expect(Bun.stripANSI(layer.render(40, undefined).join('\n'))).toContain('I fixer');
+    expect(layer.hints()).toContainEqual(['Esc', 'Normal']);
+  });
+
+  test('consumes Esc only to leave insert mode, ignores q in normal mode, and submits with Enter', async () => {
+    const submitted: string[] = [];
+    const { layer, accepted } = makeLayer('fixer', async name => {
+      submitted.push(name);
+      return { success: true };
+    });
+
+    expect(layer.handleEscape()).toBe(true);
+    expect(Bun.stripANSI(layer.render(40, undefined).join('\n'))).toContain('N fixer');
+    expect(layer.hints()).toContainEqual(['Esc', 'Back']);
+    layer.handleInput('q');
+    expect(layer.handleEscape()).toBe(false);
+    layer.handleInput(ENTER);
+    await Bun.sleep(0);
+
+    expect(submitted).toEqual(['fixer']);
+    expect(accepted()).toBe(1);
+  });
+
+  test('ignores edits and repeated submissions while connecting', async () => {
+    const pending = Promise.withResolvers<MemberNameSubmitResult>();
+    const submitted: string[] = [];
+    const { layer, accepted } = makeLayer('fixer', name => {
+      submitted.push(name);
+      return pending.promise;
+    });
+
+    layer.handleInput(ENTER);
+    expect(layer.render(40, undefined).join('\n')).toContain('Connecting...');
+    layer.handleInput('x');
+    layer.handleInput(ENTER);
+    expect(submitted).toEqual(['fixer']);
+    expect(Bun.stripANSI(layer.render(40, undefined).join('\n'))).toContain('I fixer');
+    expect(Bun.stripANSI(layer.render(40, undefined).join('\n'))).not.toContain('fixerx');
+
+    pending.resolve({ success: true });
+    await Bun.sleep(0);
+    expect(accepted()).toBe(1);
   });
 
   test('places the caret at the end of the prefill so typing appends', async () => {
@@ -51,8 +91,6 @@ describe('MemberNameLayer', () => {
     layer.handleInput(ENTER);
     await Bun.sleep(0);
 
-    // The regression this guards: setValue() leaves the caret at 0, which would
-    // produce '-uifixer' instead of 'fixer-ui'.
     expect(submitted).toEqual(['fixer-ui']);
   });
 
@@ -144,6 +182,10 @@ describe('MemberNameLayer', () => {
 
     expect(accepted()).toBe(0);
     expect(layer.render(40, undefined).join('\n')).toContain('connection failed');
+    layer.handleInput('\x1b[A');
+    expect(layer.render(40, undefined).join('\n')).toContain('connection failed');
+    layer.handleInput('x');
+    expect(layer.render(40, undefined).join('\n')).not.toContain('connection failed');
   });
 
   test('treats vim navigation letters as text input', async () => {

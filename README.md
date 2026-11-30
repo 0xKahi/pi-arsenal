@@ -167,8 +167,10 @@ Each question gets its own tab: `single` (default) picks one option, `multi` pic
 | Preview question | Ctrl+U / Ctrl+D | Scroll the preview. |
 | Question navigation | `n` / Shift+N | Add a note to the highlighted supplied option / the whole question. |
 | Question navigation | `d` | Toggle defer. Deferring clears the answer, keeps notes, and advances. |
-| Editor | Enter; Shift+Enter | Save; insert a newline. |
-| Editor | Tab / Shift+Tab; Esc | Keep the draft and switch tabs; go back with the draft intact. |
+| Editor | Opening an editor | Starts in Vim insert mode. The bottom border shows the current mode. |
+| Editor | Enter; Shift+Enter | Save in insert or normal mode; insert a newline in insert mode. |
+| Editor | Tab / Shift+Tab | Keep the draft and switch tabs. |
+| Editor | Esc | By default, switch from insert to normal mode, then press Esc again to go back with the draft intact. |
 | Review | Enter; 1–3 | Run the highlighted action; digits only move the highlight. |
 | Form navigation | Esc / `q` / Ctrl+C | Cancel; press twice if the form has answers or notes. |
 

@@ -1,0 +1,30 @@
+# Tasks
+
+## 1. Dependency and shared factory
+
+- [x] 1.1 Add `@0xkahi/pi-vim-keys` (`^1.3.0`) to `dependencies` in `package.json` with `bun add`, and verify `bun.lock` lists it and `import { PiMiniVim } from '@0xkahi/pi-vim-keys/mini'` type-checks (`bun run type-check`).
+- [x] 1.2 Add test support `test/libs/mini-vim-test-support.ts` exporting a fake TUI (`requestRender`, `getShowHardwareCursor`, `terminal.rows`, `terminal.write`) and a helper that points `PI_CODING_AGENT_DIR` and `cwd` at empty temp dirs and restores the env afterwards; verify it is not picked up as a test file by `bun test`.
+- [x] 1.3 Implement `src/libs/mini-vim.ts` `createModalVim({ tui, theme, cwd, onConfigError? })` returning `{ createEditor, createInput, disposeAll }` that tracks controls, disposes each once, and reports `configErrors` once (design decision 1); verify with `test/libs/mini-vim.test.ts` covering tracking, idempotent `disposeAll`, and config-error reporting from an invalid temp project config.
+- [x] 1.4 Verify `test/libs/modal/dependency-audit.test.ts` still passes (no imports added under `src/libs/modal`).
+
+## 2. ask_user Vim editor
+
+- [x] 2.1 Rewrite `src/extensions/ask-user/ui/editor-layer.ts` over `MiniVimEditor`: take the tracked factory in `EditorLayerOptions`, create with `initialMode: 'insert'`, `initialText`, `cursor: 'end'`, `onSubmit`; remove `beforeSubmit`, the Enter pre-check, and the hand-built `EditorTheme`; keep Tab/Shift+Tab interception and viewport slicing; add `handleEscape()` delegating to the control; call the control's `dispose()` on every path (including after submit) while keeping the single draft save; request render on mode change; verify with `bun test test/extensions/ask-user/editor-layer.test.ts`.
+- [x] 2.2 Make `EditorLayer.hints()` mode-aware (`Esc Normal` in insert, `Esc Back` otherwise) and update `editor-layer.test.ts`: opens in insert, `j`/`k`/`q`/`G` typed in insert, first Esc consumed and editor stays open, second Esc not consumed, Enter saves untrimmed text from insert and normal mode, Shift+Enter/Ctrl+J newline, Tab keeps draft in both modes, dispose restores cursor once.
+- [x] 2.3 Thread the factory through `QuestionTab` deps (`src/extensions/ask-user/ui/question-tab.ts`) for custom, note, option-note, and text editors, and update `test/extensions/ask-user/question-tab.test.ts` so Esc-based scenarios press Esc twice (custom draft survives, text Esc keeps draft without advancing) and add a normal-mode `j` that does not move the option highlight; verify the suite passes.
+- [x] 2.4 In `src/extensions/ask-user/ui/open-ask-form.ts`, create the tracked factory inside the `presentModal` callback with `cwd: ctx.cwd` and config errors sent to `ctx.ui.notify(..., 'warning')`, pass it to the tabs, call `disposeAll()` from `finish()` and from a `dispose()` on the returned component; update `test/extensions/ask-user/open-ask-form.test.ts` (Esc pops editor only from normal mode, dirty-cancel arming unchanged) and add tests that submit, cancel, and abort with an editor open dispose all controls; verify the suite passes.
+- [x] 2.5 Update the README `ask_user` key table (Editor rows: insert-mode start, Esc to normal then back, Enter saves in both modes, mode label) and verify it matches the `ask-user` spec delta.
+
+## 3. p2p_council Vim inputs
+
+- [x] 3.1 Rewrite `src/extensions/p2p-council/modal/member-name-layer.ts` over `MiniVimInput`: accept the tracked factory, create with `initialMode: 'insert'`, `modePrefix: true`, `initialText: defaultName`, `cursor: 'end'`, `onSubmit` calling the existing `submit()` and `onChange` clearing the error; remove the key-feeding prefill and the `Key.enter` intercept; add `handleEscape()` delegating to the input; ignore unused keys; mode-aware Esc hint; dispose the input in `dispose()`; verify with `bun test test/extensions/p2p-council/modal/member-name-layer.test.ts` updated for insert start, caret at end, letters typed in insert, two-step Esc, Enter from normal mode, normal-mode `q` ignored, and unchanged validation and busy behavior.
+- [x] 3.2 Rewrite `src/extensions/p2p-council/modal/create-council-layer.ts` the same way (no prefill), pass the factory into the pushed `MemberNameLayer`, and pass it through `council-detail-layer.ts` to its `MemberNameLayer`; verify `council-detail-layer.test.ts` still passes and add create-layer coverage for insert start, two-step Esc, Enter from normal mode, and duplicate-name error.
+- [x] 3.3 Change `buildCouncilModalFactory` in `src/extensions/p2p-council/modal/open-p2p-council-modal.ts` to take `{ cwd, onConfigError? }`, create the tracked factory inside the dialog factory, pass it to both layers, and return the dialog with a `dispose()` calling `disposeAll()`; have `openP2pCouncilModal` pass `ctx.cwd` and `ctx.ui.notify`; update `test/extensions/p2p-council/modal/open-p2p-council-modal.test.ts` and the fake TUIs in `test/extensions/p2p-council/p2p-council.extension.test.ts` (create flow, Esc from member-name returns to populated council name after two presses, Esc cancel, `q` typed as text in insert, modal close disposes open inputs); verify both suites pass.
+- [x] 3.4 Update the member-name section of `docs/p2p-council.md` (insert-mode start, mode prefix, Esc to normal then pop) and verify it matches the `p2p-council-command` spec delta.
+
+## 4. Integration
+
+- [x] 4.1 Add a changeset (minor) describing Vim editing in the `ask_user` form and `/p2p-council` name inputs and the two-step Esc; verify with `bunx changeset status`.
+- [x] 4.2 Run `bun run check` and `bun test`, and verify both pass with no new lint, type, or test failures.
+- [x] 4.3 Manually verify in Pi: open an `ask_user` form and the `/p2p-council` create flow, confirm insert start, mode label/prefix, two-step Esc, Enter from normal mode, and that the terminal cursor shape resets after submit, cancel, and Ctrl+C abort.
+- [x] 4.4 Run `openspec validate integrate-pi-mini-vim` and verify it reports the change valid (the only expected warnings are the pre-existing long "Create-council view" and "Member-name step before registering" requirement texts).
