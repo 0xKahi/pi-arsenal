@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { readFile, rename, symlink, unlink, writeFile } from 'node:fs/promises';
 
@@ -20,10 +21,11 @@ export class Atomic {
     }
   }
 
-  static async write({ filePath, data }: { filePath: string; data: unknown }): Promise<void> {
-    const tempPath = `${filePath}.tmp.${process.pid}`;
+  static async write({ filePath, data, trailingNewline = false }: { filePath: string; data: unknown; trailingNewline?: boolean }): Promise<void> {
+    const tempPath = `${filePath}.tmp.${process.pid}.${randomUUID()}`;
     try {
-      await writeFile(tempPath, JSON.stringify(data, null, 2), { mode: 0o600 });
+      const json = JSON.stringify(data, null, 2);
+      await writeFile(tempPath, trailingNewline && json !== undefined ? `${json}\n` : json, { mode: 0o600 });
       await rename(tempPath, filePath);
     } catch (error) {
       try {

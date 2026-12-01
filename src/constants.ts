@@ -6,6 +6,7 @@ const SUB_EXTENSION_IDS = {
   tmux_popup: 'tmux_popup',
   p2p_council: 'p2p_council',
   multiverse: 'multiverse',
+  open_arsenal: 'open_arsenal',
 } as const;
 
 export type SubExtentionIds = ObjectValues<typeof SUB_EXTENSION_IDS>;

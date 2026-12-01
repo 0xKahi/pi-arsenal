@@ -20,6 +20,14 @@ pi-arsenal reads layered JSON configuration from the following locations:
 
 Feature objects are shallow-merged, so a project override only replaces the fields it specifies.
 
+### Manage features in the TUI
+
+Run `/open-arsenal` or emit the Pi Vim key event `pi.vimKeys.event:pi-arsenal.open_arsenal` to open the Arsenal menu, even when every feature is disabled. Each row shows the on-disk enabled state and its base scope (`global` or `default`), followed by `, project override` when the trusted project sets `enabled`. Use `j`/`k` or the arrow keys to move, Enter to select, and Esc or `q` to go back.
+
+If Multiverse or p2p council is active in the current session, selecting it opens its own modal. Other selections open feature settings. Settings offer only **Enable** or **Disable**, whichever changes the current state. Without a project override, that action saves globally, and a trusted project also gets **Enable in this project** or **Disable in this project**. With a project override, **Enable** or **Disable** saves to the project instead, and **Reset project override** restores the global or default value.
+
+Settings save immediately, but they do not change the current session. When the modal shows `reload for changes to take effect`, run `/reload` to apply the changes.
+
 ### JSON Schema
 
 The generated schema at `assets/config.schema.json` documents all supported configuration fields and can be referenced from your configuration file:
@@ -71,6 +79,8 @@ Falls back to `basename(cwd)` when absent.
 | `/p2p-council` | Open the council modal to browse, create, join, or disconnect from councils |
 
 The extension also listens for a `pi.vimKeys.event:pi-arsenal.p2p_council` event, which external vim-key integrations can emit for quick access.
+
+The council modal opens on the council list. Its `Settings` tab offers **Enable** or **Disable** and the [same project actions as Arsenal](#manage-features-in-the-tui), for p2p council only. Changes take effect after reload and do not disconnect the current session.
 
 ### Tools
 
@@ -186,7 +196,9 @@ Outside the TUI (for example, print or RPC mode), no form opens. The tool return
 
 Register your own subagent definitions alongside the bundled `explorer`, `fixer`, and `visualizer`. A user-defined agent is a subagent definition markdown file that you own; once discovered, it is offered to the parent and spawned exactly like a bundled one.
 
-This section documents only how definitions are discovered and configured. Other Multiverse features (presets, concurrency, personas, the spawn tool, child sessions) are out of scope here.
+The `/multiverse` modal opens on `[Switch Agents]`. Its `[Settings]` tab offers **Enable** or **Disable** and the [same project actions as Arsenal](#manage-features-in-the-tui), for Multiverse only. Changes take effect after reload.
+
+The rest of this section covers how user-defined agents are discovered and configured.
 
 ### Definition locations
 

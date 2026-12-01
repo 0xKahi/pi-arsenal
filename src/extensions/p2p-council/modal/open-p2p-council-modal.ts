@@ -2,6 +2,9 @@ import type { ExtensionContext, Theme } from '@earendil-works/pi-coding-agent';
 import { createModalVim } from '../../../libs/mini-vim';
 import type { ModalComponentFactory, ModalLayout, ModalTab, ModalTabContext } from '../../../libs/modal';
 import { ListTab, ModalDialog, presentModal, VimNavigationScheme } from '../../../libs/modal';
+import { ArsenalConfigStore } from '../../arsenal/config-store';
+import { ARSENAL_FEATURES } from '../../arsenal/features';
+import { FeatureSettingsView, type ReloadNotice } from '../../arsenal/settings/feature-settings-view';
 import type { P2pCouncilState } from '../p2p-council-state';
 import { type CouncilRegistry, type CouncilRegistryEntry, listLiveCouncils } from '../registry.util';
 import { CouncilDetailLayer } from './council-detail-layer';
@@ -11,19 +14,29 @@ export type CouncilListItem = { kind: 'council'; entry: CouncilRegistryEntry } |
 
 export type P2pCouncilModalResult = { action: 'close' };
 
+const [, councilFeature] = ARSENAL_FEATURES;
+
 /**
- * Build the dialog factory for the council list view.
+ * Build the dialog factory for the council list and settings.
  * Council details and council creation are pushed layers, so the configured modal
  * presentation remains mounted for the full interaction.
  */
 export function buildCouncilModalFactory(
   state: P2pCouncilState,
   liveCouncils: readonly CouncilRegistryEntry[],
-  { cwd, onConfigError }: { cwd: string; onConfigError?: (message: string) => void },
+  { cwd, store, onConfigError }: { cwd: string; store: ArsenalConfigStore; onConfigError?: (message: string) => void },
   onConnectionChange?: (connected: boolean) => void,
 ): ModalComponentFactory<P2pCouncilModalResult> {
   return (tui, theme, keybindings, done, frame) => {
     const vim = createModalVim({ tui, theme, cwd, onConfigError });
+    const notice: ReloadNotice = { changed: false };
+    const settingsTab = new FeatureSettingsView(theme, {
+      feature: councilFeature,
+      store,
+      notice,
+      embedded: true,
+      requestRender: () => tui.requestRender(),
+    });
     let tabContext: ModalTabContext | undefined;
     const closeModal = () => done({ action: 'close' });
     const items: CouncilListItem[] = [...liveCouncils.map(entry => ({ kind: 'council' as const, entry })), { kind: 'create' as const }];
@@ -71,7 +84,9 @@ export function buildCouncilModalFactory(
     };
 
     const dialog = new ModalDialog<P2pCouncilModalResult>(tui, theme, keybindings, {
-      tabs: [tab],
+      tabs: [tab, settingsTab],
+      notices: () => (notice.changed ? ['reload for changes to take effect'] : []),
+      noticePlacement: 'bottom',
       navigation: new VimNavigationScheme(),
       frame,
       height: 'auto',
@@ -84,6 +99,7 @@ export function buildCouncilModalFactory(
     });
     return Object.assign(dialog, {
       dispose() {
+        settingsTab.dispose();
         vim.disposeAll();
         // A pending submit can still change the layer stack after the host closes the dialog.
         dialog.focused = false;
@@ -114,6 +130,11 @@ export async function openP2pCouncilModal(
   return presentModal(
     ctx.ui,
     layout,
-    buildCouncilModalFactory(state, liveCouncils, { cwd: ctx.cwd, onConfigError: message => ctx.ui.notify(message, 'warning') }, onConnectionChange),
+    buildCouncilModalFactory(
+      state,
+      liveCouncils,
+      { cwd: ctx.cwd, store: new ArsenalConfigStore(ctx), onConfigError: message => ctx.ui.notify(message, 'warning') },
+      onConnectionChange,
+    ),
   );
 }

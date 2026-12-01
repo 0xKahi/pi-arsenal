@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { KeybindingsManager, Theme } from '@earendil-works/pi-coding-agent';
+import type { ExtensionContext, KeybindingsManager, Theme } from '@earendil-works/pi-coding-agent';
 import { CURSOR_MARKER } from '@earendil-works/pi-tui';
+import { ArsenalConfigStore } from '../../../../src/extensions/arsenal/config-store';
 import {
   buildCouncilModalFactory,
   openP2pCouncilModal,
@@ -28,8 +29,8 @@ const keybindings = {
     })[data] === action,
 } as unknown as KeybindingsManager;
 
-function renderText(dialog: CouncilDialog): string {
-  return Bun.stripANSI(dialog.render(60).join('\n').replaceAll(CURSOR_MARKER, ''));
+function renderText(dialog: CouncilDialog, width = 60): string {
+  return Bun.stripANSI(dialog.render(width).join('\n').replaceAll(CURSOR_MARKER, ''));
 }
 
 function makeDeps(overrides: Partial<P2pCouncilStateDeps> & { name: string; registry: CouncilRegistry }): P2pCouncilStateDeps {
@@ -76,7 +77,12 @@ describe('buildCouncilModalFactory', () => {
     const { tui, writes } = createFakeVimTui();
     const dialog = factory(tui, theme, keybindings, done, 'inline') as CouncilDialog;
     dialogs.push(dialog);
-    return { dialog, writes };
+    return { dialog, tui, writes };
+  }
+
+  function modalOptions() {
+    const ctx = { cwd: isolated.cwd, isProjectTrusted: () => true };
+    return { cwd: ctx.cwd, store: new ArsenalConfigStore(ctx, { agentDir: join(dir, 'agent') }) };
   }
 
   function spawn(name: string): P2pCouncilState {
@@ -85,19 +91,105 @@ describe('buildCouncilModalFactory', () => {
     return state;
   }
 
-  test('lists live councils plus a "create new" row, and shows disconnected in the title', () => {
+  test('opens on the council list with Settings available', () => {
     const state = spawn('agent-a');
     const entries: CouncilRegistryEntry[] = [
       { name: 'team-a', port: 1234, hostPid: process.pid, createdAt: new Date().toISOString(), token: 'test-token' },
     ];
     const results: P2pCouncilModalResult[] = [];
-    const factory = buildCouncilModalFactory(state, entries, { cwd: isolated.cwd });
+    const factory = buildCouncilModalFactory(state, entries, modalOptions());
     const { dialog } = makeDialog(factory, r => results.push(r));
 
     const rendered = dialog.render(60).join('\n');
     expect(rendered).toContain('Current Council: (none)');
     expect(rendered).toContain('team-a');
     expect(rendered).toContain('create new');
+    expect(dialog.activeTab.label).toBe('Councils');
+    expect(rendered).toContain('Councils  Settings');
+
+    dialog.handleInput('\t');
+    expect(dialog.activeTab.label).toBe('Settings');
+    const settings = renderText(dialog);
+    expect(settings).toContain('  P2P Council\n');
+    expect(settings).toContain('State: disabled');
+    expect(settings).toContain('→ Enable');
+    expect(settings).toContain('Enable in this project');
+    expect(settings).not.toContain('Disable');
+    expect(settings).not.toContain('Reset project override');
+    for (const label of ['Multiverse', 'Ask User', 'Tmux Popup', 'create new']) expect(settings).not.toContain(label);
+
+    dialog.handleInput('\x1b[Z');
+    expect(dialog.activeTab.label).toBe('Councils');
+  });
+
+  test('tab keys go to the focused create-name view rather than switching tabs', () => {
+    const { dialog } = makeDialog(buildCouncilModalFactory(spawn('agent-a'), [], modalOptions()));
+    dialog.focused = true;
+    dialog.handleInput('\r');
+    dialog.handleInput('a');
+
+    for (const key of ['\t', '\x1b[Z']) {
+      dialog.handleInput(key);
+      expect(dialog.activeTab.label).toBe('Councils');
+      expect(renderText(dialog)).toContain('Register Council Name');
+      expect(renderText(dialog)).toContain('Esc Normal');
+    }
+    dialog.handleInput('b');
+    expect(renderText(dialog)).toContain('I ab');
+  });
+
+  test('disabling for the trusted project persists without disconnecting and warns until close', async () => {
+    const state = spawn('agent-a');
+    await state.createCouncil('team-a');
+    const entry = registry.read('team-a');
+    if (!entry) throw new Error('missing entry');
+    const options = modalOptions();
+    await options.store.setEnabled('p2p_council', 'global', true);
+    const connectionChanges: boolean[] = [];
+    const factory = buildCouncilModalFactory(state, [entry], options, connected => connectionChanges.push(connected));
+    const theme = { ...miniVimTestTheme, fg: (color: string, text: string) => (color === 'warning' ? `[warning]${text}` : text) } as Theme;
+    const { dialog, tui } = makeDialog(factory, undefined, theme);
+
+    dialog.handleInput('\t');
+    expect(renderText(dialog)).toContain('State: enabled');
+    expect(renderText(dialog)).not.toContain('project override:');
+    dialog.handleInput('j');
+    expect(renderText(dialog)).toContain('→ Disable in this project');
+    dialog.handleInput('\r');
+    const rendered = Promise.withResolvers<void>();
+    tui.requestRender = () => rendered.resolve();
+    await rendered.promise;
+
+    const path = PathUtil.extensionConfigPath({ type: 'project', cwd: options.cwd });
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ p2p_council: { enabled: false } });
+    expect(state.isConnected()).toBe(true);
+    expect(state.getCouncilName()).toBe('team-a');
+    expect(connectionChanges).toEqual([]);
+    const settings = renderText(dialog);
+    expect(settings).toContain('State: disabled');
+    expect(settings).toContain('project override:');
+    expect(settings).toContain('→ Enable');
+    expect(settings).toContain('Reset project override');
+    expect(settings).not.toContain('Enable in this project');
+    const warning = 'reload for changes to take effect';
+    const expectBottomWarning = (position: number) => {
+      const lines = renderText(dialog, 100).split('\n');
+      expect(lines.filter(line => line.includes(warning))).toHaveLength(1);
+      expect(lines.at(position)).toContain(warning);
+      expect(lines.at(position)).toContain('[warning]');
+    };
+    expectBottomWarning(-3);
+    dialog.handleInput('\x1b[Z');
+    expectBottomWarning(-3);
+    dialog.handleInput('j');
+    dialog.handleInput('\r');
+    expect(renderText(dialog)).toContain('Register Council Name');
+    expectBottomWarning(-2);
+
+    dialog.dispose();
+    const { dialog: reopened } = makeDialog(factory, undefined, theme);
+    reopened.handleInput('\t');
+    expect(renderText(reopened)).not.toContain(warning);
   });
 
   test('marks the currently connected council in the title and row', async () => {
@@ -106,7 +198,7 @@ describe('buildCouncilModalFactory', () => {
     const entry = registry.read('team-b');
     if (!entry) throw new Error('missing entry');
 
-    const factory = buildCouncilModalFactory(state, [entry], { cwd: isolated.cwd });
+    const factory = buildCouncilModalFactory(state, [entry], modalOptions());
     const { dialog } = makeDialog(factory);
     const rendered = dialog.render(60).join('\n');
     expect(rendered).toContain('Current Council: team-b (connected)');
@@ -117,7 +209,7 @@ describe('buildCouncilModalFactory', () => {
     const state = spawn('agent-a');
     const results: P2pCouncilModalResult[] = [];
     const connectionChanges: boolean[] = [];
-    const factory = buildCouncilModalFactory(state, [], { cwd: isolated.cwd }, connected => connectionChanges.push(connected));
+    const factory = buildCouncilModalFactory(state, [], modalOptions(), connected => connectionChanges.push(connected));
     const { dialog } = makeDialog(factory, r => results.push(r));
     dialog.focused = true;
 
@@ -152,7 +244,7 @@ describe('buildCouncilModalFactory', () => {
 
   test('create flow hosts under a member name edited at the second step', async () => {
     const state = spawn('agent-a');
-    const factory = buildCouncilModalFactory(state, [], { cwd: isolated.cwd });
+    const factory = buildCouncilModalFactory(state, [], modalOptions());
     const { dialog } = makeDialog(factory);
     dialog.focused = true;
 
@@ -172,7 +264,7 @@ describe('buildCouncilModalFactory', () => {
 
   test('two Esc presses from the member-name step return to a populated council-name field', async () => {
     const state = spawn('agent-a');
-    const factory = buildCouncilModalFactory(state, [], { cwd: isolated.cwd });
+    const factory = buildCouncilModalFactory(state, [], modalOptions());
     const { dialog } = makeDialog(factory);
     dialog.focused = true;
 
@@ -201,7 +293,7 @@ describe('buildCouncilModalFactory', () => {
     if (!entry) throw new Error('missing entry');
 
     const state = spawn('agent-a');
-    const factory = buildCouncilModalFactory(state, [entry], { cwd: isolated.cwd });
+    const factory = buildCouncilModalFactory(state, [entry], modalOptions());
     const { dialog } = makeDialog(factory);
     dialog.focused = true;
 
@@ -220,7 +312,7 @@ describe('buildCouncilModalFactory', () => {
   test('Esc cancels create only once the input is in normal mode', () => {
     const state = spawn('agent-a');
     const results: P2pCouncilModalResult[] = [];
-    const factory = buildCouncilModalFactory(state, [], { cwd: isolated.cwd });
+    const factory = buildCouncilModalFactory(state, [], modalOptions());
     const { dialog } = makeDialog(factory, r => results.push(r));
 
     dialog.handleInput('\r');
@@ -239,7 +331,7 @@ describe('buildCouncilModalFactory', () => {
 
   test('host disposal restores the cursor while a name input is open', async () => {
     const state = spawn('agent-a');
-    const factory = buildCouncilModalFactory(state, [], { cwd: isolated.cwd });
+    const factory = buildCouncilModalFactory(state, [], modalOptions());
     const { dialog, writes } = makeDialog(factory);
     dialog.focused = true;
     dialog.handleInput('\r');
@@ -263,7 +355,7 @@ describe('buildCouncilModalFactory', () => {
       { name: 'team-b', port: 2, hostPid: process.pid, createdAt: new Date().toISOString(), token: 'test-token' },
     ];
     const results: P2pCouncilModalResult[] = [];
-    const factory = buildCouncilModalFactory(state, entries, { cwd: isolated.cwd });
+    const factory = buildCouncilModalFactory(state, entries, modalOptions());
     const { dialog } = makeDialog(factory, r => results.push(r));
 
     dialog.handleInput('j');
@@ -288,7 +380,7 @@ describe('buildCouncilModalFactory', () => {
       fg: (color: string, text: string) => `[${color}]${text}[/${color}]`,
       bold: (text: string) => text,
     } as Theme;
-    const factory = buildCouncilModalFactory(state, [connected, other], { cwd: isolated.cwd });
+    const factory = buildCouncilModalFactory(state, [connected, other], modalOptions());
     const { dialog } = makeDialog(factory, () => undefined, recordingTheme);
 
     const first = dialog.render(80).join('\n');
@@ -299,23 +391,38 @@ describe('buildCouncilModalFactory', () => {
     expect(second).toContain('[accent]> [/accent][accent]team-b[/accent]');
   });
 
-  test('forwards inline and overlay layouts to modal presentation', async () => {
+  test('Settings keeps the configured layout on the same dialog', async () => {
     const state = spawn('agent-a');
     const options: unknown[] = [];
     const ctx = {
       cwd: isolated.cwd,
+      isProjectTrusted: () => true,
       ui: {
-        custom: (_factory: unknown, value: unknown) => {
+        custom: (factory: Parameters<ExtensionContext['ui']['custom']>[0], value: unknown) => {
           options.push(value);
-          return Promise.resolve({ action: 'close' });
+          const { tui } = createFakeVimTui();
+          return new Promise(resolve => {
+            const dialog = factory(tui, miniVimTestTheme, keybindings, resolve) as CouncilDialog;
+            dialogs.push(dialog);
+            const border = options.length === 1 ? '─' : '╭';
+            expect(dialog.activeTab.label).toBe('Councils');
+            expect(renderText(dialog).startsWith(border)).toBe(true);
+            dialog.handleInput('\t');
+            expect(dialog.activeTab.label).toBe('Settings');
+            const settings = renderText(dialog, 100);
+            expect(settings.startsWith(border)).toBe(true);
+            expect(settings).toContain('  P2P Council');
+            expect(settings).not.toContain('enter select • esc back');
+            for (const hint of ['Navigate', 'Enter Select', 'Tab Switch', 'Esc Close']) expect(settings).toContain(hint);
+            dialog.handleInput('\x1b');
+          });
         },
       },
-    };
+    } as unknown as ExtensionContext;
 
-    await openP2pCouncilModal(ctx as never, state, registry, 'inline');
-    await openP2pCouncilModal(ctx as never, state, registry, 'overlay');
-    expect(options[0]).toBeUndefined();
-    expect(options[1]).toMatchObject({ overlay: true, overlayOptions: { anchor: 'center' } });
+    expect(await openP2pCouncilModal(ctx, state, registry, 'inline')).toEqual({ action: 'close' });
+    expect(await openP2pCouncilModal(ctx, state, registry, 'overlay')).toEqual({ action: 'close' });
+    expect(options).toEqual([undefined, { overlay: true, overlayOptions: { anchor: 'center', width: '85%', margin: 1 } }]);
   });
 
   test('confirming a council row pushes a detail layer instead of closing the dialog', () => {
@@ -324,7 +431,7 @@ describe('buildCouncilModalFactory', () => {
       { name: 'team-a', port: 1, hostPid: process.pid, createdAt: new Date().toISOString(), token: 'test-token' },
     ];
     const results: P2pCouncilModalResult[] = [];
-    const factory = buildCouncilModalFactory(state, entries, { cwd: isolated.cwd });
+    const factory = buildCouncilModalFactory(state, entries, modalOptions());
     const { dialog } = makeDialog(factory, r => results.push(r));
 
     dialog.handleInput('\r'); // confirm the first (and only) council row
