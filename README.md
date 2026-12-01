@@ -148,6 +148,8 @@ The tool spawns `tmux display-popup -E` as a detached process and returns as soo
 
 ## `ask_user` tool
 
+> ✨ original fork from [saifymatteo/pi-extensions](https://github.com/saifymatteo/pi-extensions/tree/main/packages/pi-agent-ask)
+
 ### Configuration
 
 ```json
