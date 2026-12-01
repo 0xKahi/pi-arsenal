@@ -175,7 +175,7 @@ Availability is resolved at session start after arsenal config initialization. `
 
 ## The `/multiverse` command
 
-When Multiverse is enabled, `/multiverse` and its Pi Vim key event open the same Vim-navigable modal with three tabs: **Switch Agents**, **Presets**, and **Child Sessions**.
+When Multiverse is enabled, `/multiverse` and its Pi Vim key event open the same Vim-navigable modal. Its tabs are **Switch Agents**, **Presets**, **Child Sessions**, and **Settings**, in that order. It always opens on **Switch Agents**.
 
 The **Switch Agents** tab selects Default or Megamind and starts on the currently active persona. A successful selection is persisted in an `arsenal-parent-agent` entry, updates the displayed agent name, and applies the matching prompt/tool policy to the next turn. In a child session both choices are visibly disabled. The **Child Sessions** tab browses recorded child transcripts.
 
@@ -208,7 +208,11 @@ Controls follow the rest of the modal: `Tab`/`Shift+Tab` cycle tabs, `j`/`k` (an
 
 If the requested parent model cannot be found in the model registry, the host refuses it, or authorization is missing, the user gets an error notification (`parent model … was not found` or `could not switch parent … missing authorization or refused`), and the picker closes with no partial change: the parent keeps its prior model and reasoning, reasoning is not applied, and the previously active lineup stays selected. This failure handling applies only to the parent action; child runs keep the fallback described above.
 
-The command and key-event handler are activated only after enabled configuration is resolved at `session_start`; disabled Multiverse does not expose them.
+The **Settings** tab shows Multiverse's effective on-disk state and config paths. It offers only the action that would change that state: **Enable** if disabled or **Disable** if enabled. With no trusted project override, that action writes the global `config.json`. A trusted project with no override also offers **Enable in this project** or **Disable in this project**, which writes the project `config.json`.
+
+When a trusted project's config already sets `multiverse.enabled`, **Enable** or **Disable** writes to the project config instead. The separate **in this project** action is replaced by **Reset project override**, which removes only `multiverse.enabled` from the project file so the global setting or default takes effect after reload.
+
+After a successful write, the modal shows `reload for changes to take effect` in the warning color until it closes. Disabling Multiverse does not deactivate it in the current session or reload Pi automatically. The command and key-event handler are activated only when Multiverse is enabled at `session_start`; if it starts disabled, use `/open-arsenal` to change its settings.
 
 ## Child Sessions
 

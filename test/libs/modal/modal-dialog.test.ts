@@ -156,6 +156,53 @@ describe('ModalDialog height policies', () => {
   });
 });
 
+describe('ModalDialog notices', () => {
+  test('defaults to showing notices under the tab strip', () => {
+    const dialog = new ModalDialog(tui, theme, keybindings, {
+      tabs: [makeTab([], [])],
+      notices: ['Attention'],
+      cancelValue: undefined,
+      onComplete: () => {},
+    });
+
+    expect(dialog.render(80).slice(1, 3)).toEqual(['Test', '⚠ Attention']);
+  });
+
+  test('places bottom notices before shell hints or after self-rendered layer hints within the height budget', () => {
+    let context: ModalTabContext | undefined;
+    let receivedHeight: number | undefined;
+    const render = (_width: number, height: number | undefined) => {
+      receivedHeight = height;
+      return Array.from({ length: 20 }, () => 'Content');
+    };
+    const dialog = new ModalDialog(tui, theme, keybindings, {
+      tabs: [{ ...makeTab([], [], value => (context = value)), render }],
+      navigation: new VimNavigationScheme(),
+      height: 'fit',
+      notices: () => ['Attention'],
+      noticePlacement: 'bottom',
+      cancelValue: undefined,
+      onComplete: () => {},
+    });
+
+    const tabLines = dialog.render(80);
+    expect(receivedHeight).toBe(5);
+    expect(tabLines).toHaveLength(12);
+    expect(tabLines.at(-3)).toBe('⚠ Attention');
+    expect(tabLines.at(-2)).toContain('Esc Close');
+
+    context?.pushLayer({
+      ...makeTab([], []),
+      rendersHints: true,
+      render: (width, height) => [...render(width, height).slice(0, (height ?? 1) - 1), 'Layer hints'],
+    });
+    const layerLines = dialog.render(80);
+    expect(receivedHeight).toBe(6);
+    expect(layerLines).toHaveLength(12);
+    expect(layerLines.slice(-4, -1)).toEqual(['Layer hints', '', '⚠ Attention']);
+  });
+});
+
 describe('ModalDialog dismissal requests', () => {
   test('veto keeps the dialog open and does not complete', () => {
     const inputs: string[] = [];

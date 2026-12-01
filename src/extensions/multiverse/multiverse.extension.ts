@@ -25,6 +25,7 @@ const CODEMODE_TOOL_NAME = 'codemode';
 
 export interface MultiverseDependencies {
   config: ConfigProvider;
+  agentDir?: string;
   roleState?: SessionRoleState;
   parentAgentState?: ParentAgentState;
   definitionsDirectory?: string;
@@ -245,18 +246,22 @@ function activateMultiverse(pi: ExtensionAPI, dependencies: MultiverseDependenci
         findContextWindow: (provider, model) => ctx.modelRegistry.find(provider, model)?.contextWindow,
       });
     } catch {}
-    const result = await openMultiverseModal(ctx, {
-      childSessions,
-      activeAgent: parentAgentState.getActive(),
-      role: roleState.get(),
-      megamindAvailable: subAgents.availableSubAgents.length > 0,
-      presets: buildPresetTabState(
-        runtime.modelResolver,
-        settings,
-        subAgents.availableSubAgents.map(agent => agent.name),
-        ctx,
-      ),
-    });
+    const result = await openMultiverseModal(
+      ctx,
+      {
+        childSessions,
+        activeAgent: parentAgentState.getActive(),
+        role: roleState.get(),
+        megamindAvailable: subAgents.availableSubAgents.length > 0,
+        presets: buildPresetTabState(
+          runtime.modelResolver,
+          settings,
+          subAgents.availableSubAgents.map(agent => agent.name),
+          ctx,
+        ),
+      },
+      { agentDir: dependencies.agentDir },
+    );
 
     if (result.action === 'select') selectParentAgent(result.agent);
     // Keep preset selection parent-only even if a stale or synthetic modal result is returned.

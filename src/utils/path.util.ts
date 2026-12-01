@@ -47,14 +47,12 @@ export class PathUtil {
   }
 
   static findExtensionConfig(input: FindConfigInput): FileSearchResult {
-    switch (input.type) {
-      case 'global': {
-        return PathUtil.findFile(PathUtil.getExtensionConfig([getAgentDir()]));
-      }
-      case 'project': {
-        return PathUtil.findFile(PathUtil.getExtensionConfig([input.cwd, '.pi']));
-      }
-    }
+    return PathUtil.findFile(PathUtil.extensionConfigPath(input));
+  }
+
+  static extensionConfigPath(input: FindConfigInput, agentDir?: string): string {
+    const base = input.type === 'global' ? (agentDir ?? getAgentDir()) : path.join(input.cwd, '.pi');
+    return path.join(base, 'extensions', EXTENSION_ID, 'config.json');
   }
 
   static getAgentsDirectory(input: FindConfigInput): string {
@@ -106,10 +104,6 @@ export class PathUtil {
     }
 
     throw new Error(`Unable to locate ${PACKAGE_NAME} package root`);
-  }
-
-  private static getExtensionConfig(paths: string[]): string {
-    return path.join(...paths, 'extensions', EXTENSION_ID, 'config.json');
   }
 
   private static getExtensionAgentsDir(paths: string[]): string {

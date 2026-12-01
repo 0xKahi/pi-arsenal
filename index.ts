@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { ConfigLoader } from './src/config/config-loader.ts';
+import { registerArsenal } from './src/extensions/arsenal/arsenal.extension.ts';
 import { registerAskUser } from './src/extensions/ask-user/ask-user.extension.ts';
 import { registerMultiverse } from './src/extensions/multiverse/multiverse.extension.ts';
 import { registerP2pCouncil } from './src/extensions/p2p-council/p2p-council.extension.ts';
@@ -19,6 +20,7 @@ export default function piArsenalExtension(pi: ExtensionAPI): void {
     for (const warning of result.warnings) ctx.ui.notify(`pi-arsenal: ${warning}`, 'warning');
   });
 
+  registerArsenal(pi, { config });
   registerTmuxPopup(pi, { config });
   registerP2pCouncil(pi, { config });
   registerAskUser(pi, { config });

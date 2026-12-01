@@ -1,6 +1,9 @@
 import type { ExtensionContext, Theme } from '@earendil-works/pi-coding-agent';
 import type { ModalComponentFactory, ModalTab } from '../../../libs/modal';
 import { ListTab, ModalDialog, presentModal, VimNavigationScheme } from '../../../libs/modal';
+import { ArsenalConfigStore } from '../../arsenal/config-store';
+import { ARSENAL_FEATURES } from '../../arsenal/features';
+import { FeatureSettingsView, type ReloadNotice } from '../../arsenal/settings/feature-settings-view';
 import type { SessionRole } from '../agents/session-role-state.ts';
 import type { PresetSelection } from '../agents/subagent-model-resolver.ts';
 import type { ChildSessionSnapshot } from '../child-sessions/child-session-projection.ts';
@@ -21,7 +24,9 @@ export interface MultiverseModalState {
   presets?: MultiverseAgentPresetTabState;
 }
 
-export function buildMultiverseModalFactory(state: MultiverseModalState): ModalComponentFactory<MultiverseModalResult> {
+const [multiverseFeature] = ARSENAL_FEATURES;
+
+export function buildMultiverseModalFactory(state: MultiverseModalState, store: ArsenalConfigStore): ModalComponentFactory<MultiverseModalResult> {
   return (tui, theme, keybindings, done, frame) => {
     const disabled = (agent: ParentAgent) => state.role.kind !== 'parent' || (agent === 'megamind' && !state.megamindAvailable);
     const switchTab = new ListTab<ParentAgent>(theme, {
@@ -46,8 +51,20 @@ export function buildMultiverseModalFactory(state: MultiverseModalState): ModalC
             childSessionsTab,
           ];
 
-    return new ModalDialog(tui, theme, keybindings, {
+    const notice: ReloadNotice = { changed: false };
+    const settingsTab = new FeatureSettingsView(theme, {
+      feature: multiverseFeature,
+      store,
+      notice,
+      embedded: true,
+      requestRender: () => tui.requestRender(),
+    });
+    tabs.push(settingsTab);
+
+    return new ModalDialog<MultiverseModalResult>(tui, theme, keybindings, {
       tabs,
+      notices: () => (notice.changed ? ['reload for changes to take effect'] : []),
+      noticePlacement: 'bottom',
       navigation: new VimNavigationScheme(),
       frame,
       height: state.presets === undefined ? 'auto' : 'fit',
@@ -67,6 +84,10 @@ function renderAgentRow(agent: ParentAgent, selected: boolean, active: ParentAge
   return `${prefix}${styledLabel}${activeMarker}${disabledMarker}`;
 }
 
-export function openMultiverseModal(ctx: ExtensionContext, state: MultiverseModalState): Promise<MultiverseModalResult> {
-  return presentModal(ctx.ui, 'inline', buildMultiverseModalFactory(state));
+export function openMultiverseModal(
+  ctx: ExtensionContext,
+  state: MultiverseModalState,
+  { agentDir }: { agentDir?: string } = {},
+): Promise<MultiverseModalResult> {
+  return presentModal(ctx.ui, 'inline', buildMultiverseModalFactory(state, new ArsenalConfigStore(ctx, { agentDir })));
 }

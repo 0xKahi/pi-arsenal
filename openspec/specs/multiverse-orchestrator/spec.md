@@ -74,7 +74,7 @@ Each explicit parent-agent switch SHALL append an `arsenal-parent-agent` custom 
 - **THEN** it uses Default without restoring or rewriting that preference and without issuing a roster warning
 
 ### Requirement: Multiverse persona-switching modal
-While Multiverse is enabled, the system SHALL register a `/multiverse` command and matching `PI_VIM_KEY_EVENT` that open the same TUI modal. The modal SHALL use Vim navigation and contain `[Switch Agents]`, `[Presets]`, and `[Child Sessions]` tabs. The child-sessions tab SHALL provide the child session list and transcript view specified by multiverse-child-session-view. The switch tab SHALL list Default and Megamind and initially select the active persona. Selecting Megamind SHALL append its prompt and activate the batch tool from the next turn. Selecting Default SHALL remove the contribution and deactivate the tool from the next turn. Each successful persona selection SHALL append the durable preference and update the displayed agent name. A running turn SHALL retain the persona with which it started. The Presets tab SHALL offer model lineup inspection and non-persistent selection as specified by multiverse-presets, independently of persona selection.
+While Multiverse is enabled, the system SHALL register a `/multiverse` command and matching `PI_VIM_KEY_EVENT` that open the same TUI modal. The modal SHALL use Vim navigation and contain `[Switch Agents]`, `[Presets]`, `[Child Sessions]`, and `[Settings]` tabs, and SHALL open on `[Switch Agents]`. The child-sessions tab SHALL provide the child session list and transcript view specified by multiverse-child-session-view. The switch tab SHALL list Default and Megamind and initially select the active persona. Selecting Megamind SHALL append its prompt and activate the batch tool from the next turn. Selecting Default SHALL remove the contribution and deactivate the tool from the next turn. Each successful persona selection SHALL append the durable preference and update the displayed agent name. A running turn SHALL retain the persona with which it started. The Presets tab SHALL offer model lineup inspection and non-persistent selection as specified by multiverse-presets, independently of persona selection.
 
 #### Scenario: Switching to Megamind
 - **WHEN** a Default parent switches to Megamind
@@ -86,7 +86,7 @@ While Multiverse is enabled, the system SHALL register a `/multiverse` command a
 
 #### Scenario: Command and key event share the modal
 - **WHEN** an enabled TUI user invokes `/multiverse` or emits its Pi Vim key event
-- **THEN** the same three-tab modal opens with Vim navigation
+- **THEN** the same modal opens on `[Switch Agents]` with Vim navigation and its `[Settings]` tab available
 
 #### Scenario: Child sessions placeholder
 - **WHEN** the user opens the Child Sessions tab
@@ -110,3 +110,14 @@ While Multiverse is enabled, a session containing a valid `arsenal-subagent` ide
 #### Scenario: Child contains historical parent entry
 - **WHEN** Multiverse is enabled and a child session contains a parent-agent entry
 - **THEN** its child identity remains authoritative and the parent entry has no effect
+
+### Requirement: Multiverse modal Settings tab
+The Multiverse modal's `[Settings]` tab SHALL offer the feature settings actions specified by open-arsenal for `multiverse` only, with the same persistence and reload notice. Using it SHALL NOT change whether Multiverse is active in the current session.
+
+#### Scenario: Disabling from the Settings tab
+- **WHEN** Multiverse is enabled with no project override and the user chooses `Disable` on the `[Settings]` tab
+- **THEN** global configuration sets `multiverse.enabled` to `false`, Multiverse stays active in the current session, and the modal shows `reload for changes to take effect` in the warning color
+
+#### Scenario: Settings tab is limited to Multiverse
+- **WHEN** the user opens the `[Settings]` tab
+- **THEN** it shows settings actions for `multiverse` only and no other pi-arsenal feature

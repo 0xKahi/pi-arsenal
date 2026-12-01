@@ -99,13 +99,16 @@ The widget updates in real time as members join, leave, or change status.
 
 ## Modal Interface
 
-The `/p2p-council` command opens an interactive modal with:
+The `/p2p-council` command and its Pi Vim key event open on the **Councils** tab. It lists live councils and their connection status. Choose **create new** to name and host a council, or select a council to view its roster, join, or disconnect.
 
-- **Council list** — all live councils with connection status
-- **Create new** — name a council and become its host
-- **Council detail** — peek at a council's roster before joining, join, or disconnect
+Use `Tab` or `Shift+Tab` to switch between **Councils** and **Settings**. When a name field is focused, those keys stay with the input instead of switching tabs. Both tabs use the configured `p2p_council.layout`: `"inline"` (rendered in-place) or `"overlay"` (floating above content).
 
-The modal layout is configurable as `"inline"` (rendered in-place) or `"overlay"` (floating above content).
+**Settings** shows the on-disk enabled state of `p2p_council` and the config paths. It offers only the toggle opposite to the current state: **Enable** or **Disable**.
+
+- Without a project override, the toggle saves to the global config. In a trusted project, **Enable in this project** or **Disable in this project** saves to the project config instead.
+- With a trusted project override, the toggle saves to the project config. **Reset project override** removes the project's `enabled` setting so the global value or default applies.
+
+Changes are saved immediately, but the current session and any council connection are unchanged. The modal shows `reload for changes to take effect`; it doesn't reload Pi automatically.
 
 ## Protocol
 

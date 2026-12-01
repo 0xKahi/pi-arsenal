@@ -1,11 +1,18 @@
-import { describe, expect, it } from 'bun:test';
-import type { KeybindingsManager, Theme } from '@earendil-works/pi-coding-agent';
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import type { ExtensionAPI, ExtensionContext, KeybindingsManager, Theme } from '@earendil-works/pi-coding-agent';
+import { ConfigLoader } from '../../../../src/config/config-loader';
+import { ArsenalConfigStore } from '../../../../src/extensions/arsenal/config-store';
 import {
   buildMultiverseModalFactory,
   type MultiverseModalResult,
   openMultiverseModal,
 } from '../../../../src/extensions/multiverse/modal/open-multiverse-modal.ts';
-import type { ModalDialog } from '../../../../src/libs/modal';
+import { registerMultiverse } from '../../../../src/extensions/multiverse/multiverse.extension.ts';
+import type { ModalComponentFactory, ModalDialog } from '../../../../src/libs/modal';
+import { PathUtil } from '../../../../src/utils/path.util';
 
 const theme = {
   fg: (color: string, text: string) => `[${color}]${text}[/${color}]`,
@@ -18,6 +25,17 @@ const keybindings = {
 } as unknown as KeybindingsManager;
 
 const tui = { terminal: { rows: 24 }, requestRender: () => undefined };
+let root: string;
+let agentDir: string;
+let configCtx: Pick<ExtensionContext, 'cwd' | 'isProjectTrusted'>;
+
+beforeEach(() => {
+  tui.terminal.rows = 24;
+  root = mkdtempSync(join(tmpdir(), 'arsenal-multiverse-modal-'));
+  agentDir = join(root, 'agent');
+  configCtx = { cwd: join(root, 'project'), isProjectTrusted: () => true };
+});
+afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 const parentRole = { kind: 'parent' } as const;
 const childRole = {
@@ -50,7 +68,8 @@ function dialog(
   },
   results: MultiverseModalResult[] = [],
 ): ModalDialog<MultiverseModalResult> {
-  return buildMultiverseModalFactory({ childSessions: [], ...state })(
+  const store = new ArsenalConfigStore(configCtx, { agentDir });
+  return buildMultiverseModalFactory({ childSessions: [], ...state }, store)(
     tui as never,
     theme,
     keybindings,
@@ -60,7 +79,7 @@ function dialog(
 }
 
 describe('Multiverse modal', () => {
-  it('shows both tabs and initially selects the active persona', () => {
+  it('initially selects the active persona on Switch Agents', () => {
     const modal = dialog({ activeAgent: 'megamind', role: parentRole, megamindAvailable: true });
     const rendered = modal.render(160).join('\n');
 
@@ -128,7 +147,7 @@ describe('Multiverse modal', () => {
     expect(results).toEqual([]);
   });
 
-  it('renders grouped preset previews in a third tab and selects a named preset', () => {
+  it('renders grouped preset previews and selects a named preset', () => {
     const results: MultiverseModalResult[] = [];
     const modal = dialog(
       {
@@ -325,7 +344,7 @@ describe('Multiverse modal', () => {
     expect(rendered).toContain('No available agents.');
   });
 
-  it('keeps short tabs compact and cycles Presets before Child Sessions', () => {
+  it('keeps short tabs compact and cycles Switch Agents, Presets, Child Sessions, then Settings', () => {
     const modal = dialog({
       activeAgent: 'default',
       role: parentRole,
@@ -338,20 +357,141 @@ describe('Multiverse modal', () => {
       },
     });
 
-    expect(modal.render(100).length).toBeLessThan(12);
+    const initial = modal.render(100);
+    expect(initial.length).toBeLessThan(12);
+    const strip = initial.find(line => line.includes('[accent]Switch Agents[/accent]'));
+    expect(strip?.match(/\[(?:accent|muted)\][A-Z][a-z ]*\[\/(?:accent|muted)\]/gi)).toEqual([
+      '[accent]Switch Agents[/accent]',
+      '[muted]Presets[/muted]',
+      '[muted]Child Sessions[/muted]',
+      '[muted]Settings[/muted]',
+    ]);
     modal.handleInput('\t');
-    expect(modal.render(100).join('\n')).toContain('Presets');
+    expect(modal.activeTab.label).toBe('Presets');
     expect(modal.render(100).length).toBeLessThan(12);
     modal.handleInput('\t');
     expect(modal.render(100).join('\n')).toContain('No child sessions on this branch.');
     expect(modal.render(100).length).toBeLessThan(12);
+    modal.handleInput('\t');
+    expect(modal.activeTab.label).toBe('Settings');
+    modal.handleInput('\t');
+    expect(modal.activeTab.label).toBe('Switch Agents');
+  });
+
+  it('shows settings actions for Multiverse only', () => {
+    const modal = dialog({ activeAgent: 'default', role: parentRole, megamindAvailable: true });
     modal.handleInput('\u001b[Z');
-    expect(modal.render(100).join('\n')).toContain('Presets');
+    const rendered = modal.render(400).join('\n');
+    expect(rendered).toContain('[accent]Settings[/accent]');
+    expect(rendered).toContain('[accent]Multiverse[/accent]');
+    expect(rendered).toContain(`global: ${PathUtil.extensionConfigPath({ type: 'global' }, agentDir)}`);
+    expect(rendered).toContain('State: disabled');
+    expect(rendered).toContain('[accent]→ [/accent][accent]Enable[/accent]');
+    expect(rendered).toContain('saved to the global config.json');
+    expect(rendered).toContain('Enable in this project');
+    expect(rendered).toContain('saved to the project config.json');
+    expect(rendered).toContain('[dim]Enter[/dim][muted] Select[/muted]');
+    expect(rendered).toContain('[dim]Tab[/dim][muted] Switch[/muted]');
+    expect(rendered).toContain('[dim]Esc[/dim][muted] Close[/muted]');
+    expect(rendered).not.toContain('[dim]esc[/dim]');
+    for (const absent of ['Disable', 'Reset project override', 'P2P Council', 'Ask User', 'Tmux Popup']) {
+      expect(rendered).not.toContain(absent);
+    }
+  });
+
+  it('disables globally without deactivating Multiverse and shows a warning until close', async () => {
+    const configPath = PathUtil.extensionConfigPath({ type: 'global' }, agentDir);
+    const initialConfig = { multiverse: { enabled: true, defaultAgent: 'megamind' }, ask_user: { enabled: true } };
+    mkdirSync(dirname(configPath), { recursive: true });
+    writeFileSync(configPath, JSON.stringify(initialConfig));
+    const config = new ConfigLoader();
+    const loaded = config.initializeConfig(configCtx, {
+      findExtensionConfig: input => PathUtil.findFile(PathUtil.extensionConfigPath(input, agentDir)),
+    });
+    expect(loaded.success).toBe(true);
+
+    const handlers = new Map<string, (event: never, ctx: ExtensionContext) => unknown>();
+    let command!: (args: string, ctx: ExtensionContext) => Promise<void>;
+    let activeTools = ['read'];
+    const pi = {
+      on: (name: string, handler: (event: never, ctx: ExtensionContext) => unknown) => handlers.set(name, handler),
+      registerCommand: (_name: string, { handler }: { handler: typeof command }) => {
+        command = handler;
+      },
+      registerTool: () => undefined,
+      getAllTools: () => ['read', 'spawn'].map(name => ({ name })),
+      getActiveTools: () => activeTools,
+      setActiveTools: (tools: string[]) => {
+        activeTools = tools;
+      },
+      events: { emit: () => undefined, on: () => undefined },
+    } as unknown as ExtensionAPI;
+
+    let modal!: ModalDialog<MultiverseModalResult>;
+    let onRender = () => {};
+    const ctx = {
+      ...configCtx,
+      mode: 'tui',
+      sessionManager: { getEntries: () => [], getBranch: () => [] },
+      ui: {
+        notify: () => undefined,
+        custom: (factory: ModalComponentFactory<MultiverseModalResult>) => {
+          const { promise, resolve } = Promise.withResolvers<MultiverseModalResult>();
+          modal = factory({ ...tui, requestRender: () => onRender() } as never, theme, keybindings, resolve, 'inline') as typeof modal;
+          return promise;
+        },
+      },
+    } as unknown as ExtensionContext;
+    const activation = registerMultiverse(pi, { config, agentDir, globalAgentsDirectory: agentDir, projectAgentsDirectory: configCtx.cwd });
+    handlers.get('session_start')?.({} as never, ctx);
+    expect(activeTools).toContain('spawn');
+
+    const opened = command('', ctx);
+    modal.handleInput('\u001b[Z');
+    const settings = modal.render(160).join('\n');
+    expect(settings).toContain('State: enabled');
+    expect(settings).not.toContain('project override:');
+    expect(settings).toContain('[accent]→ [/accent][accent]Disable[/accent]');
+    expect(settings).toContain('saved to the global config.json');
+    modal.handleInput('\r');
+    // The input render is synchronous; wait for the render triggered by the completed write.
+    const finished = Promise.withResolvers<void>();
+    onRender = finished.resolve;
+    await finished.promise;
+    expect(JSON.parse(readFileSync(configPath, 'utf8'))).toEqual({
+      ...initialConfig,
+      multiverse: { ...initialConfig.multiverse, enabled: false },
+    });
+    expect(config.getMultiverse().enabled).toBe(true);
+    expect(activation.parentAgentState.getActive()).toBe('megamind');
+    expect(activeTools).toContain('spawn');
+    const expectBottomWarning = () => {
+      const lines = modal.render(160);
+      const warning = 'reload for changes to take effect';
+      expect(lines.filter(line => line.includes(warning))).toHaveLength(1);
+      expect(lines.at(-3)).toContain(warning);
+      expect(lines.at(-3)).toContain('[warning]');
+    };
+    expectBottomWarning();
+    modal.handleInput('\t');
+    expect(modal.activeTab.label).toBe('Switch Agents');
+    expectBottomWarning();
+    modal.handleInput('\u001b');
+    await opened;
+
+    const reopened = command('', ctx);
+    expect(modal.activeTab.label).toBe('Switch Agents');
+    modal.handleInput('\u001b[Z');
+    expect(modal.render(160).join('\n')).toContain('State: disabled');
+    expect(modal.render(160).join('\n')).not.toContain('reload for changes to take effect');
+    modal.handleInput('\u001b');
+    await reopened;
   });
 
   it('presents with the shared inline modal host', async () => {
     const options: unknown[] = [];
     const ctx = {
+      ...configCtx,
       ui: {
         custom: (_factory: unknown, value: unknown) => {
           options.push(value);
@@ -359,7 +499,7 @@ describe('Multiverse modal', () => {
         },
       },
     };
-    await openMultiverseModal(ctx as never, { childSessions: [], activeAgent: 'default', role: parentRole, megamindAvailable: true });
+    await openMultiverseModal(ctx as never, { childSessions: [], activeAgent: 'default', role: parentRole, megamindAvailable: true }, { agentDir });
     expect(options).toEqual([undefined]);
   });
 });

@@ -42,8 +42,10 @@ export interface ModalDialogOptions<TResult> {
   height?: ModalHeight;
   /** Optional title line rendered above the tab strip. */
   title?: string | (() => string);
-  /** Warning-styled notice lines rendered below the tab strip. */
+  /** Warning-styled notice lines. */
   notices?: readonly string[] | (() => readonly string[]);
+  /** Place notices below the tab strip (default) or at the bottom, before any shell hints. */
+  noticePlacement?: 'top' | 'bottom';
   /** Cap on rendered notice lines; overflow is summarized. Defaults to unlimited. */
   maxNoticeLines?: number;
   /** Optional shared text filter between the tab strip and content. */
@@ -286,7 +288,8 @@ export class ModalDialog<TResult> implements Component, Focusable {
 
     const labels = this.options.tabs.map(tab => tab.label);
     lines.push(renderTabStrip(this.theme, labels, this.activeTabIndex, width));
-    lines.push(...this.noticeLines(width));
+    const bottomNotices = this.options.noticePlacement === 'bottom';
+    if (!bottomNotices) lines.push(...this.noticeLines(width));
 
     lines.push('');
     if (this.filterInput !== undefined) {
@@ -309,7 +312,8 @@ export class ModalDialog<TResult> implements Component, Focusable {
     }
     lines.push(...content, '');
 
-    if (!this.topLayer()?.rendersHints) lines.push(singleLine(hintRow(this.theme, this.footerHints()), width));
+    if (bottomNotices) lines.push(...this.noticeLines(width));
+    if (!layer?.rendersHints) lines.push(singleLine(hintRow(this.theme, this.footerHints()), width));
     return lines;
   }
 
