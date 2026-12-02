@@ -69,6 +69,57 @@ describe('buildSpawnRows', () => {
     expect(output).toContain('—');
   });
 
+  it('prefers live model, thinking level, display grants, and drops over the interaction', () => {
+    const progress = new SpawnProgress([{ label: 'resume', agent: 'fixer', action: 'continue' }], () => 0);
+    progress.start(0);
+    progress.resolveModel(0, 'codex/gpt-6.2-sol', 'medium');
+    progress.resolveSkills(0, ['live'], ['live-stale']);
+    const previous = childInteraction();
+    const rows = buildSpawnRows({
+      args: undefined,
+      details: {
+        ...details(progress),
+        interactions: [
+          {
+            ...previous,
+            telemetry: { ...previous.telemetry, thinkingLevel: 'low' },
+            grantedSkills: ['persisted'],
+            droppedSkills: ['persisted-stale'],
+          },
+        ],
+      },
+    });
+
+    expect(rows[0]).toMatchObject({
+      model: 'codex/gpt-6.2-sol',
+      thinkingLevel: 'medium',
+      grantedSkills: ['live'],
+      droppedSkills: ['live-stale'],
+    });
+    expect(render(rows, true)).toContain('dropped skills: [live-stale]');
+  });
+
+  it('restores persisted-only model and drops, and filters grants against the resolved agent definition', () => {
+    const interaction = childInteraction({ grantedSkills: ['a', 'declared', 'b'], droppedSkills: ['stale'] });
+    interaction.telemetry.thinkingLevel = 'low';
+    const rows = buildSpawnRows({
+      args: undefined,
+      details: { version: 1, kind: 'spawn', interactions: [interaction] },
+      definitionSkills: agent => (agent === 'fixer' ? ['declared'] : undefined),
+    });
+
+    expect(rows[0]).toMatchObject({
+      model: 'anthropic/model',
+      thinkingLevel: 'low',
+      grantedSkills: ['a', 'b'],
+      droppedSkills: ['stale'],
+    });
+    const collapsed = render(rows);
+    expect(collapsed).toContain('anthropic/model (low)\n   + skills · [a, b]\n   0 tools');
+    expect(collapsed).not.toContain('dropped skills');
+    expect(render(rows, true)).toContain('dropped skills: [stale]');
+  });
+
   it('advances the timer while a child sits inside one long tool call emitting no events', () => {
     const clock = { value: 0 };
     const progress = new SpawnProgress([{ label: 'implement', agent: 'fixer', action: 'create' }], () => clock.value);
@@ -116,6 +167,71 @@ describe('SpawnResultComponent', () => {
     progress.settle(1, 'failure', 'model failure');
     expect(update()).toEndWith(' 1 reply · 1 failed');
     component.dispose();
+  });
+
+  it('styles the resolved model and inserts the colored skills line before activity', () => {
+    const progress = new SpawnProgress([
+      { label: 'fix', agent: 'fixer', action: 'create' },
+      { label: 'inspect', agent: 'explorer', action: 'create' },
+    ], () => 0);
+    progress.start(0);
+    progress.resolveModel(0, 'codex/gpt-6.2-sol', 'medium');
+    progress.resolveSkills(0, ['a', 'b']);
+    const themed: SpawnTheme = { ...theme, fg: (color, text) => `<${color}>${text}</${color}>` };
+    const component = new SpawnResultComponent(themed, () => {});
+    component.update({ rows: buildSpawnRows({ args: undefined, details: details(progress), now: 1000 }), expanded: false });
+
+    const lines = component.render(240);
+    component.dispose();
+    expect(lines).toHaveLength(5);
+    expect(lines[0]).toEndWith('<muted> · codex/gpt-6.2-sol (medium)</muted>');
+    expect(lines[1]).toBe('<dim>│  </dim><toolDiffAdded>+</toolDiffAdded><muted> skills</muted><dim> · </dim><muted>[a, b]</muted>');
+    expect(lines[2]).toContain('<muted>0 tools</muted>');
+    expect(lines[3]).toEndWith('<dim>—</dim>');
+    expect(lines[4]).toContain('queued');
+  });
+
+  it('renders a persisted model without parentheses and omits definition-only grants', () => {
+    const rows = buildSpawnRows({
+      args: undefined,
+      details: { version: 1, kind: 'spawn', interactions: [childInteraction({ grantedSkills: ['declared'] })] },
+      definitionSkills: () => ['declared'],
+    });
+
+    const lines = renderLines(rows);
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toEndWith(' · anthropic/model');
+    expect(lines[1]).toContain('0 tools');
+  });
+
+  it('sanitizes granted and dropped names and truncates the skills line at narrow widths', () => {
+    const rows = buildSpawnRows({
+      args: undefined,
+      details: {
+        version: 1,
+        kind: 'spawn',
+        interactions: [
+          childInteraction({
+            grantedSkills: ['\u001b[31ma\tline\nb\u0007', '界'.repeat(40)],
+            droppedSkills: ['\u001b[2Jstale\tname'],
+          }),
+        ],
+      },
+    });
+
+    expect(renderLines(rows)[1]).toStartWith('   + skills · [a line b , ');
+    expect(render(rows, true)).toContain('dropped skills: [stale name]');
+    // The truncator can append its own ANSI reset even with the identity theme.
+    const lines = renderLines(rows, false, 28).map(line => line.replace(/\u001b\[0m$/, ''));
+    expect(lines[1]).toStartWith('   + skills · [a line b , ');
+    expect(lines[1]).not.toEndWith(']');
+    for (const line of lines) {
+      expect(line).not.toContain('\u001b');
+      expect(line).not.toContain('\u0007');
+      expect(line).not.toContain('\t');
+      expect(line).not.toContain('\n');
+      expect(visibleWidth(line)).toBeLessThanOrEqual(28);
+    }
   });
 
   it('renders two lines per task plus a counts footer across mixed terminal states', () => {
@@ -193,12 +309,13 @@ describe('SpawnResultComponent', () => {
     const rows = buildSpawnRows({
       args,
       details: { version: 1, kind: 'spawn', interactions: [hostile], progress: progress.snapshot() },
+      now: 1000,
     });
 
     for (const line of renderLines(rows, true, 40)) {
-      expect(line).not.toContain('\u001b');
+      expect(line.replace(/\u001b\[0m$/, '')).not.toContain('\u001b');
       expect(line).not.toContain('\u0007');
-      expect(line.length).toBeLessThanOrEqual(40);
+      expect(visibleWidth(line)).toBeLessThanOrEqual(40);
     }
   });
 
@@ -314,6 +431,8 @@ describe('spawn renderResult', () => {
     const tool = createSpawnTool({
       getExecutionContext: () => ({}) as never,
       availableAgents: () => ['fixer'],
+      availableSkills: () => [],
+      definitionSkills: () => undefined,
     } satisfies SpawnToolHost);
     const context = { args, invalidate: () => {}, lastComponent: undefined as unknown };
 
@@ -328,6 +447,25 @@ describe('spawn renderResult', () => {
     (first as SpawnResultComponent).dispose();
   });
 
+  it('uses the host definition to filter grants when rendering persisted interactions', () => {
+    const tool = createSpawnTool({
+      getExecutionContext: () => undefined,
+      availableAgents: () => ['fixer'],
+      availableSkills: () => [],
+      definitionSkills: name => (name === 'fixer' ? ['declared'] : undefined),
+    });
+    const result = {
+      content: [],
+      details: { version: 1, kind: 'spawn', interactions: [childInteraction({ grantedSkills: ['declared', 'granted'] })] },
+    };
+    const component = tool.renderResult?.(result as never, { expanded: false, isPartial: false }, theme as unknown as Theme, { args } as never);
+    const output = (component as SpawnResultComponent).render(120).join('\n');
+
+    expect(output).toContain('+ skills · [granted]');
+    expect(output).not.toContain('declared');
+    (component as SpawnResultComponent).dispose();
+  });
+
   it('persists the capped progress trail with the settled result so it can be expanded later', async () => {
     const progress = new SpawnProgress([{ label: 'implement', agent: 'fixer', action: 'create' }], () => 0);
     progress.start(0);
@@ -336,6 +474,8 @@ describe('spawn renderResult', () => {
     const tool = createSpawnTool({
       getExecutionContext: () => ({}) as never,
       availableAgents: () => ['fixer'],
+      availableSkills: () => [],
+      definitionSkills: () => undefined,
       run: async () => ({ interactions: [childInteraction({ body: 'done' })], progress, aborted: false }),
     });
 

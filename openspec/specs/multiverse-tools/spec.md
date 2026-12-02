@@ -7,7 +7,7 @@ Defines the blocking batch interface for creating and continuing durable childre
 ## Requirements
 
 ### Requirement: Batch interaction tool
-While Multiverse is enabled and Megamind is active in a parent session, the system SHALL provide one tool accepting shared `context` and a non-empty ordered task array. Each task SHALL explicitly choose `create` with an enabled subagent and task text, or `continue` with a child session ID and task text, and MAY include a short name. The entire request SHALL be validated before dispatch.
+While Multiverse is enabled and Megamind is active in a parent session, the system SHALL provide one tool accepting shared `context` and a non-empty ordered task array. Each task SHALL explicitly choose `create` with an enabled subagent and task text, or `continue` with a child session ID and task text, and MAY include a short name. Either kind of task MAY include `skills`, a list of skill names to grant the child. The entire request SHALL be validated before dispatch.
 
 #### Scenario: Create and continue in one batch
 - **WHEN** a valid batch mixes new-child and existing-child tasks
@@ -20,6 +20,10 @@ While Multiverse is enabled and Megamind is active in a parent session, the syst
 #### Scenario: Empty batch rejected
 - **WHEN** the task array is empty
 - **THEN** the call fails before dispatch
+
+#### Scenario: Task grants skills
+- **WHEN** a create or continue task includes `skills` naming skills loaded in the parent session
+- **THEN** the call is accepted and the child of that task receives those skills
 
 ### Requirement: Spawn admission uses resolved activation
 The registered spawn tool SHALL admit execution only from an enabled, eligible Megamind parent. Admission and create-target validation SHALL use the same resolved session registry and SHALL NOT reload definitions or rebuild prompts. A disabled feature, Default parent, or enabled child SHALL be rejected before dispatch even if the registered tool is invoked directly.
@@ -179,3 +183,44 @@ An expanded batch SHALL additionally present the caller-supplied shared context 
 #### Scenario: Completed summary
 - **WHEN** a batch settles
 - **THEN** collapsed and expanded views distinguish success, failure, and abort and expose child session IDs
+
+### Requirement: Skill grants are validated before dispatch
+Every name in a task's `skills` SHALL match a skill loaded in the parent session at the time of the call. Any unknown name, non-string entry, or empty name SHALL reject the entire call before any task starts, identifying the task and the name. Repeated names within a task SHALL be deduplicated in first-occurrence order without rejection.
+
+#### Scenario: Unknown skill rejects the batch
+- **WHEN** any task's `skills` names a skill that is not loaded in the parent session
+- **THEN** the call fails before any task starts and identifies the offending task and skill name
+
+#### Scenario: Repeated skill names are collapsed
+- **WHEN** a task's `skills` repeats a name
+- **THEN** the call is accepted and the skill is granted once
+
+### Requirement: Task rows show the child's model
+Once a task's model has been resolved, its row header SHALL show that model as `provider/model-id` followed by its thinking level in parentheses, styled like the new/resume label. A queued task whose model is not yet resolved SHALL omit the model segment rather than showing a placeholder. A settled row SHALL continue to show the model and thinking level recorded for its interaction.
+
+#### Scenario: Running task shows model
+- **WHEN** a task acquires a slot and its model resolves to `codex/gpt-6.2-sol` with thinking level `medium`
+- **THEN** its row header ends with `codex/gpt-6.2-sol (medium)`
+
+#### Scenario: Queued task omits model
+- **WHEN** a task is still queued
+- **THEN** its row header shows no model segment
+
+#### Scenario: Settled row keeps model after reload
+- **WHEN** a settled batch is rendered from persisted tool details
+- **THEN** each dispatched row still shows the model and thinking level its interaction ran with
+
+### Requirement: Task rows show granted skills
+When a child runs with orchestrator-granted skills, its row SHALL include a line between the header and the activity line reading `+ skills · [<names>]`, listing only granted skills that the child's definition does not already declare. The line SHALL be styled like the tool-count text, with the leading `+` styled as an added-diff marker. A row with no such skills SHALL omit the line. The line SHALL be width-bounded like other row lines.
+
+#### Scenario: Granted skills are listed
+- **WHEN** a task's child runs with granted skills `a` and `b` that its definition does not declare
+- **THEN** its row shows `+ skills · [a, b]` beneath the header
+
+#### Scenario: Definition-declared skills are not repeated
+- **WHEN** a task grants a skill its definition already declares and no other skill
+- **THEN** its row shows no `+ skills` line
+
+#### Scenario: Dropped stale skill is visible on expansion
+- **WHEN** a continued child's previously granted skill no longer resolves and is dropped
+- **THEN** the expanded row states which granted skills were dropped, and the model-facing result is unchanged

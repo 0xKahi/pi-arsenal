@@ -38,6 +38,39 @@ describe('SpawnProgress', () => {
     expect(progress.snapshot()[1]?.startedAt).toBeUndefined();
   });
 
+  it('snapshots resolved model and skills without attaching them to queued tasks', () => {
+    const progress = progressFor({ value: 0 });
+    progress.start(0);
+    progress.resolveModel(0, 'codex/gpt-6.2-sol', 'medium');
+    progress.resolveSkills(0, ['a', 'b'], ['stale']);
+
+    const [started, queued] = progress.snapshot();
+    expect(started?.model).toBe('codex/gpt-6.2-sol');
+    expect(started?.thinkingLevel).toBe('medium');
+    expect(started?.grantedSkills).toEqual(['a', 'b']);
+    expect(started?.droppedSkills).toEqual(['stale']);
+    expect(queued?.phase).toBe('queued');
+    expect(queued?.model).toBeUndefined();
+    expect(queued?.thinkingLevel).toBeUndefined();
+    expect(queued?.grantedSkills).toBeUndefined();
+    expect(queued?.droppedSkills).toBeUndefined();
+
+    started?.grantedSkills?.push('other');
+    started?.droppedSkills?.pop();
+    expect(progress.snapshot()[0]?.grantedSkills).toEqual(['a', 'b']);
+    expect(progress.snapshot()[0]?.droppedSkills).toEqual(['stale']);
+  });
+
+  it('stores empty skill arrays as undefined', () => {
+    const progress = progressFor({ value: 0 });
+    progress.start(0);
+    progress.resolveSkills(0, ['a'], ['stale']);
+    progress.resolveSkills(0, [], []);
+
+    expect(progress.snapshot()[0]?.grantedSkills).toBeUndefined();
+    expect(progress.snapshot()[0]?.droppedSkills).toBeUndefined();
+  });
+
   it('tracks tool use count, current tool, and last-call outcome without recording tool output', () => {
     const clock = { value: 0 };
     const progress = progressFor(clock);

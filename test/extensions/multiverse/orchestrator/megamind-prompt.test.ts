@@ -23,4 +23,13 @@ describe('buildMegamindPrompt', () => {
     expect(prompt).not.toContain('child-only prompt');
     expect(prompt).toContain('<tools>read</tools>');
   });
+
+  it('explains how to grant skills by name and extend them on continue', () => {
+    const prompt = buildMegamindPrompt([definition('reviewer')], 3);
+    const guide = prompt.slice(prompt.indexOf('<spawn_tool_guide>'));
+    expect(guide).toContain('via `tasks[].skills` using names from `<available_skills>`');
+    expect(guide).toContain('Grants persist across `continue`');
+    expect(guide).toContain('a later `continue` can extend them');
+    expect(prompt).not.toContain('pass the skill path');
+  });
 });

@@ -104,6 +104,19 @@ const interaction = (childSessionId: string, checkpointAfter: string | null, sta
   childInteraction({ childSessionId, checkpointAfter, status, interactionId: `${childSessionId}-interaction` });
 
 describe('latestChildInteraction', () => {
+  it('accepts persisted details from before skill grants and thinking level were recorded', () => {
+    const legacy = interaction('child-1', 'checkpoint-1', 'success');
+    const details = JSON.parse(JSON.stringify(spawnDetails([legacy])));
+    const persisted = details.interactions[0];
+
+    expect(persisted).not.toHaveProperty('grantedSkills');
+    expect(persisted).not.toHaveProperty('droppedSkills');
+    expect(persisted.telemetry).not.toHaveProperty('thinkingLevel');
+    expect(isChildInteraction(persisted)).toBe(true);
+    expect(isSpawnToolDetails(details)).toBe(true);
+    expect(latestChildInteraction([resultEntry('legacy', details)], 'child-1')).toEqual(legacy);
+  });
+
   it('selects the latest valid interaction for that child and ignores unrelated details', () => {
     const entries = [
       resultEntry('a', spawnDetails([interaction('child-1', 'checkpoint-1', 'success')])),

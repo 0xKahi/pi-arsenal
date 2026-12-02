@@ -71,6 +71,13 @@ describe('buildResultEnvelope', () => {
     expect(envelope.content).not.toContain('implementation');
   });
 
+  it('does not change model-facing output when skill metadata is present', () => {
+    const interaction = childInteraction({ body: 'done' });
+    const withSkills = { ...interaction, grantedSkills: ['loaded-skill'], droppedSkills: ['stale-skill'] };
+
+    expect(buildResultEnvelope([withSkills], 'abcdef')).toEqual(buildResultEnvelope([interaction], 'abcdef'));
+  });
+
   it('states a capped body as fact, offering no remedy and no file path', () => {
     const envelope = buildResultEnvelope([childInteraction({ body: 'partial', truncation: { totalBytes: 99, totalLines: 9 } })]);
 

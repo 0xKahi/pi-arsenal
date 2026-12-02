@@ -58,6 +58,7 @@ export interface ChildInteractionOutcome {
 export interface RunChildInteractionInput {
   cwd: string;
   definition: SubagentDefinition;
+  grantedSkills: Skill[];
   sessionManager: SessionManager;
   model: Model<Api>;
   thinkingLevel: ChildThinkingLevel;
@@ -201,7 +202,11 @@ export class ChildRuntime {
       checkpointBefore,
       // The newest persisted entry is the checkpoint; it falls back to the start point when nothing was written.
       checkpointAfter: input.sessionManager.getLeafId() ?? checkpointBefore,
-      telemetry: { ...ChildRuntime.collectTelemetry(runtime.session, started), model: `${input.model.provider}/${input.model.id}` },
+      telemetry: {
+        ...ChildRuntime.collectTelemetry(runtime.session, started),
+        model: `${input.model.provider}/${input.model.id}`,
+        thinkingLevel: input.thinkingLevel,
+      },
     };
   }
 
@@ -212,7 +217,7 @@ export class ChildRuntime {
     const resourceLoader = (this.factories.createResourceLoader ?? (options => new DefaultResourceLoader(options)))({
       cwd: input.cwd,
       agentDir,
-      ...ChildRuntime.resourcePolicy(input.definition),
+      ...ChildRuntime.resourcePolicy(input.definition, input.grantedSkills),
     });
     await resourceLoader.reload();
 
@@ -232,6 +237,7 @@ export class ChildRuntime {
   /** Resource overrides shared by every hydrated SDK child runtime. */
   private static resourcePolicy(
     definition: SubagentDefinition,
+    grantedSkills: readonly Skill[],
   ): Pick<
     DefaultResourceLoaderOptions,
     'skillsOverride' | 'systemPromptOverride' | 'appendSystemPromptOverride' | 'noContextFiles' | 'extensionFactories'
@@ -244,15 +250,19 @@ export class ChildRuntime {
       systemPromptOverride: () => definition.prompt,
       appendSystemPromptOverride: () => [],
       skillsOverride: base => ({
-        skills: ChildRuntime.filterSkills(base.skills, definition.skills),
+        skills: ChildRuntime.mergeSkills(base.skills, definition.skills, grantedSkills),
         diagnostics: base.diagnostics,
       }),
     };
   }
 
-  private static filterSkills(skills: readonly Skill[], allowedNames: readonly string[]): Skill[] {
+  private static mergeSkills(baseSkills: readonly Skill[], allowedNames: readonly string[], grantedSkills: readonly Skill[]): Skill[] {
     const allowed = new Set(allowedNames);
-    return skills.filter(skill => allowed.has(skill.name));
+    const skills = new Map<string, Skill>();
+    for (const skill of [...baseSkills.filter(skill => allowed.has(skill.name)), ...grantedSkills]) {
+      if (!skills.has(skill.name)) skills.set(skill.name, skill);
+    }
+    return [...skills.values()];
   }
 
   // --- session helpers --------------------------------------------------

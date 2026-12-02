@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import type { Skill } from '@earendil-works/pi-coding-agent';
 import { discoverSubagentPaths } from '../../../../src/extensions/multiverse/agents/subagent-paths.ts';
 import { SubAgentRegistry } from '../../../../src/extensions/multiverse/agents/subagent-registry.ts';
 import { runSpawn, type SpawnOrchestratorDependencies } from '../../../../src/extensions/multiverse/orchestrator/spawn-orchestrator.ts';
@@ -69,6 +70,7 @@ describe('spawn end-to-end with real child sessions', () => {
     subagentReasoning: () => undefined,
     getSubAgent: name => registry.getSubAgent(name),
     resolveContinuation: () => undefined,
+    parentSkills: () => new Map(),
     // The real runtime, pinned to the fake server's agent directory for credentials.
     runtime: new ChildRuntime({ agentDir: server.agentDir }),
     ...overrides,
@@ -138,6 +140,35 @@ describe('spawn end-to-end with real child sessions', () => {
     expect(continued.interactions[0]).toMatchObject({ status: 'success', childSessionId: first?.childSessionId, agent: 'explorer' });
     // Continuation reuses the same durable file rather than starting a new child.
     expect(JSON.stringify(server.requests.at(-1)?.messages)).toContain('first reply');
+  });
+
+  it('keeps a skill granted at create in the continued child system prompt', async () => {
+    server.script({ text: 'first reply' }, { text: 'second reply' });
+    const filePath = path.join(root, 'sticky-notes.md');
+    const skill: Skill = {
+      name: 'sticky-notes',
+      description: 'How to take notes',
+      filePath,
+      baseDir: root,
+      sourceInfo: { path: filePath, source: 'parent-extension', scope: 'temporary', origin: 'top-level' },
+      disableModelInvocation: false,
+    };
+    writeFileSync(filePath, `---\nname: ${skill.name}\ndescription: ${skill.description}\n---\nTake good notes.`);
+    const deps = dependencies('parent-sticky-skill', { parentSkills: () => new Map([[skill.name, skill]]) });
+
+    const created = await runSpawn({ context: 'ctx', tasks: [{ action: 'create', agent: 'explorer', task: 'start', skills: [skill.name] }] }, deps);
+    const first = created.interactions[0];
+    expect(first).toMatchObject({ status: 'success', grantedSkills: [skill.name] });
+    if (!first) throw new Error('Expected a create interaction');
+
+    const continued = await runSpawn(
+      { context: 'ctx', tasks: [{ action: 'continue', childSessionId: first.childSessionId, task: 'keep going' }] },
+      { ...deps, resolveContinuation: id => (id === first.childSessionId ? first : undefined) },
+    );
+
+    expect(continued.interactions[0]).toMatchObject({ status: 'success', childSessionId: first.childSessionId, grantedSkills: [skill.name] });
+    expect(server.requests).toHaveLength(2);
+    for (const request of server.requests) expect(request.system).toContain('<name>sticky-notes</name>');
   });
 
   it('rejects a continuation that is not reachable on the active parent branch', async () => {

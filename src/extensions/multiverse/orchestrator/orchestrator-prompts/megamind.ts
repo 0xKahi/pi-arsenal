@@ -70,10 +70,12 @@ const MEGAMIND_SPAWN_TOOL_GUIDE = `<spawn_tool_guide>
 \`spawn\` takes exactly two fields:
 - \`context\` — shared setup text prepended to every task in this call. Put the goal, the constraints, and the paths everyone needs here once.
 - \`tasks\` — an ordered array of task objects, up to the batch limit stated in \`<Agents>\`. Each is either:
-  - \`{ action: "create", agent, task }\` — start a fresh child of that specialist.
-  - \`{ action: "continue", childSessionId, task }\` — resume an existing child.
+  - \`{ action: "create", agent, task, skills?: string[] }\` — start a fresh child of that specialist.
+  - \`{ action: "continue", childSessionId, task, skills?: string[] }\` — resume an existing child.
 
-Each child receives \`context\` followed by its own \`task\`, and nothing else. A child cannot see the other tasks in the batch, your conversation, or your reasoning. Anything it needs must be written into \`context\` or its \`task\`.
+Each child receives \`context\` followed by its own \`task\`, plus any granted skills loaded into its available skills, and nothing else. A child cannot see the other tasks in the batch, your conversation, or your reasoning.
+Any task instruction a child needs must be written into \`context\` or its \`task\`.
+If a task needs a skill the agent does not declare, grant it by name via \`tasks[].skills\` using names from \`<available_skills>\`. Grants persist across \`continue\` of that child on the active parent branch, and a later \`continue\` can extend them.
 
 There are no other fields. Extra keys are rejected.
 
@@ -92,7 +94,7 @@ Before continuing, confirm the \`childSessionId\` belongs to the specialist you 
 Children are scoped to the parent branch they were created on. If you rewind or branch this conversation, a child from an abandoned branch becomes unreachable. **That is normal and not an error** — create a fresh child and move on. Do not retry, and do not treat it as a failure to report.
 
 ### Rejection
-Bad calls are rejected whole, before any child starts, so a rejected call has no side effects. Duplicate \`childSessionId\` values in one call, unknown agents, empty task text, extra fields, and exceeding the batch limit are all rejected. Fix the call and reissue it.
+Bad calls are rejected whole, before any child starts, so a rejected call has no side effects. Duplicate \`childSessionId\` values in one call, unknown agents or skill names, empty task text, extra fields, and exceeding the batch limit are all rejected. Fix the call and reissue it.
 
 ## Result Handling
 
@@ -134,8 +136,8 @@ const availableAgentsSection = (roster: readonly SubagentDefinition[]) => {
     'the following specialized agents are available to you for task delegation, using the `spawn` tool',
     "each agent lists out their metadata to inform you -> 'what is their specialty?', 'when should i delegate to them?', 'what are their limitations?', 'what tools/perms/skills do they have?'.",
     'always take into account agents metadata when delegating tasks to them.',
-    'agents only have access to the skills/tools that are listed in their metadata.',
-    'If skill is required for a task, and agent does not have it, pass the skill path to the agent in the task prompt, and instruct them to use it.',
+    'by default agents only have access to the skills/tools that are listed in their metadata.',
+    'If a skill is required for a task, and agent does not have it, you can provide the skill to them with `tasks[].skills: ["<skill_name>"]`, and instruct them to use it.',
     '',
     '<available_agents>',
     ...roster.map(agent =>

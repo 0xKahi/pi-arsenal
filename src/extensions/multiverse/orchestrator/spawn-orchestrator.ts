@@ -1,4 +1,5 @@
 import type { Api, Model } from '@earendil-works/pi-ai';
+import type { Skill } from '@earendil-works/pi-coding-agent';
 import type { SubAgentRegistry } from '../agents/subagent-registry.ts';
 import { CHILD_INTERACTION_VERSION } from '../constants.ts';
 import { type ChildInteraction, capOutput, createInteractionId, resolveCheckpointAfter } from '../results/child-interaction.ts';
@@ -24,6 +25,8 @@ export interface SpawnOrchestratorDependencies {
   getSubAgent: SubAgentRegistry['getSubAgent'];
   /** Resolves a continuation target from the active parent branch only. */
   resolveContinuation: (childSessionId: string) => ChildInteraction | undefined;
+  /** Skills loaded in the parent session this turn, keyed by name. Source of grantable skills. */
+  parentSkills: () => ReadonlyMap<string, Skill>;
   /** Injected so tests can substitute a whole child interaction without reaching into SDK internals. */
   runtime?: ChildRuntime;
 }
@@ -57,13 +60,16 @@ export async function runSpawn(
   const publish = () => options.onProgress?.(progress);
   publish();
 
+  const targets: Array<SpawnTarget | undefined> = [];
   const settled = await runWithGlobalConcurrency(
     input.tasks,
     dependencies.maxConcurrency,
     async (task, index) => {
       progress.start(index);
       publish();
-      const interaction = await runTask({ task, index, input, dependencies, runtime, signal: options.signal, progress, publish });
+      const target = resolveTarget(task, dependencies);
+      targets[index] = target;
+      const interaction = await runTask({ task, target, index, input, dependencies, runtime, signal: options.signal, progress, publish });
       progress.settle(index, interaction.status, interaction.error);
       publish();
       return interaction;
@@ -76,23 +82,30 @@ export async function runSpawn(
     const task = input.tasks[index] as SpawnTask;
     const status = result.status === 'aborted' ? 'aborted' : 'failure';
     progress.settle(index, status, result.status === 'rejected' ? result.error : undefined);
-    let agent: string | undefined;
-    if (task.action === 'continue') {
+    let target = targets[index];
+    if (result.status === 'aborted' && task.action === 'continue') {
       try {
-        agent = dependencies.resolveContinuation(task.childSessionId)?.agent;
+        target = resolveTarget(task, dependencies);
       } catch {
         // A resolver failure must not prevent other tasks from settling.
       }
     }
-    return placeholderInteraction(task, index, status, result.status === 'rejected' ? result.error : 'Aborted before dispatch.', agent);
+    return placeholderInteraction(task, index, status, result.status === 'rejected' ? result.error : 'Aborted before dispatch.', target);
   });
   publish();
 
   return { interactions, progress, aborted: options.signal?.aborted === true };
 }
 
+interface SpawnTarget {
+  agent: string;
+  checkpoint?: string | null;
+  grantedSkills?: string[];
+}
+
 interface RunTaskInput {
   task: SpawnTask;
+  target?: SpawnTarget;
   index: number;
   input: SpawnInput;
   dependencies: SpawnOrchestratorDependencies;
@@ -103,15 +116,14 @@ interface RunTaskInput {
 }
 
 async function runTask(context: RunTaskInput): Promise<ChildInteraction> {
-  const { task, index, dependencies } = context;
-  const target = resolveTarget(task, dependencies);
+  const { task, target, index, dependencies } = context;
   if (!target) return placeholderInteraction(task, index, 'failure', unreachableChild((task as SpawnContinueTask).childSessionId));
   const { agent, checkpoint } = target;
   context.progress.resolveAgent(index, agent);
 
   const resolved = dependencies.getSubAgent(agent);
   if (!resolved?.enabled) {
-    return placeholderInteraction(task, index, 'failure', `Subagent "${agent}" is ${resolved ? 'disabled' : 'not registered'}.`, agent);
+    return placeholderInteraction(task, index, 'failure', `Subagent "${agent}" is ${resolved ? 'disabled' : 'not registered'}.`, target);
   }
 
   const model = await ChildRuntime.resolveModel({
@@ -119,8 +131,26 @@ async function runTask(context: RunTaskInput): Promise<ChildInteraction> {
     parentModel: dependencies.model,
     registry: dependencies.registry,
   });
-  if (!model.success) return placeholderInteraction(task, index, 'failure', model.error, agent);
+  if (!model.success) return placeholderInteraction(task, index, 'failure', model.error, target);
   const thinkingLevel = ChildRuntime.resolveReasoning(model.model, dependencies.subagentReasoning(agent), dependencies.thinkingLevel);
+  context.progress.resolveModel(index, `${model.model.provider}/${model.model.id}`, thinkingLevel);
+
+  const requested = new Set([...(target.grantedSkills ?? []), ...(task.skills ?? [])]);
+  const parentSkills = dependencies.parentSkills();
+  const grantedSkills: Skill[] = [];
+  const droppedSkills: string[] = [];
+  for (const name of requested) {
+    const skill = parentSkills.get(name);
+    if (skill) grantedSkills.push(skill);
+    else droppedSkills.push(name);
+  }
+  const grantedNames = grantedSkills.map(skill => skill.name);
+  context.progress.resolveSkills(
+    index,
+    grantedNames.filter(name => !resolved.agent.skills.includes(name)),
+    droppedSkills,
+  );
+  context.publish();
 
   const handle =
     task.action === 'create'
@@ -133,6 +163,7 @@ async function runTask(context: RunTaskInput): Promise<ChildInteraction> {
     const outcome = await context.runtime.run({
       cwd: dependencies.cwd,
       definition: resolved.agent,
+      grantedSkills,
       sessionManager: handle.sessionManager,
       model: model.model,
       thinkingLevel,
@@ -160,6 +191,8 @@ async function runTask(context: RunTaskInput): Promise<ChildInteraction> {
       error: outcome.error,
       truncation: capped.reference,
       telemetry: outcome.telemetry,
+      ...(grantedNames.length > 0 ? { grantedSkills: grantedNames } : {}),
+      ...(droppedSkills.length > 0 ? { droppedSkills } : {}),
     };
   } finally {
     release();
@@ -168,12 +201,12 @@ async function runTask(context: RunTaskInput): Promise<ChildInteraction> {
 
 /**
  * Resolves who runs a task and where it branches from, reading a continuation target once so the
- * agent and checkpoint always come from the same record. A create keeps the new child's leaf.
+ * agent, checkpoint, and grants come from the same record. A create keeps the new child's leaf.
  */
-function resolveTarget(task: SpawnTask, dependencies: SpawnOrchestratorDependencies): { agent: string; checkpoint?: string | null } | undefined {
+function resolveTarget(task: SpawnTask, dependencies: SpawnOrchestratorDependencies): SpawnTarget | undefined {
   if (task.action === 'create') return { agent: task.agent };
   const previous = dependencies.resolveContinuation(task.childSessionId);
-  return previous?.agent ? { agent: previous.agent, checkpoint: previous.checkpointAfter } : undefined;
+  return previous?.agent ? { agent: previous.agent, checkpoint: previous.checkpointAfter, grantedSkills: previous.grantedSkills } : undefined;
 }
 
 function unreachableChild(childSessionId: string): string {
@@ -185,13 +218,13 @@ function placeholderInteraction(
   index: number,
   status: 'failure' | 'aborted',
   error?: string,
-  agent: string = 'unknown',
+  target?: SpawnTarget,
 ): ChildInteraction {
   return {
     version: CHILD_INTERACTION_VERSION,
     interactionId: createInteractionId(index),
     taskIndex: index,
-    agent: task.action === 'create' ? task.agent : agent,
+    agent: task.action === 'create' ? task.agent : (target?.agent ?? 'unknown'),
     status,
     childSessionId: task.action === 'continue' ? task.childSessionId : '',
     childSessionFile: '',
@@ -200,5 +233,6 @@ function placeholderInteraction(
     body: '',
     error,
     telemetry: { durationMs: 0, requests: 0, tokensInput: 0, tokensOutput: 0, cost: 0 },
+    ...(target?.grantedSkills?.length ? { grantedSkills: [...target.grantedSkills] } : {}),
   };
 }

@@ -25,6 +25,41 @@ test('only parent branch interactions are enumerated, once, ignoring no-checkpoi
   expect([abandoned, otherParent]).toHaveLength(2); // neither belongs to the supplied branch
 });
 
+test('projects only additive grants from the latest usable interaction on the branch', () => {
+  const snapshots = buildChildSessionSnapshots(
+    [
+      spawn([
+        { childSessionId: 'updated', grantedSkills: ['old'] },
+        { childSessionId: 'cleared', grantedSkills: ['old'] },
+      ]),
+      spawn([
+        { childSessionId: 'updated', agent: 'explorer', grantedSkills: ['a', 'declared', 'b'] },
+        { childSessionId: 'cleared' },
+        { childSessionId: 'declared-only', agent: 'explorer', grantedSkills: ['declared'] },
+      ]),
+      spawn([{ childSessionId: 'updated', checkpointAfter: null, grantedSkills: ['placeholder'] }]),
+    ],
+    {
+      readEntries: () => [entry('leaf', null)],
+      definitionSkills: agent => (agent === 'explorer' ? ['declared'] : undefined),
+    },
+  );
+  expect(snapshots).toHaveLength(3);
+  const byId = new Map(snapshots.map(snapshot => [snapshot.childSessionId, snapshot]));
+  expect(byId.get('updated')?.grantedSkills).toEqual(['a', 'b']);
+  expect(byId.get('cleared')).not.toHaveProperty('grantedSkills');
+  expect(byId.get('declared-only')).not.toHaveProperty('grantedSkills');
+});
+
+test('retains additive grants when the child snapshot is unavailable', () => {
+  const [snapshot] = buildChildSessionSnapshots([spawn([{ grantedSkills: ['declared', 'extra'] }])], {
+    readEntries: () => [],
+    definitionSkills: () => ['declared'],
+  });
+  expect(snapshot?.status).toBe('unavailable');
+  expect(snapshot?.grantedSkills).toEqual(['extra']);
+});
+
 test('walks checkpoint ancestry, excludes off-path and later turns, and memoizes blocks', () => {
   const entries = [
     entry('root', null),

@@ -58,6 +58,37 @@ describe('ChildSessionsTab', () => {
     expect(lines.join('\n')).toContain('—/— (thinking: —)');
   });
 
+  it('renders sanitized additive skills directly below the session id with spawn row tones', () => {
+    const snapshot = childSnapshot();
+    snapshot.grantedSkills = ['a', '\u001b[31mb\u001b[0m\nnext\tword\u0007'];
+    const tab = new ChildSessionsTab(theme, [snapshot, { ...childSnapshot('empty'), grantedSkills: [] }]);
+    const lines = tab.render(200, undefined);
+    expect(lines).toHaveLength(10);
+    expect(lines.slice(1, 4)).toEqual([
+      '      <muted>child-one</muted>',
+      '      <toolDiffAdded>+</toolDiffAdded><muted> skills</muted><dim> · </dim><muted>[a, b next word]</muted>',
+      '      <dim>anthropic/sonnet (thinking: medium)</dim>',
+    ]);
+    expect(lines.slice(7, 9)).toEqual(['      <muted>empty</muted>', '      <dim>anthropic/sonnet (thinking: medium)</dim>']);
+  });
+
+  it('navigates and scrolls across mixed five- and four-line blocks', () => {
+    const tab = new ChildSessionsTab(theme, [{ ...childSnapshot(), grantedSkills: ['a'] }, childSnapshot('two')]);
+    const before = tab.render(200, 6);
+    expect(before[0]).toContain('<accent>→ </accent>');
+    expect(before[2]).toContain('<muted>[a]</muted>');
+    expect(before.at(-1)).toBe('<dim>  (5/10)</dim>');
+
+    tab.handleNavigation('step-forward');
+    const after = tab.render(200, 6);
+    expect(after[1]).toContain('<accent>→ </accent>');
+    expect(after[2]).toBe('      <muted>two</muted>');
+    expect(after.at(-1)).toBe('<dim>  (10/10)</dim>');
+
+    tab.handleNavigation('step-back');
+    expect(tab.render(200, 6)).toEqual(before);
+  });
+
   it('always formats local date and seconds and omits missing timestamps', () => {
     expect(formatChildTimestamp('2025-01-02T03:04:05')).toBe('02-01-2025 03:04:05');
     expect(formatChildTimestamp('2025-12-31T23:59:59')).toBe('31-12-2025 23:59:59');

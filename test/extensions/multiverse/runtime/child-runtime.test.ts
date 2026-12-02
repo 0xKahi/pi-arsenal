@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test';
+import path from 'node:path';
 import type { Api, Model } from '@earendil-works/pi-ai';
 import {
   type AgentSessionEvent,
@@ -7,7 +8,8 @@ import {
   SessionManager,
   type Skill,
 } from '@earendil-works/pi-coding-agent';
-import type { SubagentDefinition } from '../../../../src/extensions/multiverse/agents/subagent-definition.ts';
+import { loadSubagentDefinition, type SubagentDefinition } from '../../../../src/extensions/multiverse/agents/subagent-definition.ts';
+import { SUBAGENT_PROMPTS_DIRECTORY } from '../../../../src/extensions/multiverse/agents/subagent-paths.ts';
 import {
   ChildRuntime,
   type ModelResolutionRegistry,
@@ -246,6 +248,7 @@ const scenario = () => {
   const input: RunChildInteractionInput = {
     cwd: '/tmp/project',
     definition,
+    grantedSkills: [],
     sessionManager,
     model: { provider: 'provider', id: 'model' } as never,
     thinkingLevel: 'medium',
@@ -312,11 +315,31 @@ describe('ChildRuntime construction', () => {
     expect(policy?.skillsOverride?.({ skills: [skill('search')], diagnostics: [] })?.skills).toEqual([]);
   });
 
-  it('declares no skills by default, so every ambient skill is filtered out', async () => {
+  it('loads declared and granted skills once by name, preferring the declared copy', async () => {
     const runner = scenario();
     const stub = stubbedRuntime(runner.state, runner.sessionManager);
+    const declared = skill('pdf');
+    const parentOnly = skill('notes');
 
-    await stub.runtime.run(runner.input);
+    await stub.runtime.run({
+      ...runner.input,
+      definition: { ...definition, skills: ['pdf'] },
+      grantedSkills: [skill('pdf'), parentOnly, skill('notes')],
+    });
+
+    const loaded = stub.loaderOptions[0]?.skillsOverride?.({ skills: [skill('search'), declared, skill('pdf')], diagnostics: [] });
+    expect(loaded?.skills.map(item => item.name)).toEqual(['pdf', 'notes']);
+    expect(loaded?.skills[0]).toBe(declared);
+    expect(loaded?.skills[1]).toBe(parentOnly);
+  });
+
+  it('filters out all ambient skills for a bundled definition without grants', async () => {
+    const runner = scenario();
+    const stub = stubbedRuntime(runner.state, runner.sessionManager);
+    const bundled = loadSubagentDefinition(path.join(SUBAGENT_PROMPTS_DIRECTORY, 'explorer.md'));
+    if (bundled.status === 'error') throw new Error(bundled.error);
+
+    await stub.runtime.run({ ...runner.input, definition: bundled.data });
 
     expect(stub.loaderOptions[0]?.skillsOverride?.({ skills: [skill('search'), skill('pdf')], diagnostics: [] })?.skills).toEqual([]);
   });
@@ -332,7 +355,7 @@ describe('ChildRuntime.run', () => {
     expect(result.status).toBe('success');
     expect(result.text).toBe('first\nsecond');
     expect(result.checkpointAfter).toBe(runner.sessionManager.getLeafId() ?? 'fallback');
-    expect(result.telemetry).toMatchObject({ requests: 2, tokensInput: 11, tokensOutput: 7, cost: 0.5, model: 'provider/model' });
+    expect(result.telemetry).toMatchObject({ requests: 2, tokensInput: 11, tokensOutput: 7, cost: 0.5, model: 'provider/model', thinkingLevel: 'medium' });
     expect(runner.state.disposed).toBe(true);
     expect(runner.state.listeners).toEqual([]);
   });
