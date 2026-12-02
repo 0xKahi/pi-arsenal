@@ -1,5 +1,11 @@
 # @0xkahi/pi-arsenal
 
+## 0.7.0
+
+### Minor Changes
+
+- ccd2c46: Add per-task skill grants for multiverse subagents, including persistence of granted skills across child sessions and UI display in the spawn results and child sessions tab.
+
 ## 0.6.1
 
 ### Patch Changes
