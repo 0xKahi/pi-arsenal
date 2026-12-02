@@ -14,6 +14,8 @@ const validInput = { context: 'shared context', tasks: [{ action: 'create', agen
 const host = (overrides: Partial<SpawnToolHost> = {}): SpawnToolHost => ({
   getExecutionContext: () => dependencies,
   availableAgents: () => ['fixer'],
+  availableSkills: () => ['review'],
+  definitionSkills: () => undefined,
   run: async () => ({ interactions: [childInteraction({ body: 'child output' })], progress: new SpawnProgress([]), aborted: false }),
   ...overrides,
 });
@@ -25,7 +27,8 @@ describe('createSpawnTool', () => {
     expect(tool.name).toBe('spawn');
     expect(tool.label).toBe('spawn');
     expect(tool.promptSnippet).toContain('spawn(');
-    expect(tool.promptGuidelines?.length).toBeGreaterThan(0);
+    expect(tool.promptSnippet).toContain('tasks[].skills');
+    expect(tool.promptGuidelines?.join('\n')).toContain('by name from <available_skills>. Grants persist on continue.');
     expect(tool.description).toContain('subagent');
   });
 
@@ -70,6 +73,25 @@ describe('createSpawnTool', () => {
     );
 
     await expect(tool.execute('call-1', { context: '', tasks: [] } as never, undefined, undefined, ctx)).rejects.toThrow('rejected before dispatch');
+    expect(dispatched).toBe(false);
+    expect(appended).toEqual([]);
+  });
+
+  it('rejects a batch with an unknown skill before any dispatch or manifest write', async () => {
+    const appended: string[] = [];
+    let dispatched = false;
+    const tool = createSpawnTool(
+      host({
+        appendManifest: type => appended.push(type),
+        run: async () => {
+          dispatched = true;
+          return { interactions: [], progress: new SpawnProgress([]), aborted: false };
+        },
+      }),
+    );
+    const input = { ...validInput, tasks: [{ ...validInput.tasks[0], skills: ['review'] }, { ...validInput.tasks[0], skills: ['missing'] }] };
+
+    await expect(tool.execute('call-1', input as never, undefined, undefined, ctx)).rejects.toThrow('fixer task 2: unknown skill "missing"');
     expect(dispatched).toBe(false);
     expect(appended).toEqual([]);
   });

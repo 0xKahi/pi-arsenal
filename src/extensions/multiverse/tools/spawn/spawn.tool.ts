@@ -69,6 +69,8 @@ export interface SpawnToolHost {
   /** The tool is only callable while this returns dependencies; Default parents and children return undefined. */
   getExecutionContext: (ctx: ExtensionContext) => SpawnOrchestratorDependencies | { error: string } | undefined;
   availableAgents: () => Iterable<string>;
+  availableSkills: () => Iterable<string>;
+  definitionSkills: (name: string) => readonly string[] | undefined;
   appendManifest?: ManifestSink;
   run?: typeof runSpawn;
 }
@@ -83,11 +85,12 @@ export function createSpawnTool(host: SpawnToolHost): ToolDefinition<typeof spaw
       'concurrently assign task(s) to one or more subagents and wait for their reply.' +
       'each task can either be assigned to a named subagent allocating a new child session for that agent ' +
       'or use a previously spawned subagent childSessionId, to continue on its exsting session context.',
-    promptSnippet: 'spawn({context, tasks[]}): run durable subagent tasks concurrently and wait for all of them to settle',
+    promptSnippet: 'spawn({context, tasks[]}): run subagent tasks concurrently, wait for replies, and optionally grant skills via tasks[].skills',
     promptGuidelines: [
       'Use spawn for delegating tasks to subagents. Parallelize multiple agents in a single spawn call.',
       'Each spawn.tasks[] entry is an agent with its own context that will either be new with action: "create" or build upon their existing context with action: "continue" and its childSessionId.',
       'Use spawn.context to share context across all tasks in the same spawn call',
+      'Use tasks[].skills to grant skills the agent does not declare, by name from <available_skills>. Grants persist on continue.',
     ],
     parameters: spawnParameters,
     async execute(_toolCallId, params, signal, onUpdate, ctx): Promise<AgentToolResult<SpawnToolDetails>> {
@@ -96,7 +99,10 @@ export function createSpawnTool(host: SpawnToolHost): ToolDefinition<typeof spaw
       if ('error' in execution) throw new Error(execution.error);
 
       // Preflight: reject before dispatch so a bad call leaves no children and no manifest.
-      const input: SpawnInput = validateSpawnInput(params, { availableAgents: host.availableAgents() });
+      const input: SpawnInput = validateSpawnInput(params, {
+        availableAgents: host.availableAgents(),
+        availableSkills: host.availableSkills(),
+      });
 
       const release = await gate.acquire(signal);
       try {
@@ -160,7 +166,7 @@ export function createSpawnTool(host: SpawnToolHost): ToolDefinition<typeof spaw
         );
       }
       component.update({
-        rows: buildSpawnRows({ args: context?.args, details }),
+        rows: buildSpawnRows({ args: context?.args, details, definitionSkills: host.definitionSkills }),
         expanded,
         boundaryNonce: details?.boundaryNonce,
         sharedContext: context?.args?.context,

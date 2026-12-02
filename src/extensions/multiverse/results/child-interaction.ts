@@ -10,6 +10,8 @@ export type ChildInteractionStatus = 'success' | 'failure' | 'aborted';
 /** User-only telemetry. Never placed in model-facing content. */
 export interface ChildTelemetry {
   model?: string;
+  /** Thinking level the child ran with. Optional so older persisted details still load. */
+  thinkingLevel?: string;
   durationMs: number;
   requests: number;
   tokensInput: number;
@@ -49,6 +51,13 @@ export interface ChildInteraction {
   error?: string;
   truncation?: OutputTruncation;
   telemetry: ChildTelemetry;
+  /**
+   * Resolved skill names the orchestrator granted for this interaction (may include names the
+   * definition already declares). Restored on later continues from the same parent branch.
+   */
+  grantedSkills?: string[];
+  /** Previously granted names that no longer resolved and were dropped. User-facing only. */
+  droppedSkills?: string[];
 }
 
 /**

@@ -51,6 +51,7 @@ describe('Multiverse activation against real session files', () => {
     await new ChildRuntime({ agentDir: server.agentDir }).run({
       cwd,
       definition: { name: 'explorer', tools: ['read'], skills: [], metadata: [], prompt: 'ORIGINAL CHILD PROMPT', filePath: definitionFile },
+      grantedSkills: [],
       sessionManager: handle.sessionManager,
       model: server.model,
       thinkingLevel: 'off',
@@ -297,6 +298,7 @@ describe('Multiverse activation against real session files', () => {
           prompt: 'REVIEWER CHILD PROMPT',
           filePath: reviewerFile,
         },
+        grantedSkills: [],
         sessionManager: handle.sessionManager,
         model: server.model,
         thinkingLevel: 'off',

@@ -169,9 +169,13 @@ Continuation resolves the latest valid child reference from branch-scoped parent
 
 While enabled, a child prompt fully replaces the host prompt, appended files, CLI prompt additions, and Megamind content. At `session_start`, the registered subset of the definition's tools becomes active; undeclared tools are removed. Unknown tools produce a file-specific warning without disabling the agent. Duplicate tools and skills are silently deduplicated. Malformed YAML, missing required fields (`name`, `tools`, `skills`, `metadata`), and empty prompts still fail parsing.
 
-Unknown skills are ignored in V1. Bundled definitions declare no skills and SDK children receive no ambient skills. Further skill support and directly reopened skill-command enforcement are deferred.
+Availability is resolved at session start after arsenal config initialization. `before_agent_start` applies the registered child prompt or builds/appends Megamind's prompt from the in-memory roster and current config. On parent turns, it also captures the loaded skills for `spawn`; it does not reload files or mutate tools. Megamind roster entries contain names and authored metadata, not generated tool lists or child prompt bodies.
 
-Availability is resolved at session start after arsenal config initialization. `before_agent_start` only applies the registered child prompt or builds/appends Megamind's prompt from the in-memory roster and current config; it does not reload files or mutate tools. Megamind roster entries contain names and authored metadata, not generated tool lists or child prompt bodies.
+### Skills
+
+SDK children load their definition's skills plus any explicit `spawn` grants, deduplicated by name. Unknown skill names in definitions are ignored; this does not apply to `spawn` grants, which are validated. Bundled definitions declare no skills, and SDK children receive no ambient skills. Multiverse does not enforce skill commands in directly reopened child sessions.
+
+Grants are sticky on the active parent branch: each `ChildInteraction` records the resolved names in `grantedSkills`, and `continue` restores them from that branch and can add more. If a restored name is no longer loaded in the parent, the child runs without it. The interaction records the name in `droppedSkills` instead of `grantedSkills`, so it appears in the expanded row, not in the model-facing result. Later continuations do not restore it even if it becomes available again, unless explicitly granted again.
 
 ## The `/multiverse` command
 
@@ -234,11 +238,13 @@ Everything is read-only and snapshot-based: viewing never writes session files o
 {
   "context": "shared context for every task",
   "tasks": [
-    { "action": "create", "agent": "fixer", "task": "implement narrowly" },
+    { "action": "create", "agent": "fixer", "task": "implement narrowly", "skills": ["example-skill"] },
     { "action": "continue", "childSessionId": "<id from an earlier spawn>", "task": "follow up" }
   ]
 }
 ```
+
+Both `create` and `continue` tasks accept an optional `skills: string[]`. Each name must be loaded in the parent session. An unknown name rejects the entire call before dispatch, and repeated names are collapsed in first-occurrence order.
 
 The call blocks until every task settles. All tasks share one concurrency pool sized by `maxConcurrency`, failures are isolated, and exactly one ordered entry is returned per input. One call carries at most 10 tasks.
 
@@ -258,25 +264,26 @@ status: success
 
 Header fields are computed by the runtime; everything after the RESPONSE boundary is the child's own untrusted report, reproduced byte-for-byte. `error` appears only when the runtime failed to obtain a usable response, and a `truncated:` notice only when the body tripped the output cap. The cap is a circuit breaker sized far above any legitimate report (20,000 lines / 256 KB), so tripping it means a child looped or dumped a file; the notice states the cut and proposes no remedy, because re-running a child that ignored its conciseness instructions tends to reproduce the same output. Boundary numbers are 1-based.
 
-Every task produces one `ChildInteraction` in the tool-result details: interaction ID, task index, agent, status, child session ID and file, before/after checkpoints, truncation size, and user-only telemetry. Continuation reads exactly that record from the active parent branch.
+Every task produces one `ChildInteraction` in the tool-result details: interaction ID, task index, agent, status, child session ID and file, before/after checkpoints, truncation size, skill grants (`grantedSkills` and `droppedSkills`), and user-only telemetry (including `thinkingLevel`). Continuation reads exactly that record from the active parent branch.
 
-Model-facing content deliberately excludes interaction IDs, task names and indices, checkpoints, file and session-file paths, model name, duration, request counts, tokens, and cost; those live in details, the manifest, and the expanded TUI view only. While a call is pending, partial updates carry only a fixed receipt line in model-facing content and keep live progress in details.
+Model-facing content deliberately excludes interaction IDs, task names and indices, checkpoints, file and session-file paths, skill grant details, model name, thinking level, duration, request counts, tokens, and cost; those live in details, the manifest, and the expanded TUI view only. While a call is pending, partial updates carry only a fixed receipt line in model-facing content and keep live progress in details.
 
 ### What you see while it runs
 
-The tool row is live. From the moment the call is dispatched, each task renders two lines:
+The tool row is live. Each task renders a header and activity line, with a skills line in between when applicable:
 
 ```
-├─ fixer (1) · new · 12.4s
+├─ fixer (1) · new · 12.4s · anthropic/claude-sonnet-4-5 (medium)
+│    + skills · [example-skill]
 │    3 tools · ⠹ bash bun test
 └─ explorer (2) · resume · —
      0 tools · ○ queued
 ↩ 1 replied · 1 running
 ```
 
-The first line carries the subagent, its 1-based task number, whether it started a new child or resumed one, and elapsed time. The second carries the observed tool-use count and current activity: `queued` (admitted but holding no concurrency slot, so no timer runs), `waiting` (started, no tool call yet), a running tool call with its name and a summarized input, or a terminal `↩ replied` / `✗ failed`. A finished tool call shows `✓` or `✗` from its own error flag. The row repaints on its own timer, so a child sitting inside one long shell command still shows motion.
+The first line carries the subagent, its 1-based task number, whether it started a new child or resumed one, and elapsed time. Once resolved, the header also shows the model and thinking level as `· provider/id (level)`. The `+ skills · [...]` line lists only grants not already declared by the agent definition; the line is omitted if there are none. The activity line carries the observed tool-use count and current activity: `queued` (admitted but holding no concurrency slot, so no timer runs), `waiting` (started, no tool call yet), a running tool call with its name and a summarized input, or a terminal `↩ replied` / `✗ failed`. A finished tool call shows `✓` or `✗` from its own error flag. The row repaints on its own timer, so a child sitting inside one long shell command still shows motion.
 
-Expanding a settled row shows, per task, the recorded activity trail, the task prompt, the child session ID, checkpoints, telemetry, and the child's response or error — everything deliberately kept out of model context. Envelope boundary markup is never shown.
+Expanding a settled row shows, per task, the recorded activity trail, the task prompt, the child session ID, checkpoints, telemetry, any dropped skills, and the child's response or error. Envelope boundary markup is never shown.
 
 This display is observed activity, not an account of record: it makes no completeness claim, tool outputs are never recorded, and the trail is capped. For what a child actually did, read its session file or the working tree.
 

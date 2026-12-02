@@ -35,6 +35,10 @@ export interface SpawnTaskRow {
   action: 'create' | 'continue';
   phase: TaskPhase;
   elapsedMs?: number;
+  model?: string;
+  thinkingLevel?: string;
+  grantedSkills?: readonly string[];
+  droppedSkills?: readonly string[];
   toolUses: number;
   currentTool?: string;
   currentToolInput?: string;
@@ -162,7 +166,8 @@ export class SpawnResultComponent implements Component {
       separator +
       this.theme.fg('muted', origin) +
       separator +
-      this.theme.fg('dim', formatElapsed(row));
+      this.theme.fg('dim', formatElapsed(row)) +
+      (row.model ? this.theme.fg('muted', ` · ${singleLine(row.model)}${row.thinkingLevel ? ` (${singleLine(row.thinkingLevel)})` : ''}`) : '');
 
     const indent = treeContinuation(isLast);
     const activity =
@@ -172,13 +177,24 @@ export class SpawnResultComponent implements Component {
       ' ' +
       this.theme.fg(activityColor(row), plain(describeActivity(row)));
 
-    const lines = [truncateToWidth(header, safeWidth, ''), truncateToWidth(this.theme.fg('dim', indent) + activity, safeWidth, '')];
+    const styledIndent = this.theme.fg('dim', indent);
+    const lines = [truncateToWidth(header, safeWidth, '')];
+    if (row.grantedSkills?.length) {
+      const skills =
+        this.theme.fg('toolDiffAdded', '+') +
+        this.theme.fg('muted', ' skills') +
+        separator +
+        this.theme.fg('muted', formatSkillList(row.grantedSkills));
+      lines.push(truncateToWidth(styledIndent + skills, safeWidth, ''));
+    }
+    lines.push(truncateToWidth(styledIndent + activity, safeWidth, ''));
     if (this.expanded) {
       const add = (text: string) => {
         for (const line of wrapTextWithAnsi(plain(text), Math.max(1, safeWidth - indent.length))) {
           lines.push(truncateToWidth(this.theme.fg('dim', indent + line), safeWidth, ''));
         }
       };
+      if (row.droppedSkills?.length) add(`dropped skills: ${formatSkillList(row.droppedSkills)}`);
       add(' tool logs:');
       if (row.toolUses > row.trail.length) add(`… ${row.toolUses - row.trail.length} earlier calls omitted`);
       for (const entry of row.trail) {
@@ -345,6 +361,14 @@ function plain(value: string): string {
   return output;
 }
 
+function singleLine(value: string): string {
+  return plain(value).replace(/[\n\t]/g, ' ');
+}
+
+function formatSkillList(names: readonly string[]): string {
+  return `[${names.map(singleLine).join(', ')}]`;
+}
+
 /**
  * Builds view rows from whatever exists yet.
  *
@@ -354,6 +378,8 @@ function plain(value: string): string {
 export function buildSpawnRows(options: {
   args: Partial<SpawnInput> | undefined;
   details: SpawnToolDetails | undefined;
+  /** Needed to filter raw grants when the persisted interaction has no display set. */
+  definitionSkills?: (agent: string) => readonly string[] | undefined;
   now?: number;
 }): SpawnTaskRow[] {
   const now = options.now ?? Date.now();
@@ -366,13 +392,19 @@ export function buildSpawnRows(options: {
     const task = tasks[index];
     const live = progress[index];
     const interaction = interactions[index];
+    const agent = live?.agent ?? interaction?.agent ?? (task?.action === 'create' ? task.agent : 'child');
+    const grantedSkills = live?.grantedSkills ?? displayGrants(interaction, options.definitionSkills);
     return {
       index,
       label: live?.label ?? (task ? describeFallbackLabel(task, index) : `task ${index + 1}`),
-      agent: live?.agent ?? interaction?.agent ?? (task?.action === 'create' ? task.agent : 'child'),
+      agent,
       action: live?.action ?? (task?.action === 'continue' || (!task && interaction?.childSessionId && !live) ? 'continue' : 'create'),
       phase: live?.phase ?? phaseFromInteraction(interaction),
       elapsedMs: elapsed(live, interaction, now),
+      model: live?.model ?? interaction?.telemetry?.model,
+      thinkingLevel: live?.thinkingLevel ?? interaction?.telemetry?.thinkingLevel,
+      grantedSkills,
+      droppedSkills: live?.droppedSkills ?? interaction?.droppedSkills,
       toolUses: live?.toolUses ?? 0,
       currentTool: live?.currentTool,
       currentToolInput: live?.currentToolInput,
@@ -384,6 +416,16 @@ export function buildSpawnRows(options: {
       interaction,
     } satisfies SpawnTaskRow;
   });
+}
+
+function displayGrants(
+  interaction: ChildInteraction | undefined,
+  definitionSkills: ((agent: string) => readonly string[] | undefined) | undefined,
+): string[] | undefined {
+  if (!interaction?.grantedSkills?.length) return undefined;
+  const declared = new Set(definitionSkills?.(interaction.agent));
+  const display = interaction.grantedSkills.filter(name => !declared.has(name));
+  return display.length ? display : undefined;
 }
 
 function describeFallbackLabel(task: SpawnTask, index: number): string {

@@ -1,4 +1,4 @@
-import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
+import type { ExtensionAPI, ExtensionContext, Skill } from '@earendil-works/pi-coding-agent';
 import type { ConfigProvider } from '../../config/config-loader.ts';
 import type { ModelConfig, ReasoningLevel } from '../../schemas/shared-config.schema.ts';
 import { DebugLoggerUtil } from '../../utils/debug-logger.util.ts';
@@ -45,6 +45,7 @@ interface MultiverseRuntime {
   parentAgentState: ParentAgentState;
   subAgents: SubAgentRegistry;
   modelResolver: SubAgentModelResolver;
+  parentSkills: ReadonlyMap<string, Skill>;
   registeredSubAgentSession?: SubagentDefinition;
 }
 
@@ -58,7 +59,7 @@ export function registerMultiverse(pi: ExtensionAPI, dependencies: MultiverseDep
   const modelResolver = new SubAgentModelResolver(dependencies.config.getMultiverse());
   // Discovery and registration are deferred to activation so the project agents directory and trust
   // status can resolve against the session's working directory, which does not exist at factory load.
-  const runtime: MultiverseRuntime = { roleState, parentAgentState, subAgents, modelResolver };
+  const runtime: MultiverseRuntime = { roleState, parentAgentState, subAgents, modelResolver, parentSkills: new Map() };
 
   pi.registerTool(
     createSpawnTool({
@@ -77,6 +78,7 @@ export function registerMultiverse(pi: ExtensionAPI, dependencies: MultiverseDep
           subAgents.availableSubAgents.map(agent => [agent.name, modelResolver.resolveModel(agent.name, selection)]),
         );
         const agentModel = (name: string) => models.get(name);
+        const parentSkills = runtime.parentSkills;
         return {
           cwd: ctx.cwd,
           parentSessionId: ctx.sessionManager.getSessionId(),
@@ -89,10 +91,13 @@ export function registerMultiverse(pi: ExtensionAPI, dependencies: MultiverseDep
           subagentModel: agentModel,
           subagentReasoning: name => agentModel(name)?.reasoning,
           getSubAgent: name => subAgents.getSubAgent(name),
+          parentSkills: () => parentSkills,
           resolveContinuation: id => latestChildInteraction(ctx.sessionManager.getBranch(), id),
         };
       },
       availableAgents: () => subAgents.availableSubAgents.map(agent => agent.name),
+      availableSkills: () => runtime.parentSkills.keys(),
+      definitionSkills: name => subAgents.getSubAgent(name)?.agent.skills,
       appendManifest: (customType, manifest) => pi.appendEntry(customType, manifest),
       run: dependencies.spawnRun,
     }),
@@ -189,6 +194,10 @@ function activateMultiverse(pi: ExtensionAPI, dependencies: MultiverseDependenci
       return { systemPrompt: runtime.registeredSubAgentSession.prompt };
     }
 
+    if (roleState.get().kind === 'parent') {
+      runtime.parentSkills = new Map((event.systemPromptOptions.skills ?? []).map(skill => [skill.name, skill]));
+    }
+
     // Megamind is additive content, so contribute it as a named section rather than replacing
     // the whole prompt. This keeps the host prompt and lets Pi diff/append only the changed
     // section, and lets us delete it again when the parent returns to Default.
@@ -244,6 +253,7 @@ function activateMultiverse(pi: ExtensionAPI, dependencies: MultiverseDependenci
     try {
       childSessions = buildChildSessionSnapshots(ctx.sessionManager.getBranch(), {
         findContextWindow: (provider, model) => ctx.modelRegistry.find(provider, model)?.contextWindow,
+        definitionSkills: name => subAgents.getSubAgent(name)?.agent.skills,
       });
     } catch {}
     const result = await openMultiverseModal(

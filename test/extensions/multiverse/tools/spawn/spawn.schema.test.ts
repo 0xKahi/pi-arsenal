@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test';
+import { Value } from 'typebox/value';
 import {
   buildChildPrompt,
   describeTask,
@@ -25,6 +26,44 @@ describe('spawn input validation', () => {
     expect(parsed.tasks.map(task => task.action)).toEqual(['create', 'continue']);
     expect(parsed.tasks[1]).toMatchObject({ action: 'continue', childSessionId: 'child-1' });
     expect(spawnParameters.type).toBe('object');
+  });
+
+  it('accepts grants on create and continue and dedupes each in first-occurrence order', () => {
+    const input = {
+      context: 'shared',
+      tasks: [
+        { action: 'create', agent: 'fixer', task: 'implement', skills: ['review', 'design', 'review'] },
+        { action: 'continue', childSessionId: 'child-1', task: 'follow up', skills: ['design', 'review', 'design'] },
+      ],
+    };
+    const parsed = validateSpawnInput(input, { ...options, availableSkills: ['design', 'review'] });
+
+    expect(Value.Check(spawnParameters, input)).toBe(true);
+    expect(parsed.tasks.map(task => task.skills)).toEqual([['review', 'design'], ['design', 'review']]);
+  });
+
+  it.each([
+    [['missing'], 'unknown skill "missing"'],
+    [[12], 'invalid skill name 12'],
+    [[''], 'invalid skill name ""'],
+    [['  '], 'invalid skill name "  "'],
+    ['review', 'skills must be an array'],
+  ])('rejects invalid grants %j and identifies the task', (skills, error) => {
+    const input = {
+      context: 'shared',
+      tasks: [
+        { action: 'create', agent: 'fixer', task: 'implement' },
+        { action: 'continue', childSessionId: 'child-1', task: 'follow up', skills },
+      ],
+    };
+
+    expect(() => validateSpawnInput(input, { ...options, availableSkills: ['review'] })).toThrow(`continue child-1: ${error}`);
+  });
+
+  it('treats an omitted availableSkills option as an empty skill pool', () => {
+    const input = { context: 'shared', tasks: [{ action: 'create', agent: 'fixer', task: 'implement', skills: ['review'] }] };
+
+    expect(() => validateSpawnInput(input, options)).toThrow('fixer task 1: unknown skill "review"');
   });
 
   it('accepts any registered string name instead of a bundled enum', () => {

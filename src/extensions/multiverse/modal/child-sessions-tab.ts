@@ -85,29 +85,39 @@ export class ChildSessionsTab implements ModalTab {
   public render(width: number, height: number | undefined): string[] {
     if (this.sessions.length === 0) return [fitLine(this.theme.fg('muted', '  No child sessions on this branch.'), width)];
 
-    const layout = layoutPreviewBlocks(this.sessions.map(() => 4));
-    const showScroll = height !== undefined && height > 1 && layout.lines.length > height;
-    const visible = Math.max(1, (height ?? layout.lines.length) - (showScroll ? 1 : 0));
-    this.navigator.setExtent(layout, visible);
-
-    const rows = this.sessions.map((session, index) => {
-      const selected = index === this.navigator.selected;
+    const rows = this.sessions.map(session => {
       const summary = session.status === 'available' ? session.summary : undefined;
       const spend = summary
         ? buildSpendLineSegments(summary)
             .map(segment => this.theme.fg(segment.tone, segment.text))
             .join(' ')
         : this.theme.fg('dim', '?');
-      return [
-        `${selected ? this.theme.fg('accent', '→ ') : '  '}${entryHeader(this.theme, session.lastUsed, [session.agent], session.status === 'unavailable' ? 'unavailable' : undefined)}`,
+      const lines = [
+        entryHeader(this.theme, session.lastUsed, [session.agent], session.status === 'unavailable' ? 'unavailable' : undefined),
         `      ${this.theme.fg('muted', field(session.childSessionId))}`,
+      ];
+      if (session.grantedSkills?.length) {
+        const list = `[${session.grantedSkills.map(field).join(', ')}]`;
+        lines.push(
+          `      ${this.theme.fg('toolDiffAdded', '+')}${this.theme.fg('muted', ' skills')}${this.theme.fg('dim', ' · ')}${this.theme.fg('muted', list)}`,
+        );
+      }
+      lines.push(
         `      ${this.theme.fg('dim', `${field(summary?.provider ?? '—')}/${field(summary?.model ?? '—')} (thinking: ${field(summary?.thinkingLevel ?? '—')})`)}`,
         `      ${spend}`,
-      ];
+      );
+      return lines;
     });
-    const lines = layout.lines
-      .slice(this.navigator.offset, this.navigator.offset + visible)
-      .map(ref => fitLine(ref ? (rows[ref.blockIndex]?.[ref.lineIndex] ?? '') : '', width));
+    const layout = layoutPreviewBlocks(rows.map(row => row.length));
+    const showScroll = height !== undefined && height > 1 && layout.lines.length > height;
+    const visible = Math.max(1, (height ?? layout.lines.length) - (showScroll ? 1 : 0));
+    this.navigator.setExtent(layout, visible);
+
+    const lines = layout.lines.slice(this.navigator.offset, this.navigator.offset + visible).map(ref => {
+      if (!ref) return fitLine('', width);
+      const gutter = ref.lineIndex === 0 ? (ref.blockIndex === this.navigator.selected ? this.theme.fg('accent', '→ ') : '  ') : '';
+      return fitLine(gutter + (rows[ref.blockIndex]?.[ref.lineIndex] ?? ''), width);
+    });
     if (showScroll)
       lines.push(
         fitLine(this.theme.fg('dim', `  (${Math.min(layout.lines.length, this.navigator.offset + visible)}/${layout.lines.length})`), width),

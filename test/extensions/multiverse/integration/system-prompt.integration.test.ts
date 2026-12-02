@@ -295,6 +295,7 @@ describe('Multiverse system prompt against a real provider request', () => {
     await new ChildRuntime({ agentDir: server.agentDir }).run({
       cwd,
       definition: childDefinition(),
+      grantedSkills: [],
       sessionManager: handle.sessionManager,
       model: server.model,
       thinkingLevel: 'off',

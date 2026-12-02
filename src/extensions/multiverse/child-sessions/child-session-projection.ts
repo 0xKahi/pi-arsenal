@@ -9,6 +9,7 @@ interface ChildSessionIdentity {
   agent: string;
   childSessionFile: string;
   lastUsed: string | null;
+  grantedSkills?: string[];
 }
 
 export type ChildSessionSnapshot = ChildSessionIdentity &
@@ -24,6 +25,7 @@ export type ChildSessionSnapshot = ChildSessionIdentity &
 export interface ChildSessionProjectionOptions {
   readEntries?: (file: string) => readonly FileEntry[];
   findContextWindow?: FindContextWindow;
+  definitionSkills?: (agent: string) => readonly string[] | undefined;
 }
 
 // Pi's public loadEntriesFromFile repairs missing trailing newlines, so read JSONL without writing.
@@ -55,6 +57,11 @@ export function buildChildSessionSnapshots(
       childSessionFile: interaction.childSessionFile,
       lastUsed: null,
     };
+    if (Array.isArray(interaction.grantedSkills) && interaction.grantedSkills.length) {
+      const declared = new Set(options.definitionSkills?.(interaction.agent));
+      const additive = interaction.grantedSkills.filter(name => typeof name === 'string' && !declared.has(name));
+      if (additive.length) identity.grantedSkills = additive;
+    }
     try {
       const entries = (options.readEntries ?? readEntriesFromFile)(interaction.childSessionFile).filter(
         (entry): entry is SessionEntry => entry.type !== 'session',

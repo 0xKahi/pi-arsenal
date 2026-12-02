@@ -2,7 +2,15 @@ import { describe, expect, it } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { ExtensionAPI, ExtensionContext, SessionEntry, ToolDefinition } from '@earendil-works/pi-coding-agent';
+import type {
+  BeforeAgentStartEvent,
+  ExtensionAPI,
+  ExtensionContext,
+  ExtensionToolContext,
+  SessionEntry,
+  Skill,
+  ToolDefinition,
+} from '@earendil-works/pi-coding-agent';
 import type { ConfigProvider } from '../../../src/config/config-loader.ts';
 import { SUBAGENT_IDENTITY_CUSTOM_TYPE } from '../../../src/extensions/multiverse/agents/session-identity.ts';
 import { registerMultiverse } from '../../../src/extensions/multiverse/multiverse.extension.ts';
@@ -55,8 +63,9 @@ const setup = (initialEntries: SessionEntry[] = [], persona: 'default' | 'megami
     modelRegistry: {},
     sessionManager: { getEntries: () => entries, getBranch: () => entries, getSessionId: () => 'parent-1' },
     ui: { notify: (message: string) => notifications.push(message) },
-  } as unknown as ExtensionContext;
+  } as unknown as ExtensionToolContext;
 
+  const skillPools: ReadonlyMap<string, Skill>[] = [];
   const activation = registerMultiverse(pi, {
     config,
     definitionsDirectory,
@@ -64,18 +73,23 @@ const setup = (initialEntries: SessionEntry[] = [], persona: 'default' | 'megami
     projectAgentsDirectory: '/tmp/pi-arsenal-absent-project-agents',
     globalAgentsDirectory: '/tmp/pi-arsenal-absent-global-agents',
     // Only manifest/activation wiring is under test; no child is really dispatched.
-    spawnRun: async () => ({ interactions: [childInteraction({ body: 'child output' })], progress: new SpawnProgress([]), aborted: false }),
+    spawnRun: async (_input, dependencies) => {
+      skillPools.push(dependencies.parentSkills());
+      return { interactions: [childInteraction({ body: 'child output' })], progress: new SpawnProgress([]), aborted: false };
+    },
   });
   handlers.get('session_start')?.[0]?.({ type: 'session_start', reason: 'startup' } as never, ctx);
 
-  return { activation, entries, ctx, tools, renderers, notifications, activeTools: () => activeTools };
+  const beforeAgentStart = (systemPromptOptions: Pick<BeforeAgentStartEvent['systemPromptOptions'], 'skills' | 'sections'>) =>
+    handlers.get('before_agent_start')?.[0]?.({ type: 'before_agent_start', systemPrompt: '', systemPromptOptions } as never, ctx);
+  return { activation, entries, ctx, tools, renderers, notifications, beforeAgentStart, skillPools, activeTools: () => activeTools };
 };
 
 describe('spawn manifest persistence', () => {
   it('writes exactly one recoverable manifest entry per dispatched batch', async () => {
     const runtime = setup([], 'megamind');
     const tool = runtime.tools[0] as unknown as {
-      execute: (id: string, params: unknown, signal: undefined, onUpdate: undefined, ctx: ExtensionContext) => Promise<unknown>;
+      execute: (id: string, params: unknown, signal: undefined, onUpdate: undefined, ctx: ExtensionToolContext) => Promise<unknown>;
     };
 
     await tool.execute(
@@ -97,6 +111,47 @@ describe('spawn manifest persistence', () => {
     expect(runtime.entries.filter(entry => entry.type === 'custom' && entry.customType === 'arsenal-spawn-manifest')).toHaveLength(1);
     // Custom entries stay out of LLM context, and no renderer is registered for them.
     expect(runtime.renderers).toEqual([]);
+  });
+});
+
+describe('parent skill capture', () => {
+  it('makes skills from the latest parent turn available to spawn by name', async () => {
+    const runtime = setup([], 'megamind');
+    const tool = runtime.tools[0];
+    if (!tool) throw new Error('spawn was not registered');
+    const skill: Skill = {
+      name: 'review',
+      description: 'Review changes',
+      filePath: '/skills/review/SKILL.md',
+      baseDir: '/skills/review',
+      sourceInfo: { path: '/skills/review/SKILL.md', source: 'test', scope: 'project', origin: 'top-level' },
+      disableModelInvocation: false,
+    };
+    const input = { context: 'shared', tasks: [{ action: 'create', agent: 'fixer', task: 'implement', skills: [skill.name] }] };
+
+    runtime.beforeAgentStart({ sections: {}, skills: [skill] });
+    await tool.execute('call-1', input as never, undefined, undefined, runtime.ctx);
+    expect(runtime.skillPools[0]?.size).toBe(1);
+    expect(runtime.skillPools[0]?.get('review')).toBe(skill);
+
+    runtime.beforeAgentStart({ sections: {}, skills: [] });
+    await expect(tool.execute('call-2', input as never, undefined, undefined, runtime.ctx)).rejects.toThrow('unknown skill "review"');
+    expect(runtime.skillPools).toHaveLength(1);
+  });
+
+  it('does not read the skill pool on child turns', () => {
+    const runtime = setup([childIdentityEntry], 'megamind');
+    let reads = 0;
+    runtime.beforeAgentStart({
+      sections: {},
+      get skills() {
+        reads++;
+        return [];
+      },
+    });
+
+    expect(runtime.activation.roleState.get().kind).toBe('child');
+    expect(reads).toBe(0);
   });
 });
 

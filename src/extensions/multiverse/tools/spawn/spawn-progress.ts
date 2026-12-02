@@ -24,6 +24,13 @@ export interface TaskProgress {
   /** Resolved subagent name; a `continue` task has none until its target resolves. */
   agent?: string;
   action: 'create' | 'continue';
+  /** Resolved `provider/model-id`; absent until the task takes a slot and resolves its model. */
+  model?: string;
+  thinkingLevel?: string;
+  /** Display set: granted skills the child's definition does not already declare. */
+  grantedSkills?: string[];
+  /** Previously granted skills dropped because they no longer resolve. */
+  droppedSkills?: string[];
   phase: TaskPhase;
   /** Terminal interaction status, once settled. Distinguishes failure from abort. */
   outcome?: ChildInteractionStatus;
@@ -86,6 +93,22 @@ export class SpawnProgress {
   resolveAgent(index: number, agent: string): void {
     const task = this.tasks[index];
     if (task) task.agent = agent;
+  }
+
+  /** Called once the task's model and thinking level resolve after it takes a slot. */
+  resolveModel(index: number, model: string, thinkingLevel?: string): void {
+    const task = this.tasks[index];
+    if (!task) return;
+    task.model = model;
+    task.thinkingLevel = thinkingLevel;
+  }
+
+  /** `granted` is the display set (granted minus definition skills); empty arrays are omitted. */
+  resolveSkills(index: number, granted: readonly string[], dropped: readonly string[] = []): void {
+    const task = this.tasks[index];
+    if (!task) return;
+    task.grantedSkills = granted.length > 0 ? [...granted] : undefined;
+    task.droppedSkills = dropped.length > 0 ? [...dropped] : undefined;
   }
 
   /**
@@ -151,7 +174,12 @@ export class SpawnProgress {
   }
 
   snapshot(): TaskProgress[] {
-    return this.tasks.map(task => ({ ...task, trail: task.trail.map(entry => ({ ...entry })) }));
+    return this.tasks.map(task => ({
+      ...task,
+      grantedSkills: task.grantedSkills ? [...task.grantedSkills] : undefined,
+      droppedSkills: task.droppedSkills ? [...task.droppedSkills] : undefined,
+      trail: task.trail.map(entry => ({ ...entry })),
+    }));
   }
 }
 

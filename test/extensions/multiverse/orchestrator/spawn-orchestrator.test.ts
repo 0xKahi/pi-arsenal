@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'bun:test';
+import type { Skill } from '@earendil-works/pi-coding-agent';
 import type { SubagentDefinition } from '../../../../src/extensions/multiverse/agents/subagent-definition.ts';
 import type { SpawnOrchestratorDependencies } from '../../../../src/extensions/multiverse/orchestrator/spawn-orchestrator.ts';
 import { runSpawn } from '../../../../src/extensions/multiverse/orchestrator/spawn-orchestrator.ts';
 import { ChildAdmissionRegistry } from '../../../../src/extensions/multiverse/runtime/child-admission.ts';
 import type { ChildInteractionOutcome, ChildRuntime, RunChildInteractionInput } from '../../../../src/extensions/multiverse/runtime/child-runtime.ts';
 import type { ChildSessionRepository } from '../../../../src/extensions/multiverse/runtime/child-session-repository.ts';
+import type { TaskProgress } from '../../../../src/extensions/multiverse/tools/spawn/spawn-progress.ts';
 import { childInteraction } from '../interaction-fixture.ts';
 
 const definition: SubagentDefinition = {
@@ -36,7 +38,7 @@ interface Harness {
 const makeDependencies = (
   harness: Harness,
   overrides: Partial<SpawnOrchestratorDependencies> = {},
-  hydrateImpl?: (input: { prompt: string; checkpoint?: string | null; signal?: AbortSignal }) => Promise<ChildInteractionOutcome>,
+  hydrateImpl?: (input: RunChildInteractionInput) => Promise<ChildInteractionOutcome>,
 ): SpawnOrchestratorDependencies => {
   let active = 0;
   let nextChild = 0;
@@ -65,6 +67,7 @@ const makeDependencies = (
     subagentReasoning: () => undefined,
     getSubAgent: () => ({ enabled: true, agent: definition }),
     resolveContinuation: () => childInteraction({ checkpointAfter: 'prior-leaf' }),
+    parentSkills: () => new Map(),
     // One stubbed ChildRuntime stands in for the whole SDK child interaction.
     runtime: {
       run: async (input: RunChildInteractionInput) => {
@@ -120,6 +123,107 @@ describe('runSpawn', () => {
 
     expect(state.opened).toEqual(['child-9']);
     expect(checkpoints).toEqual(['prior-leaf']);
+  });
+
+  it('passes create grants to the runtime, records them, and publishes the model and display skills before running', async () => {
+    const declared = { name: 'pdf' } as Skill;
+    const extra = { name: 'notes' } as Skill;
+    const parentSkills = new Map([['pdf', declared], ['notes', extra]]);
+    const snapshots: TaskProgress[][] = [];
+    const received: Skill[][] = [];
+
+    const result = await runSpawn(
+      { context: 'ctx', tasks: [{ action: 'create', agent: 'fixer', task: 'start', skills: ['pdf', 'notes'] }] },
+      makeDependencies(
+        harness(),
+        { getSubAgent: () => ({ enabled: true, agent: { ...definition, skills: ['pdf'] } }), parentSkills: () => parentSkills },
+        async input => {
+          received.push(input.grantedSkills);
+          expect(snapshots.at(-1)?.[0]).toMatchObject({
+            phase: 'waiting',
+            model: 'anthropic/model',
+            thinkingLevel: 'off',
+            grantedSkills: ['notes'],
+          });
+          return outcome();
+        },
+      ),
+      { onProgress: progress => void snapshots.push(progress.snapshot()) },
+    );
+
+    expect(result.interactions[0]).toMatchObject({ status: 'success', grantedSkills: ['pdf', 'notes'] });
+    expect(received).toEqual([[declared, extra]]);
+    expect(received[0]?.[1]).toBe(extra);
+  });
+
+  it.each([
+    { scenario: 'restores', requested: undefined, expected: ['pdf'] },
+    { scenario: 'extends', requested: ['notes', 'pdf'], expected: ['pdf', 'notes'] },
+  ])('$scenario grants on continue and keeps them on the next continue', async ({ requested, expected }) => {
+    const parentSkills = new Map(['pdf', 'notes'].map(name => [name, { name } as Skill]));
+    let previous = childInteraction({ grantedSkills: ['pdf'] });
+    const received: string[][] = [];
+    const dependencies = makeDependencies(
+      harness(),
+      { resolveContinuation: () => previous, parentSkills: () => parentSkills },
+      async input => {
+        received.push(input.grantedSkills.map(skill => skill.name));
+        return outcome();
+      },
+    );
+    const task = { action: 'continue' as const, childSessionId: 'child-9', task: 'resume' };
+
+    const continued = await runSpawn({ context: 'ctx', tasks: [{ ...task, skills: requested ? [...requested] : undefined }] }, dependencies);
+    expect(continued.interactions[0]).toMatchObject({ status: 'success', grantedSkills: expected });
+    previous = continued.interactions[0] ?? previous;
+
+    const next = await runSpawn({ context: 'ctx', tasks: [task] }, dependencies);
+    expect(next.interactions[0]).toMatchObject({ status: 'success', grantedSkills: expected });
+    expect(received).toEqual([[...expected], [...expected]]);
+  });
+
+  it('drops stale grants without failing and does not restore them even if available again', async () => {
+    const parentSkills = new Map<string, Skill>();
+    let previous = childInteraction({ grantedSkills: ['pdf'] });
+    const received: Skill[][] = [];
+    const dependencies = makeDependencies(
+      harness(),
+      { resolveContinuation: () => previous, parentSkills: () => parentSkills },
+      async input => {
+        received.push(input.grantedSkills);
+        return outcome();
+      },
+    );
+    const input = { context: 'ctx', tasks: [{ action: 'continue' as const, childSessionId: 'child-9', task: 'resume' }] };
+
+    const continued = await runSpawn(input, dependencies);
+    expect(continued.interactions[0]).toMatchObject({ status: 'success', droppedSkills: ['pdf'] });
+    expect(continued.interactions[0]?.grantedSkills).toBeUndefined();
+    expect(continued.progress.snapshot()[0]?.droppedSkills).toEqual(['pdf']);
+    previous = continued.interactions[0] ?? previous;
+    parentSkills.set('pdf', { name: 'pdf' } as Skill);
+
+    const next = await runSpawn(input, dependencies);
+    expect(next.interactions[0]?.status).toBe('success');
+    expect(next.interactions[0]?.grantedSkills).toBeUndefined();
+    expect(next.interactions[0]?.droppedSkills).toBeUndefined();
+    expect(received).toEqual([[], []]);
+  });
+
+  it('preserves previous grants, not new requests, when a continue fails before dispatch', async () => {
+    const state = harness();
+    const result = await runSpawn(
+      { context: 'ctx', tasks: [{ action: 'continue', childSessionId: 'child-9', task: 'resume', skills: ['notes'] }] },
+      makeDependencies(state, {
+        resolveContinuation: () => childInteraction({ grantedSkills: ['pdf'] }),
+        parentSkills: () => new Map([['notes', { name: 'notes' } as Skill]]),
+        getSubAgent: () => ({ enabled: false, agent: definition }),
+      }),
+    );
+
+    expect(state.opened).toEqual([]);
+    expect(result.interactions[0]).toMatchObject({ status: 'failure', grantedSkills: ['pdf'] });
+    expect(result.interactions[0]?.droppedSkills).toBeUndefined();
   });
 
   it('fails a continuation that is unreachable on the active branch without creating a child', async () => {
@@ -206,7 +310,7 @@ describe('runSpawn', () => {
     expect(result.interactions[0]?.error).toContain('No usable model candidate');
   });
 
-  it('preserves the resolved agent on an aborted continuation placeholder', async () => {
+  it('preserves the resolved agent and grants on an aborted continuation placeholder', async () => {
     const state = harness();
     const controller = new AbortController();
     controller.abort();
@@ -214,12 +318,12 @@ describe('runSpawn', () => {
     const result = await runSpawn(
       { context: 'shared context', tasks: [{ action: 'continue', childSessionId: 'child-9', task: 'follow up' }] },
       makeDependencies(state, {
-        resolveContinuation: () => childInteraction({ agent: 'explorer' }),
+        resolveContinuation: () => childInteraction({ agent: 'explorer', grantedSkills: ['pdf'] }),
       }),
       { signal: controller.signal },
     );
 
-    expect(result.interactions[0]).toMatchObject({ agent: 'explorer', status: 'aborted' });
+    expect(result.interactions[0]).toMatchObject({ agent: 'explorer', status: 'aborted', grantedSkills: ['pdf'] });
   });
 
   it('marks queued tasks aborted while preserving already completed entries', async () => {

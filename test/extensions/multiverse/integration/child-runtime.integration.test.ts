@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import type { Skill } from '@earendil-works/pi-coding-agent';
 import type { SubagentDefinition } from '../../../../src/extensions/multiverse/agents/subagent-definition.ts';
 import { ChildRuntime } from '../../../../src/extensions/multiverse/runtime/child-runtime.ts';
 import { ChildSessionRepository } from '../../../../src/extensions/multiverse/runtime/child-session-repository.ts';
@@ -48,6 +49,7 @@ describe('ChildRuntime against a real AgentSession', () => {
     const outcome = await runtime().run({
       cwd,
       definition,
+      grantedSkills: [],
       sessionManager: handle.sessionManager,
       model: server.model,
       thinkingLevel: 'off',
@@ -71,6 +73,36 @@ describe('ChildRuntime against a real AgentSession', () => {
     expect(reopened.sessionManager.getEntry(outcome.checkpointAfter as string)).toBeDefined();
   });
 
+  it('lists a parent-only grant in the child system prompt', async () => {
+    server.script({ text: 'used the granted skill' });
+    const handle = repository().create(cwd, 'parent-only-skill', 'explorer');
+    const filePath = path.join(root, 'parent-only.md');
+    const granted: Skill = {
+      name: 'parent-only',
+      description: 'A skill loaded only by the parent',
+      filePath,
+      baseDir: root,
+      sourceInfo: { path: filePath, source: 'parent-extension', scope: 'temporary', origin: 'top-level' },
+      disableModelInvocation: false,
+    };
+    writeFileSync(filePath, `---\nname: ${granted.name}\ndescription: ${granted.description}\n---\nParent-only instructions.`);
+
+    const outcome = await runtime().run({
+      cwd,
+      definition,
+      grantedSkills: [granted],
+      sessionManager: handle.sessionManager,
+      model: server.model,
+      thinkingLevel: 'off',
+      prompt: 'use the granted skill',
+    });
+
+    expect(outcome.status).toBe('success');
+    const skillsSection = server.requests.at(-1)?.system.match(/<available_skills>([\s\S]*?)<\/available_skills>/)?.[1];
+    expect(skillsSection).toContain('<name>parent-only</name>');
+    expect(skillsSection).toContain(`<location>${filePath}</location>`);
+  });
+
   it('continues a child from its checkpoint in a later runtime', async () => {
     server.script({ text: 'first answer' }, { text: 'second answer' });
     const handle = repository().create(cwd, 'parent-b', 'explorer');
@@ -78,6 +110,7 @@ describe('ChildRuntime against a real AgentSession', () => {
     const first = await runtime().run({
       cwd,
       definition,
+      grantedSkills: [],
       sessionManager: handle.sessionManager,
       model: server.model,
       thinkingLevel: 'off',
@@ -89,6 +122,7 @@ describe('ChildRuntime against a real AgentSession', () => {
     const second = await runtime().run({
       cwd,
       definition,
+      grantedSkills: [],
       sessionManager: reopened.sessionManager,
       model: server.model,
       thinkingLevel: 'off',
@@ -111,6 +145,7 @@ describe('ChildRuntime against a real AgentSession', () => {
     const base = await runtime().run({
       cwd,
       definition,
+      grantedSkills: [],
       sessionManager: handle.sessionManager,
       model: server.model,
       thinkingLevel: 'off',
@@ -121,6 +156,7 @@ describe('ChildRuntime against a real AgentSession', () => {
     const branchA = await runtime().run({
       cwd,
       definition,
+      grantedSkills: [],
       sessionManager: repository().open(cwd, 'parent-c', handle.sessionId).sessionManager,
       model: server.model,
       thinkingLevel: 'off',
@@ -131,6 +167,7 @@ describe('ChildRuntime against a real AgentSession', () => {
     const branchB = await runtime().run({
       cwd,
       definition,
+      grantedSkills: [],
       sessionManager: repository().open(cwd, 'parent-c', handle.sessionId).sessionManager,
       model: server.model,
       thinkingLevel: 'off',
@@ -154,6 +191,7 @@ describe('ChildRuntime against a real AgentSession', () => {
     const outcome = await runtime().run({
       cwd,
       definition,
+      grantedSkills: [],
       sessionManager: handle.sessionManager,
       model: server.model,
       thinkingLevel: 'off',
@@ -174,6 +212,7 @@ describe('ChildRuntime against a real AgentSession', () => {
       const outcome = await runtime().run({
         cwd,
         definition: { ...definition, tools },
+        grantedSkills: [],
         sessionManager: handle.sessionManager,
         model: server.model,
         thinkingLevel: 'off',
@@ -197,6 +236,7 @@ describe('ChildRuntime against a real AgentSession', () => {
     const outcome = await runtime().run({
       cwd,
       definition: { ...definition, tools: ['read', 'codemode'] },
+      grantedSkills: [],
       sessionManager: handle.sessionManager,
       model: server.model,
       thinkingLevel: 'off',
@@ -220,6 +260,7 @@ describe('ChildRuntime against a real AgentSession', () => {
       const outcome = await runtime().run({
         cwd,
         definition: { ...definition, tools: ['read', 'codemode'] },
+        grantedSkills: [],
         sessionManager: handle.sessionManager,
         model: server.model,
         thinkingLevel: 'off',
@@ -243,6 +284,7 @@ describe('ChildRuntime against a real AgentSession', () => {
     const running = runtime().run({
       cwd,
       definition,
+      grantedSkills: [],
       sessionManager: handle.sessionManager,
       model: server.model,
       thinkingLevel: 'off',
