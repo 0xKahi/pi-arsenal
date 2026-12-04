@@ -17,6 +17,14 @@ export interface ChildTelemetry {
   tokensInput: number;
   tokensOutput: number;
   cost: number;
+  /**
+   * User-only. Context occupancy of the child's current branch at settle time (latest trusted
+   * assistant usage). `null` when unknown (e.g. right after compaction). Optional so older
+   * persisted details still load.
+   */
+  contextTokens?: number | null;
+  /** User-only. Context window of the child's model at settle time. Optional for older details. */
+  contextWindow?: number;
 }
 
 /**

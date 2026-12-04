@@ -166,6 +166,7 @@ interface RuntimeState {
   promptText: string[];
   leafAtCreation?: string | null;
   onPrompt?: () => void | Promise<void>;
+  getContextUsage?: Awaited<ReturnType<typeof createAgentSession>>['session']['getContextUsage'];
 }
 
 type LoaderOptions = ConstructorParameters<typeof DefaultResourceLoader>[0];
@@ -238,6 +239,7 @@ const stubbedRuntime = (state: RuntimeState, sessionManager: SessionManager, age
           abort: async () => {
             state.aborted = true;
           },
+          ...(state.getContextUsage ? { getContextUsage: state.getContextUsage } : {}),
           dispose: () => {
             state.disposed = true;
           },
@@ -366,6 +368,10 @@ describe('ChildRuntime.run', () => {
       { type: 'message_end', message: final },
       { type: 'agent_end', messages: [earlier, final], willRetry: false },
     ];
+    runner.state.getContextUsage = () => {
+      if (runner.state.disposed || runner.state.promptText.length === 0) return undefined;
+      return { tokens: 49_500, contextWindow: 500_000, percent: 9.9 };
+    };
     const stub = stubbedRuntime(runner.state, runner.sessionManager);
 
     const result = await stub.runtime.run(runner.input);
@@ -373,15 +379,60 @@ describe('ChildRuntime.run', () => {
     expect(result.status).toBe('success');
     expect(result.text).toBe('first\nsecond');
     expect(result.checkpointAfter).toBe(runner.sessionManager.getLeafId() ?? 'fallback');
-    expect(result.telemetry).toMatchObject({ requests: 2, tokensInput: 11, tokensOutput: 7, cost: 0.5, model: 'provider/model', thinkingLevel: 'medium' });
+    expect(result.telemetry).toMatchObject({
+      requests: 2,
+      tokensInput: 11,
+      tokensOutput: 7,
+      cost: 0.5,
+      model: 'provider/model',
+      thinkingLevel: 'medium',
+      contextTokens: 49_500,
+      contextWindow: 500_000,
+    });
     expect(runner.state.disposed).toBe(true);
     expect(runner.state.listeners).toEqual([]);
+  });
+
+  it('preserves null context tokens when the window is known', async () => {
+    const runner = scenario();
+    runner.state.getContextUsage = () => ({ tokens: null, contextWindow: 500_000, percent: null });
+    const stub = stubbedRuntime(runner.state, runner.sessionManager);
+
+    const result = await stub.runtime.run(runner.input);
+
+    expect(result.telemetry).toMatchObject({ contextTokens: null, contextWindow: 500_000 });
+  });
+
+  it.each([
+    { reason: 'returns undefined', getContextUsage: () => undefined },
+    {
+      reason: 'throws',
+      getContextUsage: () => {
+        throw new Error('context usage unavailable');
+      },
+    },
+    { reason: 'is missing', getContextUsage: undefined },
+    { reason: 'returns a non-positive window', getContextUsage: () => ({ tokens: 42, contextWindow: 0, percent: null }) },
+  ])('omits context usage when getContextUsage $reason', async ({ getContextUsage }) => {
+    const runner = scenario();
+    runner.state.getContextUsage = getContextUsage;
+    const stub = stubbedRuntime(runner.state, runner.sessionManager);
+
+    const result = await stub.runtime.run(runner.input);
+
+    expect(result.status).toBe('success');
+    expect(result.telemetry).not.toHaveProperty('contextTokens');
+    expect(result.telemetry).not.toHaveProperty('contextWindow');
+    expect(runner.state.disposed).toBe(true);
   });
 
   it('counts only current interaction usage when continuing a child', async () => {
     const runner = scenario(usage(1200, 800, 24));
     const message = assistantMessage('continued answer', usage(6, 3, 0.125));
-    runner.state.events = [{ type: 'message_end', message }, { type: 'agent_end', messages: [message], willRetry: false }];
+    runner.state.events = [
+      { type: 'message_end', message },
+      { type: 'agent_end', messages: [message], willRetry: false },
+    ];
     const stub = stubbedRuntime(runner.state, runner.sessionManager);
 
     const result = await stub.runtime.run(runner.input);
@@ -393,7 +444,10 @@ describe('ChildRuntime.run', () => {
   it('excludes abandoned usage when rewinding a child', async () => {
     const runner = scenario(usage(900, 700, 16));
     const message = assistantMessage('rewound answer', usage(8, 4, 0.25));
-    runner.state.events = [{ type: 'message_end', message }, { type: 'agent_end', messages: [message], willRetry: false }];
+    runner.state.events = [
+      { type: 'message_end', message },
+      { type: 'agent_end', messages: [message], willRetry: false },
+    ];
     const stub = stubbedRuntime(runner.state, runner.sessionManager);
 
     const result = await stub.runtime.run({ ...runner.input, checkpoint: runner.firstEntry });
@@ -407,13 +461,21 @@ describe('ChildRuntime.run', () => {
     const runner = scenario();
     const controller = new AbortController();
     runner.state.events = [{ type: 'message_end', message: assistantMessage('finished response', usage(9, 2, 0.375)) }];
+    runner.state.getContextUsage = () => ({ tokens: 25_000, contextWindow: 500_000, percent: 5 });
     const stub = stubbedRuntime(runner.state, runner.sessionManager);
 
     const result = await stub.runtime.run({ ...runner.input, signal: controller.signal, onEvent: () => controller.abort() });
 
     expect(runner.state.aborted).toBe(true);
     expect(result.status).toBe('aborted');
-    expect(result.telemetry).toMatchObject({ requests: 1, tokensInput: 9, tokensOutput: 2, cost: 0.375 });
+    expect(result.telemetry).toMatchObject({
+      requests: 1,
+      tokensInput: 9,
+      tokensOutput: 2,
+      cost: 0.375,
+      contextTokens: 25_000,
+      contextWindow: 500_000,
+    });
   });
 
   it('includes tool-result usage without counting it as a request', async () => {
@@ -500,12 +562,14 @@ describe('ChildRuntime.run', () => {
     runner.state.onPrompt = () => {
       throw new Error('prompt failed');
     };
+    runner.state.getContextUsage = () => ({ tokens: 10_000, contextWindow: 500_000, percent: 2 });
     const stub = stubbedRuntime(runner.state, runner.sessionManager);
 
     const result = await stub.runtime.run(runner.input);
 
     expect(result.status).toBe('failure');
     expect(result.error).toBe('prompt failed');
+    expect(result.telemetry).toMatchObject({ contextTokens: 10_000, contextWindow: 500_000 });
     expect(runner.state.disposed).toBe(true);
     expect(runner.state.listeners).toEqual([]);
   });

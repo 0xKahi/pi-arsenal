@@ -273,15 +273,17 @@ Model-facing content deliberately excludes interaction IDs, task names and indic
 The tool row is live. Each task renders a header and activity line, with a skills line in between when applicable:
 
 ```
-├─ fixer (1) · new · 12.4s · anthropic/claude-sonnet-4-5 (medium)
-│    + skills · [example-skill]
-│    3 tools · ⠹ bash bun test
-└─ explorer (2) · resume · —
-     0 tools · ○ queued
-↩ 1 replied · 1 running
+├─ fixer [1] · new · 12.4s · anthropic/claude-sonnet-4-5 (medium)
+│  + skills · [example-skill]
+│  22 tools · ↩ replied · 9.9%/500k
+└─ explorer [2] · resume · —
+   0 tools · ○ queued
+ 1 reply
 ```
 
 The first line carries the subagent, its 1-based task number, whether it started a new child or resumed one, and elapsed time. Once resolved, the header also shows the model and thinking level as `· provider/id (level)`. The `+ skills · [...]` line lists only grants not already declared by the agent definition; the line is omitted if there are none. The activity line carries the observed tool-use count and current activity: `queued` (admitted but holding no concurrency slot, so no timer runs), `waiting` (started, no tool call yet), a running tool call with its name and a summarized input, or a terminal `↩ replied` / `✗ failed`. A finished tool call shows `✓` or `✗` from its own error flag. The row repaints on its own timer, so a child sitting inside one long shell command still shows motion.
+
+After `replied` or `failed`, the activity line ends with `<percent>%/<window>` when context usage is known, with one decimal place for the percentage and a compact token count for the window. This is how much of the model’s context window the child’s current branch occupies, including earlier interactions on that branch when the child is continued. The segment is dim like the elapsed timer below 30%, warning-colored from 30% to below 70%, and error-colored from 70% onward. It is omitted while the task is queued, waiting, or running, and when usage is unknown.
 
 Expanding a settled row shows, per task, the recorded activity trail, the task prompt, the child session ID, checkpoints, telemetry, any dropped skills, and the child's response or error. Envelope boundary markup is never shown.
 
