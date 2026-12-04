@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'bun:test';
 import type { ExtensionToolContext, Theme } from '@earendil-works/pi-coding-agent';
 import { visibleWidth } from '@earendil-works/pi-tui';
-import type { SpawnToolDetails } from '../../../../../src/extensions/multiverse/results/child-interaction.ts';
+import type { ChildTelemetry, SpawnToolDetails } from '../../../../../src/extensions/multiverse/results/child-interaction.ts';
 import { createSpawnTool, type SpawnToolHost } from '../../../../../src/extensions/multiverse/tools/spawn/spawn.tool.ts';
 import { SpawnProgress } from '../../../../../src/extensions/multiverse/tools/spawn/spawn-progress.ts';
 import {
   buildSpawnRows,
+  formatContextUsage,
   MAX_VISIBLE_TASK_ROWS,
   SpawnResultComponent,
   type SpawnTaskRow,
@@ -31,6 +32,37 @@ const args = {
     { action: 'continue' as const, childSessionId: 'child-1', task: 'clarify the report' },
   ],
 };
+
+describe('formatContextUsage', () => {
+  const { telemetry } = childInteraction();
+
+  it.each([
+    [49_500, 500_000, '9.9%/500k', 'dim'],
+    [99_000, 1_000_000, '9.9%/1.0M', 'dim'],
+    [29_900, 100_000, '29.9%/100k', 'dim'],
+    [29_990, 100_000, '30.0%/100k', 'dim'],
+    [30_000, 100_000, '30.0%/100k', 'warning'],
+    [69_900, 100_000, '69.9%/100k', 'warning'],
+    [69_990, 100_000, '70.0%/100k', 'warning'],
+    [70_000, 100_000, '70.0%/100k', 'error'],
+  ] as const)('formats %i tokens of %i as %s with %s tone', (contextTokens, contextWindow, text, tone) => {
+    expect(formatContextUsage({ ...telemetry, contextTokens, contextWindow })).toEqual({ text, tone });
+  });
+
+  it.each<Partial<ChildTelemetry>>([
+    { contextWindow: 500_000 },
+    { contextTokens: null, contextWindow: 500_000 },
+    { contextTokens: 49_500 },
+    { contextTokens: 49_500, contextWindow: 0 },
+    { contextTokens: 49_500, contextWindow: -1 },
+  ])('omits usage when fields are missing or unusable: %j', fields => {
+    expect(formatContextUsage({ ...telemetry, ...fields })).toBeUndefined();
+  });
+
+  it('omits usage without telemetry', () => {
+    expect(formatContextUsage(undefined)).toBeUndefined();
+  });
+});
 
 describe('buildSpawnRows', () => {
   it('renders the first frame from call arguments before any child event arrives', () => {
@@ -137,11 +169,49 @@ describe('buildSpawnRows', () => {
 });
 
 describe('SpawnResultComponent', () => {
+  it.each([
+    ['success', 49_500, '9.9%/500k', 'dim', '↩ replied'],
+    ['success', 150_000, '30.0%/500k', 'warning', '↩ replied'],
+    ['failure', 350_000, '70.0%/500k', 'error', '✗ failed'],
+  ] as const)('renders %s with %i context tokens as %s in %s', (status, contextTokens, segment, tone, activity) => {
+    const { telemetry } = childInteraction();
+    const interaction = childInteraction({ status, telemetry: { ...telemetry, contextTokens, contextWindow: 500_000 } });
+    const rows = buildSpawnRows({ args: undefined, details: { version: 1, kind: 'spawn', interactions: [interaction] } });
+    expect(renderLines(rows)[1]).toBe(`   0 tools · ${activity} · ${segment}`);
+
+    // Simulate the tool count supplied by progress in a live result.
+    const activeRows = rows.map(row => ({ ...row, toolUses: 22 }));
+    expect(renderLines(activeRows)[1]).toBe(`   22 tools · ${activity} · ${segment}`);
+    const themed: SpawnTheme = { ...theme, fg: (color, text) => `<${color}>${text}</${color}>` };
+    const component = new SpawnResultComponent(themed, () => {});
+    component.update({ rows: activeRows, expanded: false });
+    const lines = component.render(240);
+    component.dispose();
+
+    expect(lines[0]).toContain('<dim>0.0s</dim>');
+    expect(lines[1]).toEndWith(`<dim> · </dim><${tone}>${segment}</${tone}>`);
+  });
+
+  it.each(['queued', 'waiting', 'running'] as const)('omits context usage while %s even when telemetry is present', phase => {
+    const { telemetry } = childInteraction();
+    const interaction = childInteraction({ telemetry: { ...telemetry, contextTokens: 49_500, contextWindow: 500_000 } });
+    const rows = buildSpawnRows({ args: undefined, details: { version: 1, kind: 'spawn', interactions: [interaction] } });
+    expect(renderLines(rows.map(row => ({ ...row, phase })))[1]).not.toContain('9.9%/500k');
+  });
+
+  it('omits context usage for older persisted interactions', () => {
+    const rows = buildSpawnRows({ args: undefined, details: { version: 1, kind: 'spawn', interactions: [childInteraction()] } });
+    expect(renderLines(rows)[1]).toBe('   0 tools · ↩ replied');
+  });
+
   it('renders the batch header and lifecycle without a footer until a child settles', () => {
-    const progress = new SpawnProgress([
-      { label: 'fix', agent: 'fixer', action: 'create' },
-      { label: 'inspect', agent: 'explorer', action: 'continue' },
-    ], () => 0);
+    const progress = new SpawnProgress(
+      [
+        { label: 'fix', agent: 'fixer', action: 'create' },
+        { label: 'inspect', agent: 'explorer', action: 'continue' },
+      ],
+      () => 0,
+    );
     progress.start(0);
     progress.start(1);
     const component = new SpawnResultComponent(theme, () => {});
@@ -149,13 +219,15 @@ describe('SpawnResultComponent', () => {
       component.update({ rows: buildSpawnRows({ args, details: details(progress), now: 1000 }), expanded: false, boundaryNonce: 'boundary-nonce' });
       return component.render(120).join('\n');
     };
-    expect(update()).toBe([
-      'spawn boundary-nonce (2)',
-      '├─ fixer [1] · new · 1.0s',
-      '│  0 tools · ⠋ waiting',
-      '└─ explorer [2] · resume · 1.0s',
-      '   0 tools · ⠋ waiting',
-    ].join('\n'));
+    expect(update()).toBe(
+      [
+        'spawn boundary-nonce (2)',
+        '├─ fixer [1] · new · 1.0s',
+        '│  0 tools · ⠋ waiting',
+        '└─ explorer [2] · resume · 1.0s',
+        '   0 tools · ⠋ waiting',
+      ].join('\n'),
+    );
     progress.observe(1, { type: 'tool_execution_start', toolCallId: 'read', toolName: 'read', args: { path: '~/file' } } as never);
     expect(update()).toContain('⠋ read ~/file');
     progress.observe(1, { type: 'tool_execution_end', toolCallId: 'read', toolName: 'read', isError: false } as never);
@@ -170,10 +242,13 @@ describe('SpawnResultComponent', () => {
   });
 
   it('styles the resolved model and inserts the colored skills line before activity', () => {
-    const progress = new SpawnProgress([
-      { label: 'fix', agent: 'fixer', action: 'create' },
-      { label: 'inspect', agent: 'explorer', action: 'create' },
-    ], () => 0);
+    const progress = new SpawnProgress(
+      [
+        { label: 'fix', agent: 'fixer', action: 'create' },
+        { label: 'inspect', agent: 'explorer', action: 'create' },
+      ],
+      () => 0,
+    );
     progress.start(0);
     progress.resolveModel(0, 'codex/gpt-6.2-sol', 'medium');
     progress.resolveSkills(0, ['a', 'b']);
@@ -222,7 +297,7 @@ describe('SpawnResultComponent', () => {
     expect(renderLines(rows)[1]).toStartWith('   + skills · [a line b , ');
     expect(render(rows, true)).toContain('dropped skills: [stale name]');
     // The truncator can append its own ANSI reset even with the identity theme.
-    const lines = renderLines(rows, false, 28).map(line => line.replace(/\u001b\[0m$/, ''));
+    const lines = renderLines(rows, false, 28).map(stripTrailingReset);
     expect(lines[1]).toStartWith('   + skills · [a line b , ');
     expect(lines[1]).not.toEndWith(']');
     for (const line of lines) {
@@ -313,7 +388,7 @@ describe('SpawnResultComponent', () => {
     });
 
     for (const line of renderLines(rows, true, 40)) {
-      expect(line.replace(/\u001b\[0m$/, '')).not.toContain('\u001b');
+      expect(stripTrailingReset(line)).not.toContain('\u001b');
       expect(line).not.toContain('\u0007');
       expect(visibleWidth(line)).toBeLessThanOrEqual(40);
     }
@@ -354,17 +429,19 @@ describe('SpawnResultComponent', () => {
 });
 
 describe('shared context', () => {
-  const rows: SpawnTaskRow[] = [{
-    index: 0,
-    label: 'task 1',
-    agent: 'fixer',
-    action: 'create',
-    phase: 'queued',
-    toolUses: 0,
-    toolRunning: false,
-    trail: [],
-    prompt: 'own task text',
-  }];
+  const rows: SpawnTaskRow[] = [
+    {
+      index: 0,
+      label: 'task 1',
+      agent: 'fixer',
+      action: 'create',
+      phase: 'queued',
+      toolUses: 0,
+      toolRunning: false,
+      trail: [],
+      prompt: 'own task text',
+    },
+  ];
 
   it('appears after the header and before the first task row when expanded', () => {
     const component = new SpawnResultComponent(theme, () => {});
@@ -491,6 +568,11 @@ describe('spawn renderResult', () => {
     expect(result.details.progress?.[0]?.trail).toEqual([{ tool: 'bash', input: 'git diff' }]);
   });
 });
+
+function stripTrailingReset(line: string): string {
+  const reset = '\u001b[0m';
+  return line.endsWith(reset) ? line.slice(0, -reset.length) : line;
+}
 
 function details(progress: SpawnProgress): SpawnToolDetails {
   return { version: 1, kind: 'spawn', interactions: [], progress: progress.snapshot() };

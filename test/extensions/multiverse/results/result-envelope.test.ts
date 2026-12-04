@@ -78,6 +78,13 @@ describe('buildResultEnvelope', () => {
     expect(buildResultEnvelope([withSkills], 'abcdef')).toEqual(buildResultEnvelope([interaction], 'abcdef'));
   });
 
+  it('does not change model-facing content when telemetry includes context usage', () => {
+    const interaction = childInteraction({ body: 'done' });
+    const withContextUsage = { ...interaction, telemetry: { ...interaction.telemetry, contextTokens: 49_500, contextWindow: 500_000 } };
+
+    expect(buildResultEnvelope([withContextUsage], 'abcdef').content).toBe(buildResultEnvelope([interaction], 'abcdef').content);
+  });
+
   it('states a capped body as fact, offering no remedy and no file path', () => {
     const envelope = buildResultEnvelope([childInteraction({ body: 'partial', truncation: { totalBytes: 99, totalLines: 9 } })]);
 

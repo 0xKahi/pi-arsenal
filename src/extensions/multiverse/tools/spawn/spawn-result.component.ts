@@ -1,8 +1,9 @@
 import { dye } from '@0xkahi/cli-dye';
 import type { ThemeColor } from '@earendil-works/pi-coding-agent';
 import { type Component, truncateToWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui';
+import { formatTokens } from '../../../../libs/format/tokens.ts';
 import { SPINNER_INTERVAL_MS, STATUS_SYMBOLS, spinnerFrame, treeConnector, treeContinuation } from '../../../../libs/tui-glyphs.ts';
-import type { ChildInteraction, SpawnToolDetails } from '../../results/child-interaction.ts';
+import type { ChildInteraction, ChildTelemetry, SpawnToolDetails } from '../../results/child-interaction.ts';
 import type { SpawnInput, SpawnTask } from './spawn.schema.ts';
 import type { TaskPhase, TaskProgress, ToolTrailEntry } from './spawn-progress.ts';
 
@@ -170,12 +171,14 @@ export class SpawnResultComponent implements Component {
       (row.model ? this.theme.fg('muted', ` · ${singleLine(row.model)}${row.thinkingLevel ? ` (${singleLine(row.thinkingLevel)})` : ''}`) : '');
 
     const indent = treeContinuation(isLast);
+    const contextUsage = row.phase === 'replied' || row.phase === 'failed' ? formatContextUsage(row.interaction?.telemetry) : undefined;
     const activity =
       this.theme.fg('muted', `${row.toolUses} tool${row.toolUses === 1 ? '' : 's'}`) +
       separator +
       this.theme.fg(activityColor(row), this.activitySymbol(row)) +
       ' ' +
-      this.theme.fg(activityColor(row), plain(describeActivity(row)));
+      this.theme.fg(activityColor(row), plain(describeActivity(row))) +
+      (contextUsage ? separator + this.theme.fg(contextUsage.tone, contextUsage.text) : '');
 
     const styledIndent = this.theme.fg('dim', indent);
     const lines = [truncateToWidth(header, safeWidth, '')];
@@ -337,6 +340,15 @@ function describeActivity(row: SpawnTaskRow): string {
     default:
       return row.currentTool ? `${row.currentTool}${row.currentToolInput ? ` ${row.currentToolInput}` : ''}` : 'waiting';
   }
+}
+
+export function formatContextUsage(telemetry: ChildTelemetry | undefined): { text: string; tone: 'dim' | 'warning' | 'error' } | undefined {
+  const tokens = telemetry?.contextTokens;
+  const window = telemetry?.contextWindow;
+  if (tokens === undefined || tokens === null || window === undefined || !(window > 0)) return undefined;
+
+  const percent = (tokens / window) * 100;
+  return { text: `${percent.toFixed(1)}%/${formatTokens(window)}`, tone: percent >= 70 ? 'error' : percent >= 30 ? 'warning' : 'dim' };
 }
 
 function formatElapsed(row: SpawnTaskRow): string {

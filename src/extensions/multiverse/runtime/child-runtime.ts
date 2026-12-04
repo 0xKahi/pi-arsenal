@@ -153,6 +153,7 @@ export class ChildRuntime {
     let onAbort: (() => void) | undefined;
     let status: ChildInteractionStatus = 'success';
     let error: string | undefined;
+    let contextUsage: Pick<ChildTelemetry, 'contextTokens' | 'contextWindow'> | undefined;
 
     try {
       unsubscribe = runtime.session.subscribe(event => {
@@ -181,6 +182,14 @@ export class ChildRuntime {
     } finally {
       if (onAbort) input.signal?.removeEventListener('abort', onAbort);
       unsubscribe?.();
+      try {
+        const usage = runtime.session.getContextUsage?.();
+        if (usage && typeof usage.contextWindow === 'number' && usage.contextWindow > 0) {
+          contextUsage = { contextTokens: usage.tokens, contextWindow: usage.contextWindow };
+        }
+      } catch {
+        // Context occupancy is optional telemetry and must not affect the outcome.
+      }
       runtime.session.dispose();
     }
 
@@ -206,6 +215,7 @@ export class ChildRuntime {
       telemetry: {
         durationMs: Date.now() - started,
         ...ChildRuntime.interactionUsage(events),
+        ...contextUsage,
         model: `${input.model.provider}/${input.model.id}`,
         thinkingLevel: input.thinkingLevel,
       },
