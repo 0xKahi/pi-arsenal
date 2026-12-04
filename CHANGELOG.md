@@ -1,5 +1,11 @@
 # @0xkahi/pi-arsenal
 
+## 0.7.1
+
+### Patch Changes
+
+- 30eaeb7: Fix multiverse subagent telemetry so each interaction reports only its own requests, tokens, and cost. Continued and rewound children no longer include usage from earlier runs or abandoned branches, and aborted interactions keep the usage they spent.
+
 ## 0.7.0
 
 ### Minor Changes
