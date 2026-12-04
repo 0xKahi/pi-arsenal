@@ -21,6 +21,7 @@ type CreateSessionOptions = NonNullable<Parameters<typeof createAgentSession>[0]
 type DefaultResourceLoaderOptions = ConstructorParameters<typeof DefaultResourceLoader>[0];
 type AgentEndEvent = Extract<AgentSessionEvent, { type: 'agent_end' }>;
 type AssistantMessage = Extract<AgentEndEvent['messages'][number], { role: 'assistant' }>;
+type UsageLike = { input?: number; output?: number; cost?: { total?: number } };
 
 /** `ThinkingLevel` is not exported from the SDK root, so it is derived from the session factory. */
 export type ChildThinkingLevel = NonNullable<CreateSessionOptions['thinkingLevel']>;
@@ -203,7 +204,8 @@ export class ChildRuntime {
       // The newest persisted entry is the checkpoint; it falls back to the start point when nothing was written.
       checkpointAfter: input.sessionManager.getLeafId() ?? checkpointBefore,
       telemetry: {
-        ...ChildRuntime.collectTelemetry(runtime.session, started),
+        durationMs: Date.now() - started,
+        ...ChildRuntime.interactionUsage(events),
         model: `${input.model.provider}/${input.model.id}`,
         thinkingLevel: input.thinkingLevel,
       },
@@ -299,22 +301,26 @@ export class ChildRuntime {
       .join('\n');
   }
 
-  private static collectTelemetry(session: { getSessionStats: () => unknown }, startedAt: number): ChildTelemetry {
-    const durationMs = Date.now() - startedAt;
-    try {
-      const stats = session.getSessionStats() as
-        | { tokens?: { input?: number; output?: number }; cost?: number; assistantMessages?: number }
-        | undefined;
-      return {
-        durationMs,
-        requests: stats?.assistantMessages ?? 0,
-        tokensInput: stats?.tokens?.input ?? 0,
-        tokensOutput: stats?.tokens?.output ?? 0,
-        cost: stats?.cost ?? 0,
-      };
-    } catch {
-      return { durationMs, requests: 0, tokensInput: 0, tokensOutput: 0, cost: 0 };
+  /**
+   * Usage produced by this interaction only. Summed from its own `message_end` events so
+   * earlier runs and abandoned branches in the child session file are never counted, and
+   * aborted or failed runs still report the messages that finished before they stopped.
+   * Tool results carrying usage are counted too, matching pi's own session accounting.
+   */
+  static interactionUsage(events: readonly AgentSessionEvent[]): Pick<ChildTelemetry, 'requests' | 'tokensInput' | 'tokensOutput' | 'cost'> {
+    const totals = { requests: 0, tokensInput: 0, tokensOutput: 0, cost: 0 };
+    for (const event of events) {
+      if (event.type !== 'message_end') continue;
+      const message = event.message as { role?: string; usage?: UsageLike };
+      if (message.role === 'assistant') totals.requests++;
+      else if (message.role !== 'toolResult') continue;
+      const usage = message.usage;
+      if (!usage) continue;
+      totals.tokensInput += usage.input ?? 0;
+      totals.tokensOutput += usage.output ?? 0;
+      totals.cost += usage.cost?.total ?? 0;
     }
+    return totals;
   }
 }
 

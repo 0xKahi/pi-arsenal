@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import path from 'node:path';
-import type { Api, Model } from '@earendil-works/pi-ai';
+import type { Api, AssistantMessage, Model, ToolResultMessage, Usage } from '@earendil-works/pi-ai';
 import {
   type AgentSessionEvent,
   type createAgentSession,
@@ -171,6 +171,26 @@ interface RuntimeState {
 type LoaderOptions = ConstructorParameters<typeof DefaultResourceLoader>[0];
 type SessionOptions = NonNullable<Parameters<typeof createAgentSession>[0]>;
 
+const usage = (input: number, output: number, total: number): Usage => ({
+  input,
+  output,
+  cacheRead: 0,
+  cacheWrite: 0,
+  totalTokens: input + output,
+  cost: { input: total / 2, output: total / 2, cacheRead: 0, cacheWrite: 0, total },
+});
+
+const assistantMessage = (text: string, messageUsage: Usage): AssistantMessage => ({
+  role: 'assistant',
+  content: [{ type: 'text', text }],
+  api: 'openai-completions',
+  provider: 'openai',
+  model: 'model',
+  usage: messageUsage,
+  stopReason: 'stop',
+  timestamp: Date.now(),
+});
+
 const agentEnd = (texts: string[], details: { stopReason?: string; errorMessage?: string } = {}): AgentSessionEvent =>
   ({
     type: 'agent_end',
@@ -218,7 +238,6 @@ const stubbedRuntime = (state: RuntimeState, sessionManager: SessionManager, age
           abort: async () => {
             state.aborted = true;
           },
-          getSessionStats: () => ({ assistantMessages: 2, tokens: { input: 11, output: 7 }, cost: 0.5 }),
           dispose: () => {
             state.disposed = true;
           },
@@ -231,19 +250,10 @@ const stubbedRuntime = (state: RuntimeState, sessionManager: SessionManager, age
   return { runtime, trace, loaderOptions, loaders, sessionOptions };
 };
 
-const scenario = () => {
+const scenario = (priorUsage = usage(0, 0, 0)) => {
   const sessionManager = SessionManager.inMemory('/tmp/project');
-  sessionManager.appendMessage({ role: 'user', content: 'prior', timestamp: Date.now() });
-  sessionManager.appendMessage({
-    role: 'assistant',
-    content: [{ type: 'text', text: 'prior answer' }],
-    api: 'openai-completions',
-    provider: 'openai',
-    model: 'model',
-    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-    stopReason: 'stop',
-    timestamp: Date.now(),
-  });
+  const firstEntry = sessionManager.appendMessage({ role: 'user', content: 'prior', timestamp: Date.now() });
+  sessionManager.appendMessage(assistantMessage('prior answer', priorUsage));
   const state: RuntimeState = { listeners: [], disposed: false, aborted: false, promptText: [], events: [agentEnd(['first', 'second'])] };
   const input: RunChildInteractionInput = {
     cwd: '/tmp/project',
@@ -254,7 +264,7 @@ const scenario = () => {
     thinkingLevel: 'medium',
     prompt: 'follow up',
   };
-  return { input, state, sessionManager };
+  return { input, state, sessionManager, firstEntry };
 };
 
 describe('ChildRuntime construction', () => {
@@ -348,6 +358,14 @@ describe('ChildRuntime construction', () => {
 describe('ChildRuntime.run', () => {
   it('subscribes, prompts, records checkpoints and telemetry, unsubscribes, and disposes', async () => {
     const runner = scenario();
+    const earlier = assistantMessage('earlier response', usage(4, 2, 0.125));
+    const final = assistantMessage('first', usage(7, 5, 0.375));
+    final.content.push({ type: 'text', text: 'second' });
+    runner.state.events = [
+      { type: 'message_end', message: earlier },
+      { type: 'message_end', message: final },
+      { type: 'agent_end', messages: [earlier, final], willRetry: false },
+    ];
     const stub = stubbedRuntime(runner.state, runner.sessionManager);
 
     const result = await stub.runtime.run(runner.input);
@@ -358,6 +376,71 @@ describe('ChildRuntime.run', () => {
     expect(result.telemetry).toMatchObject({ requests: 2, tokensInput: 11, tokensOutput: 7, cost: 0.5, model: 'provider/model', thinkingLevel: 'medium' });
     expect(runner.state.disposed).toBe(true);
     expect(runner.state.listeners).toEqual([]);
+  });
+
+  it('counts only current interaction usage when continuing a child', async () => {
+    const runner = scenario(usage(1200, 800, 24));
+    const message = assistantMessage('continued answer', usage(6, 3, 0.125));
+    runner.state.events = [{ type: 'message_end', message }, { type: 'agent_end', messages: [message], willRetry: false }];
+    const stub = stubbedRuntime(runner.state, runner.sessionManager);
+
+    const result = await stub.runtime.run(runner.input);
+
+    expect(result.status).toBe('success');
+    expect(result.telemetry).toMatchObject({ requests: 1, tokensInput: 6, tokensOutput: 3, cost: 0.125 });
+  });
+
+  it('excludes abandoned usage when rewinding a child', async () => {
+    const runner = scenario(usage(900, 700, 16));
+    const message = assistantMessage('rewound answer', usage(8, 4, 0.25));
+    runner.state.events = [{ type: 'message_end', message }, { type: 'agent_end', messages: [message], willRetry: false }];
+    const stub = stubbedRuntime(runner.state, runner.sessionManager);
+
+    const result = await stub.runtime.run({ ...runner.input, checkpoint: runner.firstEntry });
+
+    expect(result.status).toBe('success');
+    expect(runner.state.leafAtCreation).toBe(runner.firstEntry);
+    expect(result.telemetry).toMatchObject({ requests: 1, tokensInput: 8, tokensOutput: 4, cost: 0.25 });
+  });
+
+  it('reports finished message usage when aborted before agent_end', async () => {
+    const runner = scenario();
+    const controller = new AbortController();
+    runner.state.events = [{ type: 'message_end', message: assistantMessage('finished response', usage(9, 2, 0.375)) }];
+    const stub = stubbedRuntime(runner.state, runner.sessionManager);
+
+    const result = await stub.runtime.run({ ...runner.input, signal: controller.signal, onEvent: () => controller.abort() });
+
+    expect(runner.state.aborted).toBe(true);
+    expect(result.status).toBe('aborted');
+    expect(result.telemetry).toMatchObject({ requests: 1, tokensInput: 9, tokensOutput: 2, cost: 0.375 });
+  });
+
+  it('includes tool-result usage without counting it as a request', async () => {
+    const runner = scenario();
+    const assistant = assistantMessage('reading the file', usage(5, 3, 0.125));
+    assistant.content.push({ type: 'toolCall', id: 'read-1', name: 'read', arguments: { path: 'notes.md' } });
+    assistant.stopReason = 'toolUse';
+    const toolResult: ToolResultMessage = {
+      role: 'toolResult',
+      toolCallId: 'read-1',
+      toolName: 'read',
+      content: [{ type: 'text', text: 'file contents' }],
+      usage: usage(2, 4, 0.25),
+      isError: false,
+      timestamp: Date.now(),
+    };
+    runner.state.events = [
+      { type: 'message_end', message: assistant },
+      { type: 'message_end', message: toolResult },
+      { type: 'agent_end', messages: [assistant, toolResult], willRetry: false },
+    ];
+    const stub = stubbedRuntime(runner.state, runner.sessionManager);
+
+    const result = await stub.runtime.run(runner.input);
+
+    expect(result.status).toBe('success');
+    expect(result.telemetry).toMatchObject({ requests: 1, tokensInput: 7, tokensOutput: 7, cost: 0.375 });
   });
 
   it('reports provider errors from the final assistant message as failures', async () => {
@@ -397,12 +480,10 @@ describe('ChildRuntime.run', () => {
   it('selects the requested checkpoint before the runtime is constructed', async () => {
     const runner = scenario();
     const stub = stubbedRuntime(runner.state, runner.sessionManager);
-    const firstEntry = runner.sessionManager.getEntries()[0]?.id as string;
+    const result = await stub.runtime.run({ ...runner.input, checkpoint: runner.firstEntry });
 
-    const result = await stub.runtime.run({ ...runner.input, checkpoint: firstEntry });
-
-    expect(runner.state.leafAtCreation).toBe(firstEntry);
-    expect(result.checkpointBefore).toBe(firstEntry);
+    expect(runner.state.leafAtCreation).toBe(runner.firstEntry);
+    expect(result.checkpointBefore).toBe(runner.firstEntry);
   });
 
   it('rejects a checkpoint that does not exist without creating a runtime', async () => {
