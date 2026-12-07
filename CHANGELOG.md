@@ -1,5 +1,11 @@
 # @0xkahi/pi-arsenal
 
+## 0.8.0
+
+### Minor Changes
+
+- b1b9546: Add agent-controlled P2P council membership management (`p2p_council` tool), Pi and external Claude harness spawning with configured model variants, lineage-based kick permissions, per-member Streamable HTTP MCP authentication for Claude peers, host failover pane preservation, unified member roles with join/kick notices, explicit `triggerTurn` on `p2p_send`, and `/p2p-council` modal updates (role editor, Setup tab, and member detail drill-down).
+
 ## 0.7.2
 
 ### Patch Changes
