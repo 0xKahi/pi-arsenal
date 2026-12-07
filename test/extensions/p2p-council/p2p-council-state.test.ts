@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WebSocket, WebSocketServer } from 'ws';
-import { P2pCouncilState, type P2pCouncilStateDeps } from '../../../src/extensions/p2p-council/p2p-council-state';
-import { CouncilRegistry, councilUrl } from '../../../src/extensions/p2p-council/registry.util';
-import { PathUtil } from '../../../src/utils/path.util';
+import { P2pCouncilState, type P2pCouncilStateDeps } from '../../../src/extensions/p2p-council/p2p-council-state.ts';
+import { CouncilRegistry, type CouncilRegistryEntry, councilUrl, listLiveCouncils } from '../../../src/extensions/p2p-council/registry.util.ts';
+import { type DetectedMux, TerminalMux } from '../../../src/extensions/p2p-council/terminal-mux.ts';
+import { P2pCouncilConfigSchema } from '../../../src/schemas/p2p-council.config.schema.ts';
+import { PathUtil } from '../../../src/utils/path.util.ts';
 
 function makeDeps(overrides: Partial<P2pCouncilStateDeps> & { name: string; registry: CouncilRegistry }): P2pCouncilStateDeps {
   return {
@@ -18,8 +20,46 @@ function makeDeps(overrides: Partial<P2pCouncilStateDeps> & { name: string; regi
     runRemotePrompt: () => {},
     notify: () => {},
     onChange: () => {},
+    trustClaudeWorkspace: () => {},
+    resolveClaudeDefaultModel: () => ({}),
+    claudeReadyTimeoutMs: 0,
     ...overrides,
   };
+}
+
+function mockMux() {
+  let nextId = 0;
+  const dead = new Set<string>();
+  return {
+    dead,
+    computeSplitTarget: new TerminalMux().computeSplitTarget,
+    splitPane: jest.fn(async (_options: Parameters<TerminalMux['splitPane']>[0]) => ({ paneId: `%${++nextId}` })),
+    sendText: jest.fn(async (_options: Parameters<TerminalMux['sendText']>[0]) => {}),
+    closePane: jest.fn(async (_pane: DetectedMux) => {}),
+    isPaneAlive: jest.fn(async ({ paneId }: DetectedMux) => !dead.has(paneId)),
+  };
+}
+
+function getMemberToken(registry: CouncilRegistry, council: string, member: string): string {
+  const configPath = registry.findMcpConfig(council, member);
+  const token = configPath && registry.readMcpConfigToken(configPath);
+  if (!token) throw new Error('missing member token');
+  return token;
+}
+
+async function callMcp(entry: Pick<CouncilRegistryEntry, 'port'>, caller: string, token: string, name: string, args?: object) {
+  const response = await fetch(`http://127.0.0.1:${entry.port}/mcp?member=${encodeURIComponent(caller)}`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+  });
+  expect(response.status).toBe(200);
+  return response.json();
+}
+
+async function waitFor(check: () => boolean, timeoutMs = 1000): Promise<void> {
+  for (let i = 0; i < timeoutMs / 10 && !check(); i++) await Bun.sleep(10);
+  expect(check()).toBe(true);
 }
 
 describe('P2pCouncilState', () => {
@@ -257,12 +297,37 @@ describe('P2pCouncilState', () => {
     expect(client.getSelfName()).toBe('fixer');
   });
 
-  test('createCouncil hosts under an overridden member name', async () => {
-    const host = spawn('fixer');
-    const result = await host.createCouncil('team-host-override', 'fixer-host');
+  test('name and role overrides apply only to the connection and an empty role clears the YAML default', async () => {
+    const config = 'name: fixer\nrole: default reviewer\n';
+    const roleDir = join(dir, '.arsenal');
+    mkdirSync(roleDir);
+    const roleFile = join(roleDir, 'p2p-role.yml');
+    writeFileSync(roleFile, config);
+    const identity = { name: 'fixer', cwd: dir, description: 'default reviewer' };
+    const host = spawn('fixer', { identity });
+    expect(await host.createCouncil('team-host-override', { memberName: 'fixer-host', memberRole: 'host role' })).toEqual({ success: true });
+    const entry = registry.read('team-host-override');
+    if (!entry) throw new Error('missing entry');
 
-    expect(result.success).toBe(true);
-    expect(host.getSelfName()).toBe('fixer-host');
+    const client = spawn('fixer', { identity });
+    expect((await client.joinCouncil(entry, { memberName: 'worker', memberRole: 'worker role' })).success).toBe(true);
+    expect(client.getRoster().find(member => !member.isSelf)?.identity).toMatchObject({ name: 'fixer-host', role: 'host role' });
+    expect(host.getRoster().find(member => !member.isSelf)?.identity).toMatchObject({ name: 'worker', role: 'worker role' });
+
+    expect((await client.joinCouncil(entry, { memberRole: '' })).success).toBe(true);
+    for (const state of [client, host]) {
+      const cleared = state.getRoster().find(member => member.identity.name === 'fixer')?.identity;
+      expect(cleared).toBeDefined();
+      expect(cleared?.role).toBeUndefined();
+      expect(cleared?.description).toBeUndefined();
+    }
+
+    expect((await client.joinCouncil(entry, { memberName: 'default-role' })).success).toBe(true);
+    expect(host.getRoster().find(member => member.identity.name === 'default-role')?.identity.role).toBe('default reviewer');
+    expect((await client.createCouncil('new-council', { memberRole: '' })).success).toBe(true);
+    expect(client.getSelfName()).toBe('fixer');
+    expect(client.getRoster()[0]?.identity.role).toBeUndefined();
+    expect(readFileSync(roleFile, 'utf8')).toBe(config);
   });
 
   test('an overridden member name is deduplicated like any other name', async () => {
@@ -301,6 +366,63 @@ describe('P2pCouncilState', () => {
     expect(client.getDefaultName()).toBe('fixer');
   });
 
+  test('join and kick notices steer only eligible members and host UI notifications are not duplicated', async () => {
+    const hostSteer = jest.fn();
+    const hostNotify = jest.fn();
+    const host = spawn('host', { deliverSteer: hostSteer, notify: hostNotify });
+    await host.createCouncil('notice-council');
+    const entry = registry.read('notice-council');
+    if (!entry) throw new Error('missing entry');
+
+    const actorNotice = jest.fn();
+    const actor = spawn('actor', { deliverMembershipNotice: actorNotice });
+    await actor.joinCouncil(entry);
+    expect(hostSteer.mock.calls).toEqual([['[Council notice] Member "actor" joined (cwd: "/tmp/actor", harness: "pi")', 'actor']]);
+    expect(actorNotice).not.toHaveBeenCalled();
+
+    const observerNotice = jest.fn();
+    const observerBatch = jest.fn();
+    const observer = spawn('observer', { deliverMembershipNotice: observerNotice, deliverBatch: observerBatch });
+    await observer.joinCouncil(entry);
+    const workerNotice = jest.fn();
+    const worker = spawn('worker', { deliverMembershipNotice: workerNotice });
+    await worker.joinCouncil(entry, { memberRole: 'implement', lineage: ['actor'] });
+    await Bun.sleep(20);
+
+    expect(hostNotify.mock.calls.filter(([message]) => message.includes('worker') && message.includes('joined'))).toHaveLength(1);
+    expect(hostSteer.mock.calls.filter(([content]) => content.includes('worker'))).toHaveLength(1);
+    expect(workerNotice).not.toHaveBeenCalled();
+    const joined = {
+      kind: 'membership_notice',
+      delivery: 'steer',
+      event: 'joined',
+      member: 'worker',
+      actor: 'actor',
+      role: 'implement',
+      cwd: '/tmp/worker',
+      harness: 'pi',
+    };
+    expect(observerNotice.mock.calls).toEqual([[joined]]);
+    expect(actorNotice).toHaveBeenLastCalledWith(joined);
+
+    hostSteer.mockClear();
+    actorNotice.mockClear();
+    observerNotice.mockClear();
+    worker.disconnect('manual');
+    await Bun.sleep(20);
+    expect(hostNotify.mock.calls.filter(([message]) => message.includes('worker') && message.includes('left'))).toHaveLength(1);
+    host.broadcastMembershipNotice({ event: 'kicked', member: 'worker', actor: 'actor' });
+    await Bun.sleep(20);
+
+    expect(hostSteer.mock.calls).toEqual([['[Council notice] Member "worker" left the council (kicked by "actor")', 'actor']]);
+    expect(observerNotice.mock.calls).toEqual([
+      [expect.objectContaining({ kind: 'membership_notice', delivery: 'steer', event: 'kicked', member: 'worker', actor: 'actor' })],
+    ]);
+    expect(observerBatch).not.toHaveBeenCalled();
+    expect(actorNotice).not.toHaveBeenCalled();
+    expect(workerNotice).not.toHaveBeenCalled();
+  });
+
   test('status propagates from client to host and back to other members', async () => {
     const host = spawn('host-a');
     await host.createCouncil('team-d');
@@ -328,6 +450,7 @@ describe('P2pCouncilState', () => {
     const client = spawn('client-a');
     await client.joinCouncil(entry);
     await Bun.sleep(20);
+    received.length = 0;
 
     const result = client.sendChat('host-a', 'hello host', false);
     expect(result.success).toBe(true);
@@ -578,27 +701,543 @@ describe('P2pCouncilState', () => {
     expect(await pending).toMatchObject({ error: 'disconnected:host-crash-ask' });
   });
 
-  test('promotion: a client rebinds the same port and becomes host after the original host disconnects', async () => {
-    const host = spawn('host-a');
+  test('host batch add waits for Pi registration and independently handles Claude and invalid entries', async () => {
+    const mux = mockMux();
+    const host = spawn('host', { terminalMux: mux, detectMux: () => ({ mux: 'tmux', paneId: '%0' }) });
+    await host.createCouncil('managed');
+    const entry = registry.read('managed');
+    if (!entry) throw new Error('missing entry');
+    const config = P2pCouncilConfigSchema.parse({
+      externalHarnesses: ['claude'],
+      variants: { pi: { quick: { provider: 'test-provider', modelId: 'test-model', reasoning: 'low' } }, claude: { review: { model: 'sonnet' } } },
+    });
+    const paneReady = Promise.withResolvers<{ paneId: string }>();
+    mux.splitPane.mockImplementationOnce(() => paneReady.promise);
+    let finished = false;
+    const adding = host
+      .manageMembers({
+        action: 'add',
+        members: [
+          { name: 'worker', role: '', variant: 'quick' },
+          { name: 'invalid-variant', variant: 'missing' },
+          { name: 'not a name' },
+          { name: 'reviewer', harness: 'claude', role: 'review code', variant: 'review', cwd: dir },
+        ],
+      }, { config })
+      .then(response => {
+        finished = true;
+        return response;
+      });
+    await waitFor(() => mux.splitPane.mock.calls.length === 1);
+    const worker = spawn('worker-process');
+    const joining = worker.joinCouncil(entry, { memberName: 'worker', lineage: ['untrusted'], paneId: '%999', memberRole: 'not the requested role' });
+    await Bun.sleep(20);
+    expect(worker.isConnected()).toBe(false);
+    expect(finished).toBe(false);
+    paneReady.resolve({ paneId: '%50' });
+    expect((await joining).success).toBe(true);
+    expect(await adding).toMatchObject({
+      type: 'manage_response',
+      action: 'add',
+      results: [
+        { name: 'worker', ok: true, harness: 'pi', variant: 'quick', paneId: '%50', cwd: '/tmp/host' },
+        { name: 'invalid-variant', ok: false, error: 'Unknown pi variant "missing". Allowed variants: default, quick' },
+        { name: 'not a name', ok: false, error: expect.stringContaining('contain no whitespace') },
+        { name: 'reviewer', ok: true, harness: 'claude', variant: 'review', role: 'review code', cwd: dir, paneId: '%1' },
+      ],
+    });
+    expect(mux.splitPane.mock.calls[0]?.[0]).toMatchObject({
+      command: ['pi', '--council', 'managed', '--council-member-name', 'worker', '--council-member-role', '',
+        '--provider', 'test-provider', '--model', 'test-model', '--thinking', 'low'],
+      env: { PI_COUNCIL_LINEAGE: '["host"]', PI_COUNCIL_MUX: 'tmux', PI_COUNCIL_VARIANT: 'quick' },
+      targetPaneId: '%0', direction: 'right',
+    });
+    expect(mux.splitPane.mock.calls[1]?.[0]).toMatchObject({ targetPaneId: '%50', direction: 'below' });
+    const workerIdentity = host.getRoster().find(member => member.identity.name === 'worker')?.identity;
+    expect(workerIdentity).toMatchObject({ paneId: '%50', lineage: ['host'], mux: 'tmux' });
+    expect(workerIdentity?.role).toBeUndefined();
+    expect(await host.manageMembers({ action: 'add', members: [{ name: 'denied', harness: 'claude' }] })).toMatchObject({
+      results: [{ name: 'denied', ok: false, error: 'Harness "claude" is not allowed. Allowed harnesses: pi' }],
+    });
+    expect(await host.manageMembers({ action: 'kick', members: [{ name: 'reviewer' }, { name: 'missing' }] })).toMatchObject({
+      results: [{ name: 'reviewer', ok: true, harness: 'claude', paneId: '%1' }, { name: 'missing', ok: false }],
+    });
+    expect(registry.findMcpConfig(entry.name, 'reviewer')).toBeUndefined();
+    expect(mux.closePane.mock.calls).toEqual([[{ paneId: '%1', mux: 'tmux' }]]);
+  });
+
+  test('client management uses the authenticated socket, transitive lineage, and the last remaining managed pane', async () => {
+    const mux = mockMux();
+    const hostNotice = jest.fn();
+    const getConfig = () => P2pCouncilConfigSchema.parse({ variants: { pi: { server: { provider: 'host-provider', modelId: 'host-model' } } } });
+    const host = spawn('host', { terminalMux: mux, deliverMembershipNotice: hostNotice, getConfig });
+    await host.createCouncil('lineage');
+    const entry = registry.read('lineage');
+    if (!entry) throw new Error('missing entry');
+    const ancestorNotice = jest.fn();
+    const ancestorNotify = jest.fn();
+    const ancestor = spawn('agent1', {
+      deliverMembershipNotice: ancestorNotice,
+      notify: ancestorNotify,
+      detectMux: () => ({ mux: 'tmux', paneId: '%0' }),
+    });
+    const manual = spawn('manual');
+    await ancestor.joinCouncil(entry);
+    await manual.joinCouncil(entry);
+
+    async function addChild(caller: P2pCouncilState, name: string, overrides: Partial<P2pCouncilStateDeps> = {}) {
+      const expectedSplits = mux.splitPane.mock.calls.length + 1;
+      const adding = caller.manageMembers({
+        action: 'add',
+        members: [{ name, variant: 'server' }, { name: '' }, { name: 'bad-variant', variant: 'unknown' }],
+      });
+      await waitFor(() => mux.splitPane.mock.calls.length === expectedSplits);
+      const child = spawn(name, overrides);
+      expect((await child.joinCouncil(entry!, { memberName: name })).success).toBe(true);
+      const response = await adding;
+      expect(response).toMatchObject({
+        type: 'manage_response', action: 'add', id: expect.any(String),
+        results: [{ name, ok: true }, { name: '', ok: false }, { name: 'bad-variant', ok: false, error: expect.stringContaining('Unknown pi variant') }],
+      });
+      return child;
+    }
+
+    const agent2 = await addChild(ancestor, 'agent2');
+    const kickedNotify = jest.fn();
+    const agent3 = await addChild(agent2, 'agent3', { notify: kickedNotify });
+    expect(host.getRoster().find(member => member.identity.name === 'agent2')?.identity.lineage).toEqual(['agent1']);
+    expect(host.getRoster().find(member => member.identity.name === 'agent3')?.identity.lineage).toEqual(['agent1', 'agent2']);
+    expect(mux.splitPane.mock.calls[0]?.[0]).toMatchObject({ targetPaneId: '%0', direction: 'right' });
+    expect(mux.splitPane.mock.calls[0]?.[0].command.slice(-4)).toEqual(['--provider', 'host-provider', '--model', 'host-model']);
+    expect(mux.splitPane.mock.calls[1]?.[0]).toMatchObject({ targetPaneId: '%1', direction: 'below' });
+    const denied = await agent3.manageMembers({ action: 'kick', members: [{ name: 'agent1' }, { name: 'agent2' }, { name: 'manual' }] });
+    expect(denied.results.map(result => result.error)).toEqual(Array(3).fill('Permission denied: you can only kick members in your lineage'));
+    expect(mux.closePane).not.toHaveBeenCalled();
+
+    const socket = new WebSocket(councilUrl(entry.port, entry.token));
+    try {
+      const response = await new Promise<unknown>((resolve, reject) => {
+        socket.on('error', reject);
+        socket.once('open', () => socket.send(JSON.stringify({ type: 'register', name: 'impostor' })));
+        socket.on('message', raw => {
+          const msg = JSON.parse(raw.toString());
+          if (msg.type === 'welcome') {
+            socket.send(JSON.stringify({ type: 'manage_request', id: 'forged', action: 'kick', members: [{ name: 'agent3' }], callerName: 'agent1', from: 'agent1' }));
+          } else if (msg.type === 'manage_response') resolve(msg);
+        });
+      });
+      expect(response).toMatchObject({ id: 'forged', results: [{ name: 'agent3', ok: false, error: expect.stringContaining('Permission denied') }] });
+      expect(mux.closePane).not.toHaveBeenCalled();
+    } finally {
+      socket.close();
+    }
+
+    ancestorNotice.mockClear();
+    expect(await ancestor.manageMembers({ action: 'kick', members: [{ name: 'agent3' }] })).toMatchObject({
+      results: [{ name: 'agent3', ok: true, harness: 'pi', paneId: '%2' }],
+    });
+    await waitFor(() => !agent3.isConnected() && !ancestor.getRoster().some(member => member.identity.name === 'agent3'));
+    expect(kickedNotify).toHaveBeenCalledWith('Kicked from council "lineage"', 'warning');
+    expect(hostNotice).toHaveBeenCalledWith(expect.objectContaining({ event: 'kicked', actor: 'agent1', member: 'agent3' }));
+    expect(ancestorNotice).not.toHaveBeenCalledWith(expect.objectContaining({ event: 'kicked' }));
+    expect(ancestorNotify).not.toHaveBeenCalledWith(expect.stringContaining('"agent3" left council'), expect.any(String));
+
+    const agent4 = await addChild(agent2, 'agent4');
+    expect(mux.splitPane.mock.calls[2]?.[0]).toMatchObject({ targetPaneId: '%1', direction: 'below' });
+    agent2.disconnect('manual');
+    await waitFor(() => !host.getRoster().some(member => member.identity.name === 'agent2'));
+    // If the pane is already gone, a close error must not prevent membership cleanup.
+    mux.dead.add('%3');
+    mux.closePane.mockRejectedValueOnce(new Error('already closed'));
+    expect(await ancestor.manageMembers({ action: 'kick', members: [{ name: 'agent4' }] })).toMatchObject({ results: [{ name: 'agent4', ok: true }] });
+    await waitFor(() => !agent4.isConnected());
+    expect(mux.closePane.mock.calls).toEqual([[{ paneId: '%2', mux: 'tmux' }], [{ paneId: '%3', mux: 'tmux' }]]);
+  });
+
+  test('a timed-out Pi pane is closed and does not block the next member in the batch', async () => {
+    const mux = mockMux();
+    const host = spawn('host', { terminalMux: mux, piJoinTimeoutMs: 40 });
+    await host.createCouncil('timeout');
+    const config = P2pCouncilConfigSchema.parse({ externalHarnesses: ['claude'] });
+    const result = await host.manageMembers({ action: 'add', members: [{ name: 'never-joined' }, { name: 'claude-peer', harness: 'claude' }] },
+      { config, detectedMux: { mux: 'tmux', paneId: '%0' } });
+    expect(result.results).toMatchObject([
+      { name: 'never-joined', ok: false, error: 'Timed out waiting for Pi member to join council' },
+      { name: 'claude-peer', ok: true, paneId: '%2' },
+    ]);
+    expect(mux.closePane.mock.calls).toEqual([[{ paneId: '%1', mux: 'tmux' }]]);
+    expect(mux.splitPane.mock.calls[1]?.[0]).toMatchObject({ targetPaneId: '%0', direction: 'right' });
+  });
+
+  test('waits for the Claude workspace trust hook before splitting, without failing on a trust write error', async () => {
+    const mux = mockMux();
+    const allowSplit = Promise.withResolvers<void>();
+    const trust = jest.fn((_cwd: string) => allowSplit.promise);
+    const host = spawn('host', {
+      terminalMux: mux,
+      trustClaudeWorkspace: trust,
+      identity: { name: 'host', cwd: dir, description: undefined },
+    });
+    await host.createCouncil('claude-trust');
+    const spawning = host.spawnExternalClaudeMember({ name: 'worker', caller: 'host', cwd: dir, callerPaneId: '%0', mux: 'tmux' });
+    await waitFor(() => trust.mock.calls.length === 1);
+    expect(trust).toHaveBeenCalledWith(dir);
+    expect(mux.splitPane).not.toHaveBeenCalled();
+    allowSplit.reject(new Error('config not writable'));
+    expect(await spawning).toMatchObject({ success: true });
+    expect(mux.splitPane).toHaveBeenCalledTimes(1);
+  });
+
+  test('auto-trusts only Claude working directories inside the caller workspace', async () => {
+    const trustClaudeWorkspace = jest.fn((_cwd: string) => {});
+    const host = spawn('host', { terminalMux: mockMux(), trustClaudeWorkspace });
+    await host.createCouncil('scoped-trust');
+    const entry = registry.read('scoped-trust');
+    if (!entry) throw new Error('missing entry');
+    const workspace = join(dir, 'project');
+    const caller = spawn('caller', { identity: { name: 'caller', description: undefined, cwd: workspace } });
+    expect(await caller.joinCouncil(entry)).toMatchObject({ success: true });
+
+    for (const cwd of [workspace, join(workspace, 'subdir'), join(dir, 'project-other')]) {
+      expect(await host.spawnExternalClaudeMember({ name: 'worker', caller: 'caller', cwd, callerPaneId: '%0', mux: 'tmux' })).toMatchObject({
+        success: true,
+      });
+    }
+    expect(trustClaudeWorkspace.mock.calls).toEqual([[workspace], [join(workspace, 'subdir')]]);
+  });
+
+  test.each(['initialize', 'notifications/initialized', 'tools/list'])('Claude spawn waits for authenticated MCP readiness via %s', async method => {
+    const mux = mockMux();
+    const host = spawn('host', { terminalMux: mux, claudeReadyTimeoutMs: 2_000 });
+    await host.createCouncil('claude-ready');
+    const entry = registry.read('claude-ready');
+    if (!entry) throw new Error('missing entry');
+    let settled = false;
+    const spawning = host.spawnExternalClaudeMember({ name: 'worker', caller: 'host', callerPaneId: '%0', mux: 'tmux' }).then(result => {
+      settled = true;
+      return result;
+    });
+    await waitFor(() => host.getRoster().some(member => member.identity.name === 'worker'));
+    expect(settled).toBe(false);
+
+    const memberToken = getMemberToken(registry, entry.name, 'worker');
+    const post = (member: string, method: string, token = memberToken) =>
+      fetch(`http://127.0.0.1:${entry.port}/mcp?member=${member}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: method.startsWith('notifications/') ? undefined : 1, method }),
+      });
+    expect((await post('worker', 'initialize', 'wrong-token')).status).toBe(401);
+    expect((await post('host', 'initialize')).status).toBe(403);
+    expect((await post('worker', 'ping')).status).toBe(200);
+    expect(settled).toBe(false);
+
+    expect((await post('worker', method)).status).toBe(method === 'notifications/initialized' ? 202 : 200);
+    expect(await spawning).toMatchObject({ success: true, identity: { name: 'worker', paneId: '%1' } });
+    expect(mux.isPaneAlive).not.toHaveBeenCalled();
+  });
+
+  test.each([true, false])('Claude MCP timeout keeps a live pane and removes a dead one (alive: %s)', async alive => {
+    const mux = mockMux();
+    if (!alive) mux.dead.add('%1');
+    const host = spawn('host', { terminalMux: mux, claudeReadyTimeoutMs: 25 });
+    await host.createCouncil('claude-timeout');
+    const result = await host.spawnExternalClaudeMember({ name: 'worker', caller: 'host', callerPaneId: '%0', mux: 'tmux' });
+    expect(mux.isPaneAlive.mock.calls).toEqual([[{ mux: 'tmux', paneId: '%1' }]]);
+    expect(mux.closePane).not.toHaveBeenCalled();
+    if (alive) {
+      expect(result).toMatchObject({ success: true, identity: { name: 'worker' } });
+      expect(registry.findMcpConfig('claude-timeout', 'worker')).toBeDefined();
+    } else {
+      expect(result).toEqual({ success: false, error: 'Claude pane exited before connecting to council MCP' });
+      expect(host.getRoster().map(member => member.identity.name)).toEqual(['host']);
+      expect(registry.findMcpConfig('claude-timeout', 'worker')).toBeUndefined();
+    }
+  });
+
+  test.each(['remove', 'stop'])('cancels the Claude readiness wait on %s', async action => {
+    const mux = mockMux();
+    const host = spawn('host', { terminalMux: mux, claudeReadyTimeoutMs: 10_000 });
+    await host.createCouncil('claude-cancel');
+    const spawning = host.spawnExternalClaudeMember({ name: 'worker', caller: 'host', callerPaneId: '%0', mux: 'tmux' });
+    await waitFor(() => host.getRoster().some(member => member.identity.name === 'worker'));
+    if (action === 'remove') host.removeExternalMember('worker');
+    else host.dispose();
+    expect(await spawning).toEqual({ success: false, error: 'not_host' });
+    expect(mux.isPaneAlive).not.toHaveBeenCalled();
+    expect(registry.findMcpConfig('claude-cancel', 'worker')).toBeUndefined();
+  });
+
+  test.each(['sonnet', undefined])('reports the default Claude model in the roster (configured: %s)', async model => {
+    const mux = mockMux();
+    const resolveClaudeDefaultModel = jest.fn((_cwd: string) => (model === undefined ? {} : { model }));
+    const host = spawn('host', { terminalMux: mux, resolveClaudeDefaultModel });
+    await host.createCouncil('claude-council');
+
+    const result = await host.spawnExternalClaudeMember({
+      name: 'worker',
+      caller: 'host',
+      callerPaneId: '%0',
+      mux: 'tmux',
+      cwd: dir,
+      variant: 'default',
+    });
+    const identity = { name: 'worker', variant: 'default', model: model ?? 'default' };
+    expect(result).toMatchObject({ success: true, identity });
+    expect(host.getRoster().find(member => member.identity.name === 'worker')).toMatchObject({ identity });
+    expect(resolveClaudeDefaultModel).toHaveBeenCalledWith(dir);
+    expect(mux.splitPane.mock.calls[0]?.[0].command).not.toContain('--model');
+  });
+
+  test('spawns Claude with an additive private config and lays out panes below the last live one', async () => {
+    const mux = mockMux();
+    const host = spawn('host', { terminalMux: mux });
+    await host.createCouncil('claude-council');
+    const entry = registry.read('claude-council');
+    if (!entry) throw new Error('missing entry');
+    const joinNotice = jest.fn();
+    const client = spawn('worker', { deliverMembershipNotice: joinNotice });
+    await client.joinCouncil(entry);
+
+    const options = {
+      name: 'worker',
+      caller: 'worker',
+      callerPaneId: '%0',
+      mux: 'tmux',
+      cwd: dir,
+      role: 'review patches',
+      variant: 'review',
+      variantConfig: { model: 'sonnet', effort: 'high' },
+    } as const;
+    expect(await host.spawnExternalClaudeMember(options)).toMatchObject({
+      success: true,
+      identity: { name: 'worker-2', paneId: '%1', harness: 'claude', lineage: ['worker'], variant: 'review', model: 'sonnet', cwd: dir },
+    });
+    const configPath = registry.findMcpConfig(entry.name, 'worker-2');
+    if (!configPath) throw new Error('missing config');
+    expect(statSync(configPath).mode & 0o777).toBe(0o600);
+    const memberToken = getMemberToken(registry, entry.name, 'worker-2');
+    expect(memberToken).toMatch(/^[a-f0-9]{64}$/);
+    expect(memberToken).not.toBe(entry.token);
+    expect(JSON.parse(readFileSync(configPath, 'utf8'))).toEqual({
+      mcpServers: {
+        'p2p-council': {
+          type: 'http',
+          url: `http://127.0.0.1:${entry.port}/mcp?member=worker-2`,
+          headers: { Authorization: `Bearer ${memberToken}` },
+        },
+      },
+    });
+    const first = mux.splitPane.mock.calls[0]?.[0];
+    expect(first).toMatchObject({ mux: 'tmux', targetPaneId: '%0', direction: 'right', cwd: dir });
+    expect(first?.command).toEqual([
+      'claude', '--name', 'worker-2', '--model', 'sonnet', '--effort', 'high', '--mcp-config', configPath,
+      '--allowedTools', 'mcp__p2p-council__*', '--append-system-prompt', expect.any(String),
+    ]);
+    const prompt = first?.command.at(-1);
+    for (const text of ['claude-council', 'worker-2', 'review patches', 'mcp__p2p-council__p2p_ls', 'mcp__p2p-council__p2p_send']) {
+      expect(prompt).toContain(text);
+    }
+    expect(first?.command).not.toContain('--strict-mcp-config');
+    await waitFor(() => joinNotice.mock.calls.length === 1);
+    expect(joinNotice).toHaveBeenCalledWith(expect.objectContaining({ event: 'joined', actor: 'worker', member: 'worker-2', harness: 'claude' }));
+    expect(client.getRoster().find(member => member.identity.name === 'worker-2')).toMatchObject({
+      identity: { role: 'review patches', mux: 'tmux' }, status: { kind: 'idle' },
+    });
+
+    expect(await host.spawnExternalClaudeMember({ ...options, name: 'other' })).toMatchObject({ success: true });
+    expect(mux.splitPane.mock.calls[1]?.[0]).toMatchObject({ targetPaneId: '%1', direction: 'below' });
+    mux.dead.add('%2');
+    expect(await host.spawnExternalClaudeMember({ ...options, name: 'last' })).toMatchObject({ success: true });
+    expect(mux.splitPane.mock.calls[2]?.[0]).toMatchObject({ targetPaneId: '%1', direction: 'below' });
+
+    expect(host.removeExternalMember('worker-2')).toBe(true);
+    expect(existsSync(configPath)).toBe(false);
+    await waitFor(() => !client.getRoster().some(member => member.identity.name === 'worker-2'));
+    mux.splitPane.mockRejectedValueOnce(new Error('split failed'));
+    expect(await host.spawnExternalClaudeMember({ ...options, name: 'failed' })).toEqual({ success: false, error: 'split failed' });
+    expect(registry.findMcpConfig(entry.name, 'failed')).toBeUndefined();
+    host.disconnect('manual');
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  test('routes host, WebSocket, and MCP sends to Claude and reports lazy pane cleanup', async () => {
+    const mux = mockMux();
+    const host = spawn('host', { terminalMux: mux });
+    await host.createCouncil('claude-chat');
+    const entry = registry.read('claude-chat');
+    if (!entry) throw new Error('missing entry');
+    const client = spawn('pi-peer');
+    const options = { name: 'claude-peer', caller: 'host', callerPaneId: '%0', mux: 'tmux' } as const;
+    await host.spawnExternalClaudeMember(options);
+    await client.joinCouncil(entry);
+
+    const hostSend = host.sendChat('claude-peer', 'from host', false);
+    expect(hostSend.success && (await hostSend.delivery)).toEqual({ success: true });
+    expect(client.sendChat('claude-peer', 'from pi', false)).toEqual({ success: true });
+    await waitFor(() => mux.sendText.mock.calls.length === 2);
+    await host.spawnExternalClaudeMember({ ...options, name: 'mcp-peer' });
+    const token = getMemberToken(registry, entry.name, 'mcp-peer');
+    expect(await callMcp(entry, 'mcp-peer', token, 'p2p_send', { to: 'claude-peer', message: 'from MCP' })).toHaveProperty('result');
+    const suffix = ' (Reply using the mcp__p2p-council__p2p_send tool.)';
+    expect(mux.sendText.mock.calls.map(([call]) => call)).toEqual([
+      { paneId: '%1', mux: 'tmux', text: `[Council message from "host"]: from host${suffix}`, onSpillFile: expect.any(Function) },
+      { paneId: '%1', mux: 'tmux', text: `[Council message from "pi-peer"]: from pi${suffix}`, onSpillFile: expect.any(Function) },
+      { paneId: '%1', mux: 'tmux', text: `[Council message from "mcp-peer"]: from MCP${suffix}`, onSpillFile: expect.any(Function) },
+    ]);
+    expect(await client.askPrompt('claude-peer', 'question')).toEqual({ error: expect.stringContaining('does not support p2p_ask') });
+
+    mux.dead.add('%1');
+    const failed = host.sendChat('claude-peer', 'dead pane', false);
+    expect(failed.success && (await failed.delivery)).toEqual({ success: false, error: expect.stringContaining('pane unavailable') });
+    expect(registry.findMcpConfig(entry.name, 'claude-peer')).toBeUndefined();
+    expect(mux.sendText).toHaveBeenCalledTimes(3);
+    await waitFor(() => !client.getRoster().some(member => member.identity.name === 'claude-peer'));
+    expect(host.sendChat('claude-peer', 'removed', false)).toEqual({ success: false, error: 'not_found' });
+
+  });
+
+  test('keeps a live Claude pane after a transient send error', async () => {
+    const mux = mockMux();
+    const host = spawn('host', { terminalMux: mux });
+    await host.createCouncil('retry-chat');
+    await host.spawnExternalClaudeMember({ name: 'worker', caller: 'host', callerPaneId: '%0', mux: 'tmux' });
+
+    mux.sendText.mockRejectedValueOnce(new Error('mux error'));
+    const failed = host.sendChat('worker', 'first attempt', false);
+    expect(failed.success && (await failed.delivery)).toMatchObject({ success: false });
+    expect(registry.findMcpConfig('retry-chat', 'worker')).toBeDefined();
+    expect(host.getRoster().some(member => member.identity.name === 'worker')).toBe(true);
+    const retry = host.sendChat('worker', 'retry', false);
+    expect(retry.success && (await retry.delivery)).toEqual({ success: true });
+  });
+
+  test('removes Claude chat spill files when removing the external member', async () => {
+    const mux = mockMux();
+    const host = spawn('host', { terminalMux: mux });
+    await host.createCouncil('spill-cleanup');
+    await host.spawnExternalClaudeMember({ name: 'worker', caller: 'host', callerPaneId: '%0', mux: 'tmux' });
+
+    const spillPaths = [join(dir, 'spill-1.txt'), join(dir, 'spill-2.txt')];
+    for (const path of spillPaths) {
+      mux.sendText.mockImplementationOnce(async ({ onSpillFile }) => {
+        writeFileSync(path, 'spilled message');
+        onSpillFile?.(path);
+      });
+      const sent = host.sendChat('worker', 'line one\nline two', false);
+      expect(sent.success && (await sent.delivery)).toEqual({ success: true });
+      expect(existsSync(path)).toBe(true);
+    }
+    expect(host.removeExternalMember('worker')).toBe(true);
+    expect(spillPaths.some(path => existsSync(path))).toBe(false);
+  });
+
+  test('starts a 30s liveness timer only for external panes and clears it when the last pane exits', async () => {
+    const startInterval = jest.spyOn(globalThis, 'setInterval');
+    const clear = jest.spyOn(globalThis, 'clearInterval');
+    try {
+      const mux = mockMux();
+      const host = spawn('host', { terminalMux: mux });
+      await host.createCouncil('claude-liveness');
+      const entry = registry.read('claude-liveness');
+      if (!entry) throw new Error('missing entry');
+      const client = spawn('pi-peer');
+      await client.joinCouncil(entry);
+      expect((host as unknown as { externalLivenessTimer: unknown }).externalLivenessTimer).toBeNull();
+      const timerIndex = startInterval.mock.calls.length; // The HTTP server also owns a timer.
+      await host.spawnExternalClaudeMember({ name: 'claude-peer', caller: 'host', callerPaneId: '%0', mux: 'tmux' });
+      expect(startInterval).toHaveBeenCalledTimes(timerIndex + 1);
+      const tick = startInterval.mock.calls[timerIndex]?.[0];
+      expect(startInterval.mock.calls[timerIndex]?.[1]).toBe(30_000);
+      if (typeof tick !== 'function') throw new Error('missing timer callback');
+      mux.dead.add('%1');
+      tick();
+      await waitFor(() => !host.getRoster().some(member => member.identity.name === 'claude-peer'));
+      expect(registry.findMcpConfig(entry.name, 'claude-peer')).toBeUndefined();
+      expect(mux.isPaneAlive.mock.calls).toEqual([[{ mux: 'tmux', paneId: '%1' }]]);
+      expect(clear).toHaveBeenCalledWith(startInterval.mock.results[timerIndex]?.value);
+    } finally {
+      startInterval.mockRestore();
+      clear.mockRestore();
+    }
+  });
+
+  test('promotion preserves Pi-spawned pane tracking for a subsequent kick', async () => {
+    const mux = mockMux();
+    const host = spawn('host', { terminalMux: mux });
+    await host.createCouncil('pi-pane-failover');
+    const entry = registry.read('pi-pane-failover');
+    if (!entry) throw new Error('missing entry');
+    const nextHost = spawn('next-host', { terminalMux: mux, detectMux: () => ({ mux: 'tmux', paneId: '%0' }) });
+    expect(await nextHost.joinCouncil(entry, { mux: 'tmux', paneId: '%0' })).toMatchObject({ success: true });
+
+    const adding = nextHost.manageMembers({ action: 'add', members: [{ name: 'worker' }] });
+    await waitFor(() => mux.splitPane.mock.calls.length === 1);
+    const worker = spawn('worker');
+    const options = { paneId: '%1', mux: 'tmux' as const, lineage: ['next-host'] };
+    expect(await worker.joinCouncil(entry, options)).toMatchObject({ success: true });
+    expect(await adding).toMatchObject({ results: [{ name: 'worker', ok: true, paneId: '%1' }] });
+    await waitFor(() => nextHost.getRoster().some(member => member.identity.name === 'worker'));
+
+    host.debugSimulateCrash();
+    worker.disconnect('manual');
+    await waitFor(() => nextHost.getConnectionType() === 'host', 3000);
+    const promoted = registry.read(entry.name);
+    if (!promoted) throw new Error('missing promoted entry');
+    expect(await worker.joinCouncil(promoted, options)).toMatchObject({ success: true });
+    expect(await nextHost.manageMembers({ action: 'kick', members: [{ name: 'worker' }] })).toMatchObject({
+      results: [{ name: 'worker', ok: true, paneId: '%1' }],
+    });
+    expect(mux.closePane.mock.calls).toEqual([[{ mux: 'tmux', paneId: '%1' }]]);
+  });
+
+  test('promotion preserves the external pane, config, port, token, and MCP connectivity', async () => {
+    const mux = mockMux();
+    const host = spawn('host-a', { terminalMux: mux });
     await host.createCouncil('team-l');
     const entry = registry.read('team-l');
     if (!entry) throw new Error('missing entry');
-    const originalPort = entry.port;
+    const external = await host.spawnExternalClaudeMember({
+      caller: 'host-a',
+      callerPaneId: '%0',
+      mux: 'tmux',
+      name: 'claude-peer',
+      role: 'assistant',
+      variant: 'review',
+      variantConfig: { model: 'sonnet' },
+      cwd: dir,
+    });
+    if (!external.success) throw new Error(external.error);
+    const configPath = registry.findMcpConfig(entry.name, external.identity.name);
+    if (!configPath) throw new Error('missing config');
+    const memberToken = getMemberToken(registry, entry.name, external.identity.name);
+    const delivered = Promise.withResolvers<{ content: string; from: string }[]>();
+    const client = spawn('client-a', { terminalMux: mux, deliverBatch: items => delivered.resolve(items) });
+    await client.joinCouncil(entry, { memberName: 'promoted-host', memberRole: 'reviewer' });
+    expect(client.getRoster().find(member => member.identity.name === 'claude-peer')).toMatchObject({ identity: external.identity });
 
-    const client = spawn('client-a');
-    await client.joinCouncil(entry);
-    await Bun.sleep(20);
-
-    // Simulate a crash: drop the host without a clean disconnect (no registry removal).
     host.debugSimulateCrash();
-
-    // Wait past the promotion jitter window for the client to win the race.
-    await Bun.sleep(3000);
+    expect(existsSync(configPath)).toBe(true);
+    const live = await listLiveCouncils(registry);
+    expect(live.map(council => council.name)).toEqual(['team-l']);
+    expect(existsSync(configPath)).toBe(true);
 
     expect(client.getConnectionType()).toBe('host');
     expect(client.getCouncilName()).toBe('team-l');
+    expect(client.getRoster()[0]?.identity).toMatchObject({ name: 'promoted-host', role: 'reviewer' });
+    expect(client.getRoster().find(member => member.identity.name === 'claude-peer')).toMatchObject({
+      identity: external.identity, status: { kind: 'idle' },
+    });
     const promoted = registry.read('team-l');
-    expect(promoted?.port).toBe(originalPort);
+    expect(promoted?.port).toBe(entry.port);
     expect(promoted?.token).toBe(entry.token);
+    expect(await callMcp(entry, 'claude-peer', memberToken, 'p2p_ls')).toMatchObject({
+      result: { content: [{ text: expect.stringContaining('claude-peer (you)') }] },
+    });
+    expect(await callMcp(entry, 'claude-peer', memberToken, 'p2p_send', { to: 'promoted-host', message: 'after failover' })).toHaveProperty('result');
+    expect(await delivered.promise).toEqual([{ content: 'after failover', from: 'claude-peer' }]);
+    expect(mux.splitPane).toHaveBeenCalledTimes(1);
+    expect(client.removeExternalMember('claude-peer')).toBe(true);
+    expect(existsSync(configPath)).toBe(false);
   }, 10000);
 });

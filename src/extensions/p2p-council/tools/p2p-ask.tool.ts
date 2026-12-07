@@ -11,7 +11,7 @@ import {
 import { type Component, Container, truncateToWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui';
 import { Type } from 'typebox';
 import { SPINNER_FRAMES, SPINNER_INTERVAL_MS, STATUS_SYMBOLS, treeConnector, treeContinuation } from '../../../libs/tui-glyphs.ts';
-import { memberNames, type P2pStateSource, resolveState, textResult } from './tool-helpers';
+import { type P2pStateSource, resolveState, textResult } from './tool-helpers.ts';
 
 export const P2pAskToolName = 'p2p_ask';
 
@@ -88,14 +88,12 @@ export function createP2pAskTool(source: P2pStateSource): ToolDefinition<typeof 
     name: P2pAskToolName,
     label: 'p2p ask',
     description:
-      'Synchronous RPC: concurrently send prompt(s) to one or more connected p2p-council agent(s) and wait for their actual assistant reply. ' +
-      `each remote agent processes the prompt as a new turn. Replies are limited to ${DEFAULT_MAX_LINES} lines or ${formatSize(DEFAULT_MAX_BYTES)}.`,
-    promptSnippet: 'p2p_ask({to, prompt}[]): concurrently ask distinct p2p-council agents with specific prompts and receive its assistant(s) reply',
+      'Send prompts to idle Pi council peers in parallel and wait for their replies. ' +
+      `Replies are limited to ${DEFAULT_MAX_LINES} lines or ${formatSize(DEFAULT_MAX_BYTES)}.`,
+    promptSnippet: 'p2p_ask({requests: [{to, prompt}]}): ask idle Pi peers in parallel and wait for replies',
     promptGuidelines: [
-      'Only usable while connected to a p2p council. The target(s) must be idle and able to run a turn.',
-      'Every p2p_ask target must be unique within one batch.',
-      'use when you need immediate answer back from one or more council agent',
-      'use when you want to batch multiple synchronous prompts to different agents and receive their replies in one turn',
+      'Use p2p_ask to batch multiple synchronous prompts to different idle council members and wait for their replies',
+      'p2p_ask is only supported for Pi peers (use p2p_send for external harnesses) and allows one request per target per batch',
     ],
     parameters: p2pAskSchema,
     prepareArguments(args) {
@@ -125,10 +123,23 @@ export function createP2pAskTool(source: P2pStateSource): ToolDefinition<typeof 
 
       const entries: MutableAskEntry[] = requests.map(request => ({ to: request.to, state: 'pending' }));
       publishSnapshot(entries, onUpdate);
-      const connected = memberNames(state);
+      const harnesses = new Map(state.getRoster().map(({ identity }) => [identity.name, identity.harness]));
+      const connected = [...harnesses.keys()];
 
       await Promise.all(
         requests.map(async (request, index) => {
+          const harness = harnesses.get(request.to);
+          if (harness && harness !== 'pi') {
+            entries[index] = {
+              to: request.to,
+              state: 'failure',
+              error: 'unsupported_harness',
+              message: `Synchronous p2p_ask is unsupported for external harnesses (${harness}). Use p2p_send to message "${request.to}".`,
+            };
+            publishSnapshot(entries, onUpdate);
+            return;
+          }
+
           const result = await state.askPrompt(request.to, request.prompt, signal);
           if (result.error) {
             const error = normalizeAskError(request.to, result.error, connected);

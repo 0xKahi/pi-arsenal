@@ -54,7 +54,12 @@
     "p2p_council": {
       "default": {
         "enabled": false,
-        "layout": "inline"
+        "layout": "inline",
+        "externalHarnesses": [],
+        "variants": {
+          "pi": {},
+          "claude": {}
+        }
       },
       "type": "object",
       "properties": {
@@ -69,6 +74,86 @@
             "inline",
             "overlay"
           ]
+        },
+        "externalHarnesses": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "claude"
+            ]
+          }
+        },
+        "variants": {
+          "default": {
+            "pi": {},
+            "claude": {}
+          },
+          "type": "object",
+          "properties": {
+            "pi": {
+              "default": {},
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "provider": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "modelId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "reasoning": {
+                    "type": "string",
+                    "enum": [
+                      "off",
+                      "minimal",
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh"
+                    ]
+                  }
+                },
+                "required": [
+                  "provider",
+                  "modelId"
+                ]
+              }
+            },
+            "claude": {
+              "default": {},
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "model": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "effort": {
+                    "type": "string",
+                    "enum": [
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max"
+                    ]
+                  }
+                }
+              }
+            }
+          }
         }
       }
     },

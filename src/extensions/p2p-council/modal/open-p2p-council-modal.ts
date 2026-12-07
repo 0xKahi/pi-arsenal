@@ -1,14 +1,19 @@
 import type { ExtensionContext, Theme } from '@earendil-works/pi-coding-agent';
+import { ConfigLoader } from '../../../config/config-loader.ts';
 import { createModalVim } from '../../../libs/mini-vim';
 import type { ModalComponentFactory, ModalLayout, ModalTab, ModalTabContext } from '../../../libs/modal';
 import { ListTab, ModalDialog, presentModal, VimNavigationScheme } from '../../../libs/modal';
+import { type P2pCouncilConfig, P2pCouncilConfigSchema } from '../../../schemas/p2p-council.config.schema.ts';
 import { ArsenalConfigStore } from '../../arsenal/config-store';
 import { ARSENAL_FEATURES } from '../../arsenal/features';
 import { FeatureSettingsView, type ReloadNotice } from '../../arsenal/settings/feature-settings-view';
+import { resolveP2pIdentity } from '../identity.util.ts';
 import type { P2pCouncilState } from '../p2p-council-state';
 import { type CouncilRegistry, type CouncilRegistryEntry, listLiveCouncils } from '../registry.util';
 import { CouncilDetailLayer } from './council-detail-layer';
 import { CreateCouncilLayer } from './create-council-layer';
+import { MemberRoleLayer } from './member-role-layer.ts';
+import { SetupTab } from './setup-tab.ts';
 
 export type CouncilListItem = { kind: 'council'; entry: CouncilRegistryEntry } | { kind: 'create' };
 
@@ -17,14 +22,19 @@ export type P2pCouncilModalResult = { action: 'close' };
 const [, councilFeature] = ARSENAL_FEATURES;
 
 /**
- * Build the dialog factory for the council list and settings.
+ * Build the dialog factory for the council list, setup, and settings.
  * Council details and council creation are pushed layers, so the configured modal
  * presentation remains mounted for the full interaction.
  */
 export function buildCouncilModalFactory(
   state: P2pCouncilState,
   liveCouncils: readonly CouncilRegistryEntry[],
-  { cwd, store, onConfigError }: { cwd: string; store: ArsenalConfigStore; onConfigError?: (message: string) => void },
+  {
+    cwd,
+    store,
+    onConfigError,
+    p2pCouncilConfig = P2pCouncilConfigSchema.parse({}),
+  }: { cwd: string; store: ArsenalConfigStore; onConfigError?: (message: string) => void; p2pCouncilConfig?: P2pCouncilConfig },
   onConnectionChange?: (connected: boolean) => void,
 ): ModalComponentFactory<P2pCouncilModalResult> {
   return (tui, theme, keybindings, done, frame) => {
@@ -39,6 +49,7 @@ export function buildCouncilModalFactory(
     });
     let tabContext: ModalTabContext | undefined;
     const closeModal = () => done({ action: 'close' });
+    const defaultRole = () => resolveP2pIdentity(cwd).role ?? '';
     const items: CouncilListItem[] = [...liveCouncils.map(entry => ({ kind: 'council' as const, entry })), { kind: 'create' as const }];
 
     const listTab = new ListTab<CouncilListItem>(theme, {
@@ -48,7 +59,39 @@ export function buildCouncilModalFactory(
       emptyMessage: 'No councils registered yet - select "create new"',
       onConfirm: item => {
         if (item.kind === 'create') {
-          tabContext?.pushLayer(new CreateCouncilLayer(theme, tui, vim, state, closeModal, onConnectionChange, tabContext));
+          const context = tabContext;
+          if (!context) return;
+          // CreateCouncilLayer delegates the name submission to its state. Stage the
+          // role here without modifying the real state or completing the name layer.
+          const stageRole: P2pCouncilState['createCouncil'] = async (councilName, name) => {
+            const memberName = typeof name === 'string' ? name : name?.memberName;
+            context.pushLayer(
+              new MemberRoleLayer({
+                theme,
+                tui,
+                vim,
+                defaultRole: defaultRole(),
+                onSubmit: memberRole => state.createCouncil(councilName, { memberName, memberRole }),
+                onCancel: context.popLayer,
+                onAccepted: () => {
+                  context.popLayer();
+                  context.popLayer();
+                  onConnectionChange?.(true);
+                  closeModal();
+                },
+              }),
+            );
+            // Release MemberNameLayer's busy state but leave it mounted for Back.
+            return { success: false, error: '' };
+          };
+          const createState = new Proxy(state, {
+            get(target, key) {
+              if (key === 'createCouncil') return stageRole;
+              const value = Reflect.get(target, key);
+              return typeof value === 'function' ? value.bind(target) : value;
+            },
+          });
+          context.pushLayer(new CreateCouncilLayer(theme, tui, vim, createState, closeModal, undefined, context));
           return;
         }
         tabContext?.pushLayer(
@@ -64,6 +107,7 @@ export function buildCouncilModalFactory(
               closeModal();
             },
             tabContext,
+            defaultRole,
           ),
         );
       },
@@ -84,7 +128,7 @@ export function buildCouncilModalFactory(
     };
 
     const dialog = new ModalDialog<P2pCouncilModalResult>(tui, theme, keybindings, {
-      tabs: [tab, settingsTab],
+      tabs: [tab, new SetupTab(theme, { config: p2pCouncilConfig, cwd }), settingsTab],
       notices: () => (notice.changed ? ['reload for changes to take effect'] : []),
       noticePlacement: 'bottom',
       navigation: new VimNavigationScheme(),
@@ -125,15 +169,20 @@ export async function openP2pCouncilModal(
   registry: CouncilRegistry,
   layout: ModalLayout,
   onConnectionChange?: (connected: boolean) => void,
+  p2pCouncilConfig?: P2pCouncilConfig,
 ): Promise<P2pCouncilModalResult> {
   const liveCouncils = await listLiveCouncils(registry);
+  if (p2pCouncilConfig === undefined) {
+    const loaded = ConfigLoader.load(ctx);
+    if (loaded.success) p2pCouncilConfig = loaded.config.p2p_council;
+  }
   return presentModal(
     ctx.ui,
     layout,
     buildCouncilModalFactory(
       state,
       liveCouncils,
-      { cwd: ctx.cwd, store: new ArsenalConfigStore(ctx), onConfigError: message => ctx.ui.notify(message, 'warning') },
+      { cwd: ctx.cwd, store: new ArsenalConfigStore(ctx), onConfigError: message => ctx.ui.notify(message, 'warning'), p2pCouncilConfig },
       onConnectionChange,
     ),
   );

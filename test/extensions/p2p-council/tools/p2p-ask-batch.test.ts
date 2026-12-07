@@ -1,8 +1,12 @@
 import { describe, expect, test } from 'bun:test';
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, type Theme } from '@earendil-works/pi-coding-agent';
 import { visibleWidth } from '@earendil-works/pi-tui';
+import {
+  createP2pAskTool,
+  type P2pAskBatchDetails,
+  P2pAskBatchResultComponent,
+} from '../../../../src/extensions/p2p-council/tools/p2p-ask.tool.ts';
 import { SPINNER_FRAMES, SPINNER_INTERVAL_MS } from '../../../../src/libs/tui-glyphs.ts';
-import { createP2pAskTool, P2pAskBatchResultComponent } from '../../../../src/extensions/p2p-council/tools/p2p-ask.tool';
 
 interface Deferred<T> {
   promise: Promise<T>;
@@ -26,6 +30,7 @@ function stateWith(askPrompt: (to: string, prompt: string, signal?: AbortSignal)
       { identity: { name: 'alpha' } },
       { identity: { name: 'beta' } },
       { identity: { name: 'gamma' } },
+      { identity: { name: 'claude-peer', harness: 'claude' } },
     ],
     askPrompt,
   } as never;
@@ -106,6 +111,36 @@ describe('p2p_ask batch execution', () => {
     expect(entries.slice(1).map(entry => entry.error)).toEqual(['busy', 'not_found', 'inactivity_timeout', 'disconnected']);
     expect(text(result)).toContain('usable answer');
     expect(text(result)).toContain('Failure from "beta"');
+  });
+
+  test('rejects an external target without dispatching its prompt or blocking a Pi sibling', async () => {
+    const calls: string[] = [];
+    const tool = createP2pAskTool(
+      stateWith(async to => {
+        calls.push(to);
+        return { response: 'Pi reply', from: to };
+      }),
+    );
+    const result = await tool.execute(
+      'id',
+      {
+        requests: [
+          { to: 'claude-peer', prompt: 'external request' },
+          { to: 'alpha', prompt: 'Pi request' },
+        ],
+      },
+      undefined,
+      undefined,
+      undefined as never,
+    );
+
+    expect(calls).toEqual(['alpha']);
+    expect((result.details as P2pAskBatchDetails).entries).toEqual([
+      expect.objectContaining({ to: 'claude-peer', state: 'failure', error: 'unsupported_harness' }),
+      expect.objectContaining({ to: 'alpha', state: 'success', reply: 'Pi reply' }),
+    ]);
+    expect(text(result)).toContain('Synchronous p2p_ask is unsupported for external harnesses (claude). Use p2p_send');
+    expect(text(result)).toContain('Reply from "alpha":\nPi reply');
   });
 
   test('rejects an empty request list with a validation result and renderer message', async () => {

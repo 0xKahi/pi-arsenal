@@ -1,0 +1,139 @@
+# p2p-council-agent-management Specification
+
+## Purpose
+
+Defines agent-driven council membership management: spawning and kicking Pi and external Claude members in rex or tmux panes, enforcing lineage-based kick permissions, auto-joining spawned Pi sessions via CLI flags, and connecting external Claude members via a host Streamable HTTP MCP endpoint.
+
+## Requirements
+
+### Requirement: Agent add member via p2p_council
+
+Connected agents in a supported terminal multiplexer SHALL be able to add one or more members in a single `p2p_council(action: "add", members: [...])` call. Each member entry specifies `name`, optional `harness` (`"pi"` or `"claude"`, defaulting to `"pi"`), optional `role`, optional `cwd` (defaulting to caller cwd), and optional `variant` (defaulting to `"default"`). Execution SHALL route through the council host and report per-member outcomes.
+
+#### Scenario: Adding a Pi member with default harness and variant
+- **WHEN** a connected Pi agent calls `p2p_council(action: "add", members: [{ name: "worker", role: "implement tests" }])`
+- **THEN** the host spawns a Pi pane configured to auto-join the council as `worker` with role `"implement tests"`, waits until `worker` registers, and returns a success result for `worker`
+
+#### Scenario: Pi join times out after pane spawn
+- **WHEN** a spawned Pi process does not complete council registration within the bounded join timeout
+- **THEN** the host reports a per-member timeout, clears the pending registration, and closes the spawned pane
+
+#### Scenario: Adding a member with a configured variant
+- **WHEN** an agent calls `p2p_council(action: "add", members: [{ name: "coder", harness: "pi", variant: "variant1" }])` and `variant1` is configured under `variants.pi`
+- **THEN** the spawned Pi process is launched with the variant's configured provider, model ID, and reasoning level
+
+#### Scenario: Rejecting disallowed harness or unknown variant
+- **WHEN** an agent requests `harness: "claude"` while `"claude"` is not in `externalHarnesses`, or requests a variant name not defined for that harness
+- **THEN** that member entry fails with a clear validation error listing allowed harnesses or variants without crashing the batch
+
+#### Scenario: Partial batch failure
+- **WHEN** a batch `add` contains one valid member and one member with an invalid variant
+- **THEN** the valid member is spawned and registered while the invalid entry returns an error in the per-member batch result
+
+### Requirement: Terminal multiplexer pane layout
+
+Spawning council members SHALL require an active `rex` (`$REX_BLOCK`) or `tmux` (`$TMUX`) environment. The first spawned member in a council SHALL open in a vertical split to the right of the caller pane. Each subsequent spawned member SHALL open in a horizontal split below the most recently spawned live council pane. Multiplexer commands SHALL have bounded execution times.
+
+#### Scenario: First member splits vertically right
+- **WHEN** a council has no live spawned panes and an agent adds `agent1`
+- **THEN** `agent1` opens in a vertical split to the right of the caller pane
+
+#### Scenario: Subsequent members stack horizontally on the right
+- **WHEN** `agent1` is already running in a spawned right-hand pane and any council agent adds `agent2`, then `agent3`
+- **THEN** `agent2` opens in a horizontal split below `agent1`, and `agent3` opens in a horizontal split below `agent2`
+
+#### Scenario: Fallback after last spawned pane closes
+- **WHEN** `agent2` is kicked or closed leaving `agent1` alive, and an agent adds `agent3`
+- **THEN** `agent3` opens in a horizontal split below `agent1`
+
+### Requirement: Pi CLI auto-join flags
+
+The extension SHALL register Pi CLI flags for council auto-join (`--council`, `--council-member-name`, `--council-member-role`, and internal lineage/pane metadata). When Pi starts with `--council <name>` while `p2p_council` is enabled, it SHALL automatically join that live council under the provided name and role without opening `/p2p-council` or prompting for the modal member name and role.
+
+#### Scenario: Spawned Pi auto-joins on startup
+- **WHEN** a Pi process starts with `--council my-council --council-member-name worker --council-member-role "build UI"`
+- **THEN** the session connects to `my-council` as `worker` with role `"build UI"` at session start, bypasses both modal prompts, and activates the eligible p2p tools
+
+#### Scenario: Auto-join flag with missing council
+- **WHEN** a Pi process starts with `--council nonexistent`
+- **THEN** the session reports a non-fatal notice that the council was not found and remains usable without crashing
+
+### Requirement: External Claude harness via host Streamable HTTP MCP
+
+The council host SHALL expose stateless Streamable HTTP MCP (`POST /mcp`) on localhost, reject requests with an `Origin` header, and authenticate callers by per-member Bearer token. A mismatched `?member=` SHALL return HTTP `403`. The host SHALL store tokens in additive `0600` member MCP configs, recover them on promotion, and pass each config to the corresponding Claude process.
+
+#### Scenario: Launching Claude with council configuration
+- **WHEN** the host launches a Claude member
+- **THEN** it passes the additive `--mcp-config`, `--allowedTools "mcp__p2p-council__*"`, `--append-system-prompt`, `--name`, and the configured variant's `--model` and `--effort` flags
+
+#### Scenario: Claude member receives native p2p_ls and p2p_send MCP tools
+- **WHEN** a Claude member is added to a council
+- **THEN** the host MCP endpoint exposes `p2p_ls` and `p2p_send` (and does not expose `p2p_council`), and Claude's existing user and project MCP servers remain enabled
+
+#### Scenario: Claude member registers and becomes ready
+- **WHEN** the host spawns the Claude pane and receives authenticated MCP startup activity within the readiness window
+- **THEN** the member is registered without a WebSocket handshake, visible in the roster under its assigned name, and the add completes successfully
+
+#### Scenario: Claude readiness window expires
+- **WHEN** a spawned Claude member has not contacted MCP by the readiness deadline
+- **THEN** the host keeps the member registered if its pane remains live, or removes it and reports an add failure if the pane exited
+
+#### Scenario: Multiple councils isolate their MCP endpoints
+- **WHEN** two councils each spawn a Claude member named `reviewer`
+- **THEN** each Claude process receives its own unique temp `--mcp-config` file targeting its own council port with its own member token, and neither can see or message the other council
+
+#### Scenario: Unauthorized MCP request rejected
+- **WHEN** a request to `POST /mcp` omits a valid bearer token or includes an `Origin` header
+- **THEN** the host rejects the request with an HTTP error status
+
+#### Scenario: Valid token cannot impersonate another member
+- **WHEN** a Claude member sends a request with its valid Bearer token but selects another member's name with `?member=`
+- **THEN** the host returns HTTP `403` without acting as the selected member
+
+### Requirement: Scoped Claude workspace auto-trust
+
+The host SHALL update `~/.claude.json` to auto-trust a spawned Claude workspace only when the resolved target cwd is equal to or inside the caller's workspace.
+
+#### Scenario: Claude target is inside the caller workspace
+- **WHEN** a caller spawns Claude in its own workspace or a directory contained within it
+- **THEN** the host may pre-accept the trust prompt for that target in `~/.claude.json`
+
+#### Scenario: Claude target is outside the caller workspace
+- **WHEN** the resolved Claude target cwd is outside the caller's workspace
+- **THEN** the host does not modify `~/.claude.json` for the spawn and leaves trust prompting to Claude
+
+### Requirement: Outbound delivery and liveness for external members
+
+The host SHALL inject attributed `p2p_send` messages into the Claude member's pane with an MCP reply reminder. It SHALL verify liveness after delivery errors and periodically; a dead pane SHALL cause roster removal, MCP config deletion, and departure propagation. The host SHALL track spill files as soon as they are written and delete them on member removal or host disconnect.
+
+#### Scenario: Delivering p2p_send to Claude pane
+- **WHEN** a Pi agent calls `p2p_send(to: "claude-rev", message: "Review auth.ts")`
+- **THEN** the host injects the attributed message into `claude-rev`'s multiplexer pane
+
+#### Scenario: Transient delivery failure leaves a live member registered
+- **WHEN** pane injection fails but a liveness check confirms the Claude pane is still live
+- **THEN** the host treats the send as a delivery failure without removing the member or deleting its MCP config
+
+#### Scenario: Spill files are removed with the member or council
+- **WHEN** the host removes a Claude member with tracked spill files, or disconnects from the council
+- **THEN** it deletes the affected spill files, including files written before an injection failure
+
+#### Scenario: Manually closed Claude pane is cleaned up
+- **WHEN** a user manually closes a Claude member's pane and another agent sends it a message (or a liveness check detects the dead pane)
+- **THEN** the host removes the Claude member from the roster, removes its temp MCP config file, and broadcasts that the member left
+
+### Requirement: Agent kick member and lineage hierarchy
+
+Connected agents in a supported terminal multiplexer SHALL be able to kick one or more members via `p2p_council(action: "kick", members: [{ name }])`. Each spawned member SHALL record its full `lineage` of ancestor agent names. An agent SHALL be permitted to kick a target if and only if the caller's name appears in the target's `lineage`. Kicking a member SHALL close its pane, clean up any temp MCP config, remove it from the council, and broadcast a kick notice.
+
+#### Scenario: Transitive lineage kick succeeds
+- **WHEN** `agent1` adds `agent2` and `agent2` adds `agent3`, and `agent1` kicks `agent3`
+- **THEN** `agent3`'s pane is closed, `agent3` is removed from the council, and other members receive the kick notice
+
+#### Scenario: Ancestor kick survives intermediate departure
+- **WHEN** `agent1` adds `agent2`, `agent2` adds `agent3`, `agent2` leaves the council, and `agent1` kicks `agent3`
+- **THEN** `agent1` is still permitted to kick `agent3` because `agent1` remains in `agent3`'s lineage
+
+#### Scenario: Unauthorized kick is rejected
+- **WHEN** `agent3` attempts to kick `agent1`, `agent2`, or a manually joined member
+- **THEN** the kick is rejected with a permission error and no pane is closed

@@ -1,30 +1,103 @@
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
-import type { ConfigProvider } from '../../config/config-loader';
-import { PathUtil } from '../../utils/path.util';
-import { formatPeerBatch, formatPeerMessage, formatRemotePrompt, renderP2pCouncilMessage } from './communication-presentation';
-import { COMMAND_NAME, PI_VIM_KEY_EVENT_ID } from './constants';
-import { resolveP2pIdentity } from './identity.util';
-import { openP2pCouncilModal } from './modal/open-p2p-council-modal';
-import { clearP2pCouncilService, installP2pCouncilService, resolveP2pCouncilService } from './p2p-council-service';
-import { type P2pCouncilBindingToken, type P2pCouncilRuntimeBinding, P2pCouncilState } from './p2p-council-state';
-import { CouncilRegistry } from './registry.util';
-import { createP2pAskTool, P2pAskToolName } from './tools/p2p-ask.tool';
-import { createP2pLsTool, P2pLsToolName } from './tools/p2p-ls.tool';
-import { createP2pSendTool, P2pSendToolName } from './tools/p2p-send.tool';
-import { P2PWidgetController } from './widget/status-widget-controller';
+import type { ConfigProvider } from '../../config/config-loader.ts';
+import { PathUtil } from '../../utils/path.util.ts';
+import {
+  formatMembershipNotice,
+  formatPeerBatch,
+  formatPeerMessage,
+  formatRemotePrompt,
+  renderP2pCouncilMessage,
+} from './communication-presentation.ts';
+import { COMMAND_NAME, PI_VIM_KEY_EVENT_ID } from './constants.ts';
+import { resolveP2pIdentity } from './identity.util.ts';
+import { openP2pCouncilModal } from './modal/open-p2p-council-modal.ts';
+import { clearP2pCouncilService, installP2pCouncilService, resolveP2pCouncilService } from './p2p-council-service.ts';
+import { type P2pCouncilBindingToken, type P2pCouncilRuntimeBinding, P2pCouncilState } from './p2p-council-state.ts';
+import { CouncilRegistry } from './registry.util.ts';
+import { detectTerminalMux } from './terminal-mux.ts';
+import { createP2pAskTool, P2pAskToolName } from './tools/p2p-ask.tool.ts';
+import { createP2pCouncilTool, P2pCouncilToolName } from './tools/p2p-council.tool.ts';
+import { createP2pLsTool, P2pLsToolName } from './tools/p2p-ls.tool.ts';
+import { createP2pSendTool, P2pSendToolName } from './tools/p2p-send.tool.ts';
+import { P2PWidgetController } from './widget/status-widget-controller.ts';
 
-const P2P_TOOL_NAMES: readonly string[] = [P2pSendToolName, P2pAskToolName, P2pLsToolName];
+const P2P_CORE_TOOL_NAMES: readonly string[] = [P2pSendToolName, P2pAskToolName, P2pLsToolName];
+const P2P_TOOL_NAMES = [...P2P_CORE_TOOL_NAMES, P2pCouncilToolName];
+const AUTO_JOIN_FLAGS = {
+  council: 'Council name to auto-join on startup',
+  'council-member-name': 'Member name override for council auto-join',
+  'council-member-role': 'Member role override for council auto-join',
+  'council-lineage': 'JSON-encoded ancestor lineage for spawned council members',
+  'council-pane-id': 'Multiplexer pane ID for spawned council members',
+  'council-mux': 'Multiplexer type (rex or tmux) for spawned council members',
+  'council-variant': 'Variant name for spawned council members',
+};
+
+// Extension modules can be reloaded, but CLI auto-join should not retry in the same process.
+const AUTO_JOIN_ATTEMPTED = Symbol.for('pi-arsenal.p2p-council.auto-join-attempted');
+const CONFIG_PROVIDERS = Symbol.for('pi-arsenal.p2p-council.config-providers');
+const processState = globalThis as typeof globalThis & {
+  [AUTO_JOIN_ATTEMPTED]?: boolean;
+  [CONFIG_PROVIDERS]?: WeakMap<P2pCouncilState, ConfigProvider>;
+};
+// A hosted service survives /reload, but its config provider is replaced with the runtime.
+processState[CONFIG_PROVIDERS] ??= new WeakMap();
+const configProviders = processState[CONFIG_PROVIDERS];
+
+function getStringFlag(pi: ExtensionAPI, name: keyof typeof AUTO_JOIN_FLAGS): string | undefined {
+  const value = pi.getFlag?.(name);
+  return typeof value === 'string' ? value : undefined;
+}
+
+function parseLineage(raw: string | undefined): string[] | undefined {
+  if (raw === undefined) return undefined;
+  const value: unknown = JSON.parse(raw);
+  if (!Array.isArray(value) || !value.every(item => typeof item === 'string')) throw new Error('Council lineage must be a JSON array of strings.');
+  return value;
+}
+
+async function autoJoinCouncil(pi: ExtensionAPI, ctx: ExtensionContext, state: P2pCouncilState, councilName: string): Promise<void> {
+  try {
+    // Match the modal's name restriction before using the name in a registry path.
+    if (councilName.includes('/') || councilName.includes('\\') || councilName.includes('\0')) {
+      throw new Error('Council name cannot contain path separators.');
+    }
+    const entry = new CouncilRegistry().read(councilName);
+    if (!entry) throw new Error('Council not found.');
+    const mux = getStringFlag(pi, 'council-mux') ?? process.env.PI_COUNCIL_MUX;
+    if (mux !== undefined && mux !== 'rex' && mux !== 'tmux') throw new Error('Council multiplexer must be rex or tmux.');
+    const paneId = getStringFlag(pi, 'council-pane-id') ?? process.env.PI_COUNCIL_PANE_ID;
+    const detected = paneId === undefined ? detectTerminalMux() : undefined;
+    const matchingMux = detected && (mux === undefined || detected.mux === mux) ? detected : undefined;
+    const result = await state.joinCouncil(entry, {
+      memberName: getStringFlag(pi, 'council-member-name'),
+      memberRole: getStringFlag(pi, 'council-member-role'),
+      lineage: parseLineage(getStringFlag(pi, 'council-lineage') ?? process.env.PI_COUNCIL_LINEAGE),
+      paneId: paneId ?? matchingMux?.paneId,
+      mux: mux ?? matchingMux?.mux,
+      variant: getStringFlag(pi, 'council-variant') ?? process.env.PI_COUNCIL_VARIANT,
+    });
+    if (!result.success) throw new Error(result.error);
+  } catch (error) {
+    try {
+      ctx.ui.notify(`(p2p-council) Could not auto-join "${councilName}": ${error instanceof Error ? error.message : String(error)}`, 'warning');
+    } catch {
+      // Auto-join failure is non-fatal even if the runtime has no UI.
+    }
+  }
+}
 
 /**
  * Tools are registered at load so restored history keeps its renderers, then activated or
  * deactivated here once `enabled` is known. Deactivating keeps the definitions resolvable for
  * rendering while removing them from the model's tool list.
  */
-function setP2pToolsActive(pi: ExtensionAPI, active: boolean): void {
+function setP2pToolsActive(pi: ExtensionAPI, active: boolean, hasMux = active && Boolean(detectTerminalMux())): void {
   try {
     const current = pi.getActiveTools();
-    const next = active ? [...new Set([...current, ...P2P_TOOL_NAMES])] : current.filter(name => !P2P_TOOL_NAMES.includes(name));
-    if (next.length !== current.length) pi.setActiveTools(next);
+    const eligible = active ? (hasMux ? P2P_TOOL_NAMES : P2P_CORE_TOOL_NAMES) : [];
+    const next = [...new Set([...current.filter(name => !P2P_TOOL_NAMES.includes(name) || eligible.includes(name)), ...eligible])];
+    if (next.length !== current.length || next.some((name, index) => name !== current[index])) pi.setActiveTools(next);
   } catch {
     // Tool activation is unavailable in this runtime (e.g. tests or non-interactive hosts).
   }
@@ -94,6 +167,12 @@ export function activateP2pCouncil(
         { triggerTurn: false, deliverAs: 'steer' },
       );
     },
+    deliverMembershipNotice: notice => {
+      pi.sendMessage(
+        { customType: 'p2p_council', content: formatMembershipNotice(notice), display: true, details: notice },
+        { triggerTurn: false, deliverAs: 'steer' },
+      );
+    },
     runRemotePrompt: (from, prompt) => {
       const item = { from, content: prompt };
       pi.sendMessage(
@@ -131,10 +210,12 @@ export function activateP2pCouncil(
       new P2pCouncilState({
         registry,
         identity: { name: identity.name, description: identity.description, cwd: initialCtx.cwd },
+        getConfig: () => (configProviders.get(state) ?? deps.config).getP2pCouncil(),
         ...runtime,
       }),
     );
   }
+  configProviders.set(state, deps.config);
   const bindingToken = state.attachRuntime(runtime);
   const updateP2pTools = (connected: boolean) => {
     // No idle gate is needed: the agent loop snapshots its context per run and uses that
@@ -212,7 +293,8 @@ export function activateP2pCouncil(
       ctx.ui.notify(`/${COMMAND_NAME} requires TUI mode.`, 'warning');
       return;
     }
-    await openP2pCouncilModal(ctx, state, registry, deps.config.getP2pCouncil().layout, updateP2pTools);
+    const p2pCouncilConfig = deps.config.getP2pCouncil();
+    await openP2pCouncilModal(ctx, state, registry, p2pCouncilConfig.layout, updateP2pTools, p2pCouncilConfig);
   };
 
   pi.registerCommand(COMMAND_NAME, {
@@ -257,12 +339,17 @@ export function registerP2pCouncil(pi: ExtensionAPI, deps: { config: ConfigProvi
   let activation: { state: P2pCouncilState; bindingToken: P2pCouncilBindingToken } | undefined;
   const currentState = () => activation?.state;
 
+  for (const [name, description] of Object.entries(AUTO_JOIN_FLAGS)) {
+    pi.registerFlag?.(name, { type: 'string', description });
+  }
   pi.registerMessageRenderer('p2p_council', renderP2pCouncilMessage);
   pi.registerTool(createP2pSendTool(currentState));
   pi.registerTool(createP2pAskTool(currentState));
-  pi.registerTool(createP2pLsTool(currentState));
+  const getConfig = () => deps.config.getP2pCouncil();
+  pi.registerTool(createP2pLsTool(currentState, getConfig));
+  pi.registerTool(createP2pCouncilTool(() => resolveP2pCouncilService(), { getConfig, detectMux: detectTerminalMux }));
 
-  pi.on('session_start', (_event, ctx) => {
+  pi.on('session_start', async (_event, ctx) => {
     const enabled = deps.config.getP2pCouncil().enabled;
     if (!enabled) {
       setP2pToolsActive(pi, false);
@@ -277,6 +364,14 @@ export function registerP2pCouncil(pi: ExtensionAPI, deps: { config: ConfigProvi
     // event. Reconcile here so a disconnected first startup still strips the p2p tools that Pi
     // force-activates before `session_start`. `activateP2pCouncil`'s own listener refreshes on
     // later `session_start` events (restored connections, `/reload`).
-    setP2pToolsActive(pi, enabled && created.state.isConnected());
+    const connected = created.state.isConnected();
+    setP2pToolsActive(pi, connected);
+    if (connected || processState[AUTO_JOIN_ATTEMPTED]) return;
+
+    const councilName = getStringFlag(pi, 'council')?.trim();
+    if (!councilName) return;
+    processState[AUTO_JOIN_ATTEMPTED] = true;
+    await autoJoinCouncil(pi, ctx, created.state, councilName);
+    setP2pToolsActive(pi, deps.config.getP2pCouncil().enabled && created.state.isConnected());
   });
 }

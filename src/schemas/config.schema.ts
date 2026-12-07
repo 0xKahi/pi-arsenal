@@ -16,6 +16,8 @@ export const ConfigSchema = z.object({
   p2p_council: P2pCouncilConfigSchema.default({
     enabled: false,
     layout: 'inline',
+    externalHarnesses: [],
+    variants: { pi: {}, claude: {} },
   }),
   multiverse: MultiverseConfigSchema.default({
     enabled: false,

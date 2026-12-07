@@ -49,7 +49,7 @@ const setup = (initialEntries: SessionEntry[] = [], persona: 'default' | 'megami
   } as unknown as ExtensionAPI;
 
   const config: ConfigProvider = {
-    getP2pCouncil: () => ({ enabled: false, layout: 'inline' }),
+    getP2pCouncil: () => ({ enabled: false, layout: 'inline', externalHarnesses: [], variants: { pi: {}, claude: {} } }),
     getTmuxPopup: () => ({ enabled: false, width: 50, height: 50, fileCommand: 'nvim' }),
     getMultiverse: () => MultiverseConfigSchema.parse({ enabled: true, defaultAgent: persona }),
   };

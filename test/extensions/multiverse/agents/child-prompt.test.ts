@@ -6,7 +6,7 @@ import { SUBAGENT_IDENTITY_CUSTOM_TYPE, SubagentIdentityHandler } from '../../..
 import { registerMultiverse } from '../../../../src/extensions/multiverse/multiverse.extension.ts';
 
 const config: ConfigProvider = {
-  getP2pCouncil: () => ({ enabled: false, layout: 'inline' }),
+  getP2pCouncil: () => ({ enabled: false, layout: 'inline', externalHarnesses: [], variants: { pi: {}, claude: {} } }),
   getTmuxPopup: () => ({ enabled: false, width: 50, height: 50, fileCommand: 'nvim' }),
   getMultiverse: () => ({
     enabled: true,

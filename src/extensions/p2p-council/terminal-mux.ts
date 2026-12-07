@@ -1,0 +1,121 @@
+import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { resolve } from 'node:path';
+
+export type MuxType = 'rex' | 'tmux';
+
+export interface DetectedMux {
+  mux: MuxType;
+  paneId: string;
+}
+
+/** Rejects when the command cannot be run or exits unsuccessfully. */
+export type MuxCommandRunner = (command: MuxType, args: string[]) => Promise<{ stdout: string }>;
+
+type SplitDirection = 'right' | 'below';
+
+interface SplitPaneOptions {
+  mux: MuxType;
+  targetPaneId: string;
+  direction: SplitDirection;
+  cwd?: string;
+  command: string[];
+  env?: Record<string, string>;
+}
+
+interface SendTextOptions extends DetectedMux {
+  text: string;
+  spillDir?: string;
+  onSpillFile?: (filePath: string) => void;
+}
+
+const runCommand: MuxCommandRunner = (command, args) =>
+  new Promise((resolve, reject) => {
+    execFile(command, args, { timeout: 15_000 }, (error, stdout) => {
+      if (error) reject(error);
+      else resolve({ stdout });
+    });
+  });
+
+export function detectTerminalMux(env: Record<string, string | undefined> = process.env): DetectedMux | undefined {
+  const rexBlock = env.REX_BLOCK?.trim();
+  if (rexBlock) return { mux: 'rex', paneId: rexBlock };
+  if (env.TMUX?.trim()) return { mux: 'tmux', paneId: env.TMUX_PANE?.trim() || '' };
+  return undefined;
+}
+
+export class TerminalMux {
+  constructor(private readonly run: MuxCommandRunner = runCommand) {}
+
+  computeSplitTarget(opts: { callerPaneId: string; liveSpawnedPaneIds: string[] }): { targetPaneId: string; direction: SplitDirection } {
+    const lastPaneId = opts.liveSpawnedPaneIds.at(-1);
+    return lastPaneId === undefined ? { targetPaneId: opts.callerPaneId, direction: 'right' } : { targetPaneId: lastPaneId, direction: 'below' };
+  }
+
+  async splitPane({ mux, targetPaneId, direction, cwd, command, env }: SplitPaneOptions): Promise<{ paneId: string }> {
+    const envArgs = Object.entries(env ?? {}).map(([key, value]) => `${key}=${value}`);
+
+    if (mux === 'rex') {
+      const args = ['split', '-b', targetPaneId, `--split=${direction}`, '--focus=false'];
+      if (cwd !== undefined) args.push('-c', cwd);
+      // Rex launches the pane in its daemon, so pass environment assignments to the pane command.
+      args.push('--json', '--', ...(envArgs.length ? ['env', ...envArgs] : []), ...command);
+      const { stdout } = await this.run(mux, args);
+      let result: { block_ids?: unknown } | null;
+      try {
+        result = JSON.parse(stdout);
+      } catch (error) {
+        throw new Error('rex split returned invalid JSON', { cause: error });
+      }
+      const paneId = Array.isArray(result?.block_ids) ? result.block_ids[0] : undefined;
+      if (typeof paneId !== 'string' || !paneId.trim()) throw new Error('rex split returned no pane ID');
+      return { paneId: paneId.trim() };
+    }
+
+    const args = ['split-window', direction === 'right' ? '-h' : '-v', '-d'];
+    if (targetPaneId) args.push('-t', targetPaneId);
+    args.push('-P', '-F', '#{pane_id}');
+    if (cwd !== undefined) args.push('-c', cwd);
+    for (const assignment of envArgs) args.push('-e', assignment);
+    const { stdout } = await this.run(mux, [...args, ...command]);
+    const paneId = stdout.trim();
+    if (!paneId) throw new Error('tmux split-window returned no pane ID');
+    return { paneId };
+  }
+
+  async sendText({ mux, paneId, text, spillDir, onSpillFile }: SendTextOptions): Promise<void> {
+    let payload = text;
+    if (text.length > 1500 || text.includes('\n')) {
+      const filePath = resolve(spillDir ?? tmpdir(), `p2p-msg-${randomUUID()}.txt`);
+      await writeFile(filePath, text, { mode: 0o600, flag: 'wx' });
+      onSpillFile?.(filePath);
+      payload = `Read and respond to the council message saved at ${filePath}`;
+    }
+
+    if (mux === 'rex') {
+      await this.run(mux, ['send', '--submit', '-b', paneId, payload]);
+    } else {
+      await this.run(mux, ['send-keys', '-t', paneId, '-l', payload]);
+      await this.run(mux, ['send-keys', '-t', paneId, 'Enter']);
+    }
+  }
+
+  async closePane({ mux, paneId }: DetectedMux): Promise<void> {
+    await this.run(mux, mux === 'rex' ? ['block', 'close', paneId] : ['kill-pane', '-t', paneId]);
+  }
+
+  async isPaneAlive({ mux, paneId }: DetectedMux): Promise<boolean> {
+    try {
+      if (mux === 'rex') {
+        await this.run(mux, ['block', 'inspect', paneId, '--json']);
+        return true;
+      }
+      const { stdout } = await this.run(mux, ['display-message', '-p', '-t', paneId, '#{pane_id}']);
+      return !!paneId && stdout.trim() === paneId;
+    } catch {
+      return false;
+    }
+  }
+}

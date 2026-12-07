@@ -1,0 +1,55 @@
+import { describe, expect, it } from 'bun:test';
+import { type P2pCouncilConfigPartial, P2pCouncilConfigPartialSchema, P2pCouncilConfigSchema } from '../../src/schemas/p2p-council.config.schema.ts';
+
+describe('P2P Council configuration schema', () => {
+  it('defaults to no external harnesses and empty variant maps', () => {
+    expect(P2pCouncilConfigSchema.parse({})).toEqual({
+      enabled: false,
+      layout: 'inline',
+      externalHarnesses: [],
+      variants: { pi: {}, claude: {} },
+    });
+    expect(P2pCouncilConfigSchema.parse({ variants: {} }).variants).toEqual({ pi: {}, claude: {} });
+  });
+
+  it('keeps omitted fields and variant maps absent in overrides', () => {
+    expect(P2pCouncilConfigPartialSchema.parse({})).toEqual({});
+    expect(P2pCouncilConfigPartialSchema.parse({ variants: { claude: {} } })).toEqual({ variants: { claude: {} } });
+  });
+
+  it('accepts named variants with and without optional settings', () => {
+    const input = {
+      externalHarnesses: ['claude'],
+      variants: {
+        pi: {
+          fast: { provider: 'openai', modelId: 'fast-model' },
+          deep: { provider: 'openai', modelId: 'deep-model', reasoning: 'xhigh' },
+        },
+        claude: {
+          inherited: {},
+          deep: { model: 'opus', effort: 'max' },
+        },
+      },
+    } satisfies P2pCouncilConfigPartial;
+
+    expect(P2pCouncilConfigPartialSchema.parse(input)).toEqual(input);
+    expect(P2pCouncilConfigSchema.parse(input)).toEqual({ enabled: false, layout: 'inline', ...input });
+  });
+
+  it.each([
+    [{ externalHarnesses: ['pi'] }, ['externalHarnesses', 0]],
+    [{ variants: { pi: { fast: { modelId: 'fast-model' } } } }, ['variants', 'pi', 'fast', 'provider']],
+    [{ variants: { pi: { fast: { provider: 'openai' } } } }, ['variants', 'pi', 'fast', 'modelId']],
+    [{ variants: { pi: { fast: { provider: '', modelId: 'fast-model' } } } }, ['variants', 'pi', 'fast', 'provider']],
+    [{ variants: { pi: { fast: { provider: 'openai', modelId: '' } } } }, ['variants', 'pi', 'fast', 'modelId']],
+    [{ variants: { pi: { fast: { provider: 'openai', modelId: 'fast-model', reasoning: 'max' } } } }, ['variants', 'pi', 'fast', 'reasoning']],
+    [{ variants: { claude: { fast: { effort: 'minimal' } } } }, ['variants', 'claude', 'fast', 'effort']],
+    [{ variants: { claude: { fast: { model: '' } } } }, ['variants', 'claude', 'fast', 'model']],
+  ])('rejects invalid council settings: %p', (input, path) => {
+    for (const schema of [P2pCouncilConfigSchema, P2pCouncilConfigPartialSchema]) {
+      const result = schema.safeParse(input);
+      expect(result.success).toBe(false);
+      expect(result.error?.issues[0]?.path).toEqual(path);
+    }
+  });
+});

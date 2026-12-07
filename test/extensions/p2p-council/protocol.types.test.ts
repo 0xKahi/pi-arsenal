@@ -1,5 +1,21 @@
 import { describe, expect, test } from 'bun:test';
-import { safeParseP2pMessage, type P2pMessage, type WelcomeMsg } from '../../../src/extensions/p2p-council/protocol.types';
+import {
+  type P2pIdentity,
+  P2pIdentitySchema,
+  type P2pMessage,
+  safeParseP2pMessage,
+  type WelcomeMsg,
+} from '../../../src/extensions/p2p-council/protocol.types.ts';
+
+const managedIdentity: P2pIdentity = {
+  name: 'reviewer',
+  role: 'reviews PRs',
+  harness: 'claude',
+  variant: 'sonnet',
+  lineage: ['host-a', 'client-a'],
+  paneId: '%2',
+  mux: 'tmux',
+};
 
 const welcome: WelcomeMsg = {
   type: 'welcome',
@@ -16,6 +32,7 @@ const validMessages: P2pMessage[] = [
   { type: 'register', name: 'client-a', context: { tokens: null, contextWindow: 10 } },
   welcome,
   { type: 'member_joined', identity: { name: 'client-a', description: 'description', cwd: '/tmp' } },
+  { type: 'member_joined', identity: managedIdentity, role: 'reviews PRs' },
   { type: 'member_left', name: 'client-a' },
   { type: 'chat', from: 'client-a', to: 'host-a', content: 'hello', triggerTurn: false },
   { type: 'prompt_request', id: 'id', from: 'client-a', to: 'host-a', prompt: 'question' },
@@ -23,7 +40,39 @@ const validMessages: P2pMessage[] = [
   { type: 'status_update', name: 'client-a', status: { kind: 'tool', toolName: 'bash', since: 2 }, context: null },
   { type: 'error', message: 'error message' },
   { type: 'peek' },
-  { type: 'peek_response', councilName: 'team-a', host: { name: 'host-a' }, clients: [], statuses: {} },
+  { type: 'peek_response', councilName: 'team-a', host: { name: 'host-a' }, clients: [managedIdentity], statuses: {} },
+  {
+    type: 'manage_request',
+    id: 'add-1',
+    action: 'add',
+    members: [{ name: 'reviewer', harness: 'claude', role: 'reviews PRs', cwd: '/tmp/reviewer', variant: 'sonnet' }, { name: 'writer' }],
+    callerPaneId: 'pane-a',
+    callerMux: 'rex',
+    callerCwd: '/tmp',
+  },
+  { type: 'manage_request', id: 'add-2', action: 'add', members: [{ name: 'writer', harness: 'pi' }] },
+  { type: 'manage_request', id: 'kick-1', action: 'kick', members: [{ name: 'writer' }] },
+  {
+    type: 'manage_response',
+    id: 'add-1',
+    action: 'add',
+    results: [
+      { name: 'reviewer', ok: true, harness: 'claude', variant: 'sonnet', role: 'reviews PRs', cwd: '/tmp/reviewer', paneId: '%2' },
+      { name: 'writer', ok: false, error: 'Failed to launch' },
+    ],
+  },
+  { type: 'manage_response', id: 'kick-1', action: 'kick', results: [{ name: 'writer', ok: true }] },
+  {
+    type: 'membership_notice',
+    event: 'joined',
+    member: 'reviewer',
+    actor: 'host-a',
+    role: 'reviews PRs',
+    cwd: '/tmp/reviewer',
+    harness: 'claude',
+    excludeMember: 'reviewer',
+  },
+  { type: 'membership_notice', event: 'kicked', member: 'writer' },
 ];
 
 describe('p2p wire protocol', () => {
@@ -43,6 +92,33 @@ describe('p2p wire protocol', () => {
       { type: 'prompt_request', id: 'id', from: 'a', to: 'b', prompt: 42 },
       { type: 'status_update', name: 'a', status: { kind: 'idle', since: 'now' } },
       { type: 'unknown', value: true },
+    ];
+    for (const message of invalidMessages) expect(safeParseP2pMessage(JSON.stringify(message))).toBeUndefined();
+  });
+
+  test('validates identity metadata and allows legacy identities without a harness', () => {
+    expect(P2pIdentitySchema.parse(managedIdentity)).toEqual(managedIdentity);
+    expect(P2pIdentitySchema.parse({ name: 'legacy', description: 'reviews PRs' })).toEqual({ name: 'legacy', description: 'reviews PRs' });
+
+    for (const fields of [{ role: 1 }, { harness: 'unknown' }, { mux: 'screen' }, { lineage: [123] }, { variant: false }, { paneId: 2 }]) {
+      expect(P2pIdentitySchema.safeParse({ name: 'reviewer', ...fields }).success).toBe(false);
+    }
+  });
+
+  test('rejects malformed management RPCs and membership notices', () => {
+    const invalidMessages = [
+      { type: 'manage_request', id: 'id', action: 'remove', members: [{ name: 'reviewer' }] },
+      { type: 'manage_request', action: 'add', members: [{ name: 'reviewer' }] },
+      { type: 'manage_request', id: 'id', action: 'add', members: [{ name: 'reviewer', harness: 'unknown' }] },
+      { type: 'manage_request', id: 'id', action: 'add', members: [{ name: 'reviewer' }], callerMux: 'screen' },
+      { type: 'manage_request', id: 'id', action: 'kick', members: [{ name: 'two words' }] },
+      { type: 'manage_response', id: 'id', action: 'remove', results: [] },
+      { type: 'manage_response', id: 'id', action: 'kick', results: [{ name: 'reviewer', ok: 'true' }] },
+      { type: 'manage_response', id: 'id', action: 'add', results: [{ name: 'reviewer', ok: true, paneId: 2 }] },
+      { type: 'membership_notice', event: 'left', member: 'reviewer' },
+      { type: 'membership_notice', event: 'kicked', actor: 'host-a' },
+      { type: 'membership_notice', event: 'joined', member: 'reviewer', excludeMember: 2 },
+      { type: 'member_joined', identity: managedIdentity, role: false },
     ];
     for (const message of invalidMessages) expect(safeParseP2pMessage(JSON.stringify(message))).toBeUndefined();
   });

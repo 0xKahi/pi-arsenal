@@ -2,12 +2,13 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { KeybindingsManager, Theme } from '@earendil-works/pi-coding-agent';
 import { type TUI, visibleWidth } from '@earendil-works/pi-tui';
 import { CouncilDetailLayer } from '../../../../src/extensions/p2p-council/modal/council-detail-layer';
 import { P2pCouncilState, type P2pCouncilStateDeps } from '../../../../src/extensions/p2p-council/p2p-council-state';
 import { CouncilRegistry } from '../../../../src/extensions/p2p-council/registry.util';
 import { createModalVim, type ModalVim } from '../../../../src/libs/mini-vim';
-import type { ModalLayer } from '../../../../src/libs/modal';
+import { ModalDialog, type ModalLayer, VimNavigationScheme } from '../../../../src/libs/modal/index.ts';
 import { PathUtil } from '../../../../src/utils/path.util';
 import { createFakeVimTui, miniVimTestTheme, withIsolatedVimConfig } from '../../../libs/mini-vim-test-support';
 
@@ -98,14 +99,20 @@ describe('CouncilDetailLayer', () => {
     expect(rendered).toContain('Council: detail-council');
     expect(rendered).toContain('host-a');
     expect(rendered).toContain('client-a');
-    expect(rendered).toContain('gpt-5.6-sol');
+    expect(rendered).toContain('> [Join]');
+    expect(rendered).toContain('model: gpt-5.6-sol');
+    expect(rendered).toContain('harness: pi');
+    expect(rendered).toContain('cwd: /tmp/host-a');
+    expect(rendered).toContain('type: host');
+    expect(rendered).toContain('type: client');
+    expect(rendered).toContain('role: no role defined');
 
     // The viewer must not have joined as a member.
     expect(host.getRoster().map(r => r.identity.name)).not.toContain('viewer');
-    expect(layer.hints()).toEqual([['Enter', 'Connect']]);
+    expect(layer.hints()).toEqual([['Enter', 'Join']]);
   });
 
-  test('shows the live roster and "Disconnect" hint for the currently connected council', async () => {
+  test('shows the live roster and selected Leave action for the currently connected council', async () => {
     const host = spawn('host-a');
     await host.createCouncil('own-council');
     const entry = registry.read('own-council');
@@ -114,21 +121,15 @@ describe('CouncilDetailLayer', () => {
     const layer = new CouncilDetailLayer(miniVimTestTheme, tui, vim, entry, host, () => {});
     await Bun.sleep(10);
 
-    expect(layer.hints()).toEqual([['Enter', 'Disconnect']]);
-    expect(layer.render(60, undefined).join('\n')).toContain('host-a');
+    expect(layer.hints()).toEqual([['Enter', 'Leave']]);
+    expect(layer.render(60, undefined).join('\n')).toContain('> [Leave]');
+    expect(layer.render(60, undefined).join('\n')).toContain('  [host-a]');
   });
 
-  test('wraps long member details instead of truncating them', async () => {
-    const description = 'Coordinates detailed implementation work across multiple council members';
-    const host = new P2pCouncilState(
-      makeDeps({
-        name: 'host-a',
-        registry,
-        identity: { name: 'host-a', description, cwd: '/tmp/host-a' },
-      }),
-    );
-    created.push(host);
-    await host.createCouncil('wrapped-council');
+  test('truncates the role preview to a single width-fitted line', async () => {
+    const role = 'Coordinates detailed implementation work across multiple council members';
+    const host = spawn('host-a');
+    await host.createCouncil('wrapped-council', { memberRole: role });
     const entry = registry.read('wrapped-council');
     if (!entry) throw new Error('missing entry');
 
@@ -137,8 +138,63 @@ describe('CouncilDetailLayer', () => {
 
     const rendered = layer.render(28, undefined);
     expect(rendered.every(line => visibleWidth(line) <= 28)).toBe(true);
-    expect(rendered.join(' ')).toContain(description);
-    expect(rendered.join('\n')).not.toContain('…');
+    expect(rendered.filter(line => line.includes('role:'))).toHaveLength(1);
+    expect(rendered.join('\n')).toContain('role: Coordinates');
+    expect(rendered.join('\n')).toContain('…');
+    expect(rendered.join('\n')).not.toContain(role);
+  });
+
+  test('navigates between actions and members and opens full member details until Esc', async () => {
+    const role = 'Coordinates detailed implementation work across multiple council members';
+    const host = spawn('host-a');
+    await host.createCouncil('selectable', { memberRole: role, harness: 'claude', variant: 'review', lineage: ['agent1', 'agent2'] });
+    const entry = registry.read('selectable');
+    if (!entry) throw new Error('missing entry');
+    const client = spawn('client-a');
+    await client.joinCouncil(entry);
+    const keybindings = { matches: () => false } as unknown as KeybindingsManager;
+    const theme = { ...miniVimTestTheme, fg: (color: string, value: string) => `[${color}]${value}` } as Theme;
+    const dialog = new ModalDialog(tui, theme, keybindings, {
+      tabs: [
+        {
+          label: 'Councils',
+          attach: context => context.pushLayer(new CouncilDetailLayer(theme, tui, vim, entry, host, () => {}, undefined, context)),
+          render: () => [],
+          handleInput: () => {},
+          handleNavigation: () => {},
+          hints: () => [],
+        },
+      ],
+      navigation: new VimNavigationScheme(),
+      cancelValue: undefined,
+      onComplete: () => {},
+    });
+    const render = () => dialog.render(120).join('\n');
+    expect(render()).toContain('[accent]> [accent][Leave]');
+    dialog.handleInput('\x1b[B');
+    expect(render()).toContain('[accent]> [accent][host-a]');
+    expect(render()).toContain('model: [syntaxString]gpt-5.6-sol');
+    expect(render()).toContain('harness: [syntaxKeyword]claude');
+    expect(render()).toContain('cwd: [mdLinkUrl]/tmp/host-a');
+    expect(render()).toContain('type: [warning]host');
+    expect(render()).toContain('role: [text]Coordinates');
+    expect(render()).toContain('type: [muted]client');
+    expect(render()).toContain('role: [dim]no role defined');
+    dialog.handleInput('j');
+    expect(render()).toContain('[accent]> [accent][client-a]');
+    dialog.handleInput('\x1b[A');
+    dialog.handleInput('k');
+    expect(render()).toContain('[accent]> [accent][Leave]');
+    dialog.handleInput('j');
+    dialog.handleInput(ENTER);
+    const detail = render();
+    for (const text of [role, 'agent1 → agent2', 'Harness: claude', 'Variant: review', 'Model: gpt-5.6-sol', 'Type: host', 'Cwd: /tmp/host-a']) {
+      expect(detail).toContain(text);
+    }
+    expect(detail).not.toContain('[Leave]');
+    dialog.handleInput('\x1b');
+    expect(render()).toContain('[accent]> [accent][host-a]');
+    expect(host.isConnected()).toBe(true);
   });
 
   test('connected detail updates live for joins, status changes, and leaves without reopening', async () => {
@@ -151,14 +207,15 @@ describe('CouncilDetailLayer', () => {
 
     const layer = new CouncilDetailLayer(miniVimTestTheme, tui, vim, entry, host, () => {});
     await Bun.sleep(10);
-    expect(layer.render(60, undefined).join('\n')).toContain('Clients (1):');
+    expect(layer.render(60, undefined).join('\n')).toContain('[client-a]');
     const priorRenders = renders;
 
     const clientB = spawn('client-b');
     await clientB.joinCouncil(entry);
     expect(renders).toBeGreaterThan(priorRenders);
-    expect(layer.render(60, undefined).join('\n')).toContain('Clients (2):');
-    expect(layer.render(60, undefined).join('\n')).toContain('client-b');
+    layer.handleNavigation('last');
+    expect(layer.render(60, 8).join('\n')).toContain('> [client-b]');
+    expect(layer.render(60, 8).join('\n')).toContain('type: client');
 
     clientB.setActiveTool('bash');
     await Bun.sleep(10);
@@ -166,7 +223,7 @@ describe('CouncilDetailLayer', () => {
 
     clientB.disconnect('manual');
     await Bun.sleep(10);
-    expect(layer.render(60, undefined).join('\n')).toContain('Clients (1):');
+    expect(layer.render(60, undefined).join('\n')).toContain('> [client-a]');
     expect(layer.render(60, undefined).join('\n')).not.toContain('client-b');
     layer.dispose();
   });
@@ -201,19 +258,25 @@ describe('CouncilDetailLayer', () => {
     expect(tabContext.top()?.render(40, undefined).join('\n')).toContain('client-a');
 
     tabContext.top()?.handleInput(ENTER);
+    expect(tabContext.depth()).toBe(2);
+    expect(tabContext.top()?.render(60, undefined).join('\n')).toContain('Member Role (optional)');
+    expect(client.isConnected()).toBe(false);
+    tabContext.top()?.handleInput(ENTER);
     await Bun.sleep(30);
 
     expect(client.isConnected()).toBe(true);
+    expect(tabContext.depth()).toBe(0);
     expect(connectionChanges).toEqual([true]);
     expect(client.getCouncilName()).toBe('connect-council');
-    expect(layer.hints()).toEqual([['Enter', 'Disconnect']]);
+    expect(layer.hints()).toEqual([['Enter', 'Leave']]);
     const rendered = layer.render(60, undefined).join('\n');
-    expect(rendered.indexOf('Host:')).toBeLessThan(rendered.indexOf('host-a'));
-    expect(rendered).toContain('Clients (1):');
-    expect(rendered).toContain('client-a');
+    expect(rendered).toContain('> [Leave]');
+    expect(rendered).toContain('[host-a]');
+    expect(rendered).toContain('[client-a]');
+    expect(rendered.indexOf('[host-a]')).toBeLessThan(rendered.indexOf('[client-a]'));
   });
 
-  test('a custom member name submitted at the step is what joins the council', async () => {
+  test('join prefills the role and preserves the edited name when cancelling the role step', async () => {
     const host = spawn('host-a');
     await host.createCouncil('named-join-council');
     const entry = registry.read('named-join-council');
@@ -221,7 +284,7 @@ describe('CouncilDetailLayer', () => {
 
     const client = spawn('fixer');
     const tabContext = makeTabContext();
-    const layer = new CouncilDetailLayer(miniVimTestTheme, tui, vim, entry, client, () => {}, undefined, tabContext.context);
+    const layer = new CouncilDetailLayer(miniVimTestTheme, tui, vim, entry, client, () => {}, undefined, tabContext.context, () => 'review changes');
     await Bun.sleep(10);
 
     layer.handleNavigation('confirm');
@@ -229,10 +292,21 @@ describe('CouncilDetailLayer', () => {
     const step = tabContext.top();
     for (const char of ['-', 'u', 'i']) step?.handleInput(char);
     step?.handleInput(ENTER);
+    await Bun.sleep(0);
+    expect(tabContext.top()?.render(60, undefined).join('\n')).toContain('review changes');
+    expect(tabContext.top()?.handleEscape?.()).toBe(true);
+    expect(tabContext.depth()).toBe(2);
+    expect(tabContext.top()?.handleEscape?.()).toBe(true);
+    expect(tabContext.top()).toBe(step);
+    expect(step?.render(60, undefined).join('\n')).toContain('fixer-ui');
+    expect(client.isConnected()).toBe(false);
+
+    step?.handleInput(ENTER);
+    tabContext.top()?.handleInput(ENTER);
     await Bun.sleep(30);
 
     expect(client.getSelfName()).toBe('fixer-ui');
-    expect(host.getRoster().map(member => member.identity.name)).toContain('fixer-ui');
+    expect(host.getRoster().find(member => member.identity.name === 'fixer-ui')?.identity.role).toBe('review changes');
     expect(client.getDefaultName()).toBe('fixer');
   });
 
@@ -322,12 +396,13 @@ describe('CouncilDetailLayer', () => {
     layer.handleNavigation('confirm');
     await Bun.sleep(10);
     tabContext.top()?.handleInput(ENTER);
+    tabContext.top()?.handleInput(ENTER);
     await Bun.sleep(4000);
 
     expect(viewer.isConnected()).toBe(false);
     expect(connectionChanges).toEqual([]);
-    // The step stays open with the failure surfaced rather than popping.
-    expect(tabContext.depth()).toBe(1);
+    // The role step stays open with the failure surfaced rather than popping.
+    expect(tabContext.depth()).toBe(2);
   }, 10000);
 
   test('an unreachable council renders an error instead of hanging', async () => {

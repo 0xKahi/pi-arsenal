@@ -43,7 +43,7 @@ describe('ConfigLoader', () => {
       height: 50,
       fileCommand: 'nvim',
     });
-    expect(result.config.p2p_council).toEqual({ enabled: false, layout: 'inline' });
+    expect(result.config.p2p_council).toEqual({ enabled: false, layout: 'inline', externalHarnesses: [], variants: { pi: {}, claude: {} } });
     expect(result.config.multiverse).toEqual({
       enabled: false,
       defaultAgent: 'default',
@@ -64,7 +64,7 @@ describe('ConfigLoader', () => {
 
     expect(result.success).toBe(true);
     expect(loader.getTmuxPopup().enabled).toBe(true);
-    expect(loader.getP2pCouncil()).toEqual({ enabled: true, layout: 'overlay' });
+    expect(loader.getP2pCouncil()).toEqual({ enabled: true, layout: 'overlay', externalHarnesses: [], variants: { pi: {}, claude: {} } });
     expect(loader.getMultiverse().enabled).toBe(false);
   });
 
@@ -101,7 +101,74 @@ describe('ConfigLoader', () => {
     const result = ConfigLoader.load(createCtx(true, tmpDir), createResolver(globalPath, projectPath));
     expect(result.success).toBe(true);
     if (!result.success) return;
-    expect(result.config.p2p_council).toEqual({ enabled: true, layout: 'overlay' });
+    expect(result.config.p2p_council).toEqual({ enabled: true, layout: 'overlay', externalHarnesses: [], variants: { pi: {}, claude: {} } });
+  });
+
+  it('merges trusted project variant maps and replaces entries with the same name', () => {
+    const globalVariants = {
+      pi: { fast: { provider: 'openai', modelId: 'fast' }, shared: { provider: 'openai', modelId: 'old', reasoning: 'low' } },
+      claude: { fast: { effort: 'low' }, shared: { model: 'old', effort: 'high' } },
+    } as const;
+    const projectVariants = {
+      pi: { deep: { provider: 'anthropic', modelId: 'deep' }, shared: { provider: 'anthropic', modelId: 'new' } },
+      claude: { deep: { effort: 'max' }, shared: { model: 'new' } },
+    } as const;
+    writeFileSync(globalPath, JSON.stringify({ p2p_council: { externalHarnesses: ['claude'], variants: globalVariants } }));
+    writeFileSync(projectPath, JSON.stringify({ p2p_council: { variants: projectVariants } }));
+
+    const result = ConfigLoader.load(createCtx(true, tmpDir), createResolver(globalPath, projectPath));
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.config.p2p_council.externalHarnesses).toEqual(['claude']);
+    expect(result.config.p2p_council.variants.pi).toEqual({ fast: globalVariants.pi.fast, ...projectVariants.pi });
+    expect(result.config.p2p_council.variants.claude).toEqual({ fast: globalVariants.claude.fast, ...projectVariants.claude });
+  });
+
+  it('keeps the other variant map when a trusted project overrides only one map and clears external harnesses', () => {
+    const claude = { fast: { model: 'haiku' } };
+    const pi = { fast: { provider: 'openai', modelId: 'fast' } };
+    writeFileSync(globalPath, JSON.stringify({ p2p_council: { externalHarnesses: ['claude'], variants: { claude } } }));
+    writeFileSync(projectPath, JSON.stringify({ p2p_council: { externalHarnesses: [], variants: { pi } } }));
+
+    const result = ConfigLoader.load(createCtx(true, tmpDir), createResolver(globalPath, projectPath));
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.config.p2p_council.externalHarnesses).toEqual([]);
+    expect(result.config.p2p_council.variants).toEqual({ pi, claude });
+  });
+
+  it('ignores variant and external harness overrides from an untrusted project', () => {
+    const variants = { pi: { fast: { provider: 'openai', modelId: 'fast' } }, claude: { fast: { model: 'haiku' } } };
+    writeFileSync(globalPath, JSON.stringify({ p2p_council: { externalHarnesses: ['claude'], variants } }));
+    writeFileSync(
+      projectPath,
+      JSON.stringify({
+        p2p_council: {
+          externalHarnesses: [],
+          variants: { pi: { fast: { provider: 'openai', modelId: 'other' } }, claude: { fast: { model: 'opus' } } },
+        },
+      }),
+    );
+
+    const result = ConfigLoader.load(createCtx(false, tmpDir), createResolver(globalPath, projectPath));
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.config.p2p_council.externalHarnesses).toEqual(['claude']);
+    expect(result.config.p2p_council.variants).toEqual(variants);
+  });
+
+  it.each([
+    [{ externalHarnesses: ['pi'] }, ['externalHarnesses', 'claude']],
+    [{ variants: { pi: { fast: { modelId: 'fast' } } } }, ['variants', 'pi', 'fast', 'provider', 'expected string']],
+  ])('rejects invalid p2p-council overrides: %p', (p2p_council, errorParts) => {
+    writeFileSync(projectPath, JSON.stringify({ p2p_council }));
+
+    const result = ConfigLoader.load(createCtx(true, tmpDir), createResolver(undefined, projectPath));
+    expect(result.success).toBe(false);
+    if (result.success) return;
+    expect(result.error).toContain(`Invalid configuration in ${projectPath}`);
+    expect(result.error).toContain('"p2p_council"');
+    for (const part of errorParts) expect(result.error).toContain(part);
   });
 
   it('does not treat the legacy p2p_hub key as an activation alias', () => {
@@ -110,7 +177,7 @@ describe('ConfigLoader', () => {
     const result = ConfigLoader.load(createCtx(false, tmpDir), createResolver(globalPath));
     expect(result.success).toBe(true);
     if (!result.success) return;
-    expect(result.config.p2p_council).toEqual({ enabled: false, layout: 'inline' });
+    expect(result.config.p2p_council).toEqual({ enabled: false, layout: 'inline', externalHarnesses: [], variants: { pi: {}, claude: {} } });
     expect(result.config).not.toHaveProperty('p2p_hub');
   });
 

@@ -6,7 +6,7 @@ Defines the `/p2p-council` command and its modal interface: the sole user-facing
 
 ### Requirement: /p2p-council opens the council modal
 
-The system SHALL provide a `/p2p-council` command that opens a modal showing the currently connected council (if any) and the list of available councils from the registry, plus a `create new` entry. Council connection and disconnection SHALL be performed exclusively through this modal (no auto-connect at startup). The modal SHALL also open in response to the extension's vim key event (`PI_VIM_KEY_EVENT_ID`).
+`/p2p-council` SHALL open a modal listing the connected council, available live councils, and `create new`. Interactive connection and disconnection SHALL happen through this modal. The interactive steps do not apply to the CLI auto-join path defined in `p2p-council-agent-management`. The modal SHALL also open on `PI_VIM_KEY_EVENT_ID`.
 
 #### Scenario: Opening the modal while connected
 - **WHEN** the user runs `/p2p-council` while connected to council "frontend"
@@ -46,35 +46,39 @@ The council list SHALL visually distinguish exactly the currently navigated opti
 
 ### Requirement: Council detail view via peek
 
-Selecting a council in the list SHALL open a detail view showing the council's name, its actual host, and its actual clients — each with agent name, canonical model ID, context usage (progress bar with percentage), status, description, and cwd — along with connect and disconnect actions. For councils the session is not connected to, the roster SHALL be obtained via the peek operation without joining. For the currently connected council, the roster SHALL reflect live local state, classify the viewing session by its actual host/client role, and update while the view remains open. The connect action SHALL push the member-name step and join only after a valid name is submitted; the disconnect action SHALL take effect immediately without a member-name step.
+Selecting a council SHALL open a `PresetsTab`-style selectable detail view showing `[Join]`/`[Leave]` and selectable `[member_name]` blocks with `model`, `harness`, `cwd`, `type`, and truncated `role` (or `"no role defined"`). Unjoined councils SHALL use peek; the connected council SHALL update live. Enter on `[Join]` pushes name and role steps, `[Leave]` disconnects immediately, and `[member_name]` pushes a full member detail view.
 
 #### Scenario: Viewing an unjoined council
-- **WHEN** the user selects an unjoined council whose member uses model ID `gpt-5.6-sol`
-- **THEN** the detail view shows that council's host and clients from a peek snapshot with `gpt-5.6-sol` as the member's model, and the council's members observe no join event
+- **WHEN** the user selects an unjoined council whose host uses model ID `gpt-5.6-sol`
+- **THEN** the detail view shows `[Join]` and each member block with `model`, `harness`, `cwd`, `type`, and `role` from a peek snapshot without triggering a join event
 
 #### Scenario: Connecting from the detail view
-- **WHEN** the user activates the connect action on a council while not connected to it and submits a valid member name
-- **THEN** the session joins that council under the submitted name, any previous council connection is disconnected first, and the detail view immediately shows the established host and complete client roster with the joining session classified as a client
+- **WHEN** the user activates `[Join]` on an unjoined council and submits a valid member name and role (or empty role)
+- **THEN** the session joins that council under the submitted name and role, disconnects any prior council first, and updates the detail view to show `[Leave]` and the live roster
 
 #### Scenario: Cancelling the member-name step when connecting
-- **WHEN** the user activates the connect action and presses Esc at the member-name step
-- **THEN** the step is popped, the council detail view is shown again in the same configured layout, and the session does not join
+- **WHEN** the user activates `[Join]` and presses Esc in normal mode at the member-name or role step
+- **THEN** the step is popped back toward the council detail view in the same configured layout and the session does not join
 
 #### Scenario: Live roster change while detail remains open
 - **WHEN** the connected council's membership, member status, or member model changes while its detail view is open
-- **THEN** the open detail view reflects the new live roster, status, or canonical model ID without requiring the user to close and reopen the modal
+- **THEN** the open detail view reflects the new live roster without requiring the user to close and reopen the modal
 
 #### Scenario: Disconnecting from the detail view
-- **WHEN** the user activates the disconnect action on the currently connected council
-- **THEN** the session leaves the council without a member-name step and the modal reflects the disconnected state
+- **WHEN** the user activates `[Leave]` on the currently connected council
+- **THEN** the session leaves the council without a name or role step and the modal reflects the disconnected state
+
+#### Scenario: Inspecting a member from the detail view
+- **WHEN** the user navigates to `[member_name]` in the council detail view and presses Enter
+- **THEN** a member detail view is pushed displaying the member's full unwrapped role, who added it (lineage), harness, variant, model, type, and cwd
 
 ### Requirement: Create-council view
 
-The `create new` entry SHALL push a text-focused view inside the current custom modal and configured layout that collects the council name, then push the member-name step to collect the creating session's own name. Pressing Enter with a valid, non-colliding council name SHALL advance to the member-name step rather than create the council; pressing Enter with a valid member name SHALL create the council and connect the session to it as host under that name. While either view's input is in insert mode, all printable characters, including Vim navigation and dismiss letters, SHALL be treated as text input. An Esc the input does not use SHALL pop one view at a time, returning from the member-name step to the council-name view and from the council-name view to the council list, without creating a council.
+The `create new` entry SHALL push a council-name view, then the member-name step, then the member-role editor step inside the configured modal layout. Submitting council name advances to member name without creating; submitting member name advances to role; submitting role (including empty) creates and hosts the council. Esc in normal mode pops one step at a time without creating.
 
 #### Scenario: Creating and connecting
-- **WHEN** the user enters the name `my-council` in the create view, presses Enter, then submits the member name `fixer`
-- **THEN** a council named `my-council` is created, the session becomes its host under the name `fixer`, and the modal reflects the connected state
+- **WHEN** the user enters council name `my-council`, submits member name `fixer`, and submits role `coordinate frontend tasks` (or empty role)
+- **THEN** `my-council` is created and the session becomes its host as `fixer` with that role
 
 #### Scenario: Council name alone does not create the council
 - **WHEN** the user submits the council name `my-council`
@@ -92,24 +96,28 @@ The `create new` entry SHALL push a text-focused view inside the current custom 
 - **WHEN** the user presses Esc while the member-name step of the create flow is focused in normal mode
 - **THEN** the member-name step is popped, the council-name view is shown again with its entered value, and no council is created
 
+#### Scenario: Cancelling at the role step returns to member name
+- **WHEN** the user presses Esc in normal mode at the role step
+- **THEN** the role step is popped back to the member-name step with its entered value preserved and no council is created
+
 #### Scenario: Rejecting a duplicate name
 - **WHEN** the user submits a name that matches a live registered council
 - **THEN** the create view shows an error, the member-name step is not shown, and no council is created
 
 ### Requirement: Member-name step before registering
 
-Every path in the council modal that registers the session with a council SHALL first present a text-focused member-name step inside the current custom modal and configured layout. The step's input SHALL be prefilled with the session's resolved default identity name and the caret SHALL be positioned at the end of the prefilled text so typing appends rather than prepends. The prefill SHALL always be the resolved default name and SHALL NOT be derived from a name previously assigned by a council, so deduplication suffixes cannot accumulate across successive connections. Pressing Enter with a valid name SHALL register the session under that name and continue the originating action; an Esc the input does not use SHALL pop the step back to the view that pushed it without connecting. While the step's input is in insert mode, all printable characters, including Vim navigation and dismiss letters, SHALL be treated as text input. The submitted name SHALL apply only to the session at runtime and SHALL NOT be written back to `<cwd>/.arsenal/p2p-role.yml`.
+Every path in the council modal that registers the session with a council SHALL present a text-focused member-name step prefilled with the resolved default name (caret at end, ignoring prior deduplicated names), followed by the member-role editor step. Submitted name and role values SHALL apply only at runtime and SHALL NOT be written back to `<cwd>/.arsenal/p2p-role.yml`.
 
 #### Scenario: Prefilled with the default name
-- **WHEN** a session whose resolved default identity name is `fixer` reaches the member-name step
-- **THEN** the input already contains `fixer` in insert mode, the caret sits after the final character, and pressing Enter without editing registers the session as `fixer`
+- **WHEN** a session whose resolved default identity name is `fixer` reaches the member-name step and presses Enter
+- **THEN** it advances to the member-role step carrying `fixer` as the chosen member name
 
 #### Scenario: Typing appends to the prefill
 - **WHEN** the input is prefilled with `fixer` and the user types `-ui`
-- **THEN** the input contains `fixer-ui` and registration uses `fixer-ui`
+- **THEN** the input contains `fixer-ui` and advances with `fixer-ui`
 
 #### Scenario: Prefill ignores a previously assigned name
-- **WHEN** a session whose default identity name is `fixer` was previously assigned the deduplicated name `fixer-2` on an earlier connection, then disconnects and reaches the member-name step again
+- **WHEN** a session whose default identity name is `fixer` was previously assigned `fixer-2`, then disconnects and reaches the member-name step again
 - **THEN** the input is prefilled with `fixer`, not `fixer-2`
 
 #### Scenario: Typing vim letters in the member-name field
@@ -168,11 +176,12 @@ Outside a text-focused view, the modal SHALL support vim-style navigation (j/k a
 - **THEN** `q` is entered into the name rather than dismissing the view
 
 ### Requirement: Council modal Settings tab
-The council modal SHALL have two tabs, the council list and `Settings`, and SHALL open on the council list. Tab and Shift+Tab SHALL switch tabs only while no text-focused view is shown. The `Settings` tab SHALL offer the feature settings actions specified by open-arsenal for `p2p_council` only, with the same persistence and reload notice, in the configured modal layout.
+
+The council modal SHALL have three tabs: the council list, `Setup`, and `Settings`, and SHALL open on the council list. Tab and Shift+Tab SHALL switch tabs only while no text-focused view is shown. The `Settings` tab SHALL offer the feature settings actions specified by open-arsenal for `p2p_council` only, with the same persistence and reload notice, in the configured modal layout.
 
 #### Scenario: Opening shows the council list
 - **WHEN** the user runs `/p2p-council` or emits its Pi Vim key event
-- **THEN** the modal opens on the council list with a `Settings` tab available
+- **THEN** the modal opens on the council list with `Setup` and `Settings` tabs available
 
 #### Scenario: Disabling from the Settings tab
 - **WHEN** p2p council is enabled with no project override and the user chooses `Disable in this project` on the `Settings` tab of a trusted project
@@ -183,9 +192,33 @@ The council modal SHALL have two tabs, the council list and `Settings`, and SHAL
 - **THEN** it shows settings actions for `p2p_council` only and no other pi-arsenal feature
 
 #### Scenario: Tab is text while entering a name
-- **WHEN** the create-name view is focused in insert mode and the user presses Tab
-- **THEN** the modal stays on the council list tab and the create-name view stays open
+- **WHEN** a text-focused input or editor view is focused in insert mode and the user presses Tab
+- **THEN** the modal stays on the council list tab and the text-focused view stays open
 
 #### Scenario: Overlay layout
-- **WHEN** `p2p_council.layout` is `overlay` and the user switches to the `Settings` tab
-- **THEN** the Settings tab is shown in the same overlay interaction
+- **WHEN** `p2p_council.layout` is `overlay` and the user switches to the `Setup` or `Settings` tab
+- **THEN** the tab is shown in the same overlay interaction
+
+### Requirement: Member-role editor step
+
+After submitting a valid member name in the create or join flow, the modal SHALL present a `mini-vim` editor view allowing the user to define or overwrite the session's role for that connection. The editor SHALL be prefilled with the default role from `<cwd>/.arsenal/p2p-role.yml` (if any) and SHALL accept an empty string.
+
+#### Scenario: Prefilled from p2p-role.yml and editable
+- **WHEN** `<cwd>/.arsenal/p2p-role.yml` defines a role and the user advances from member name to the role editor
+- **THEN** the mini-vim editor opens prefilled with that role and registers the session with the edited text upon submit
+
+#### Scenario: Empty role accepted
+- **WHEN** the user clears the mini-vim role editor and submits
+- **THEN** registration succeeds with an empty role and displays `"no role defined"` in the council detail view
+
+### Requirement: Council modal Setup tab
+
+The `Setup` tab SHALL display read-only agent-managed council configuration: whether `p2p_council` is enabled (naming the detected `rex` or `tmux` multiplexer) or `p2p_council: disabled (requires tmux or rex terminal)` when neither is detected, the allowed harnesses (`pi` plus any configured `externalHarnesses`), and the configured `pi` and `claude` variants.
+
+#### Scenario: Setup tab inside rex or tmux
+- **WHEN** the user switches to the `Setup` tab while running in `rex` with `claude` and variants configured
+- **THEN** the tab shows `p2p_council` enabled for `rex`, lists `pi` and `claude` as allowed harnesses, and lists the configured Pi and Claude variants
+
+#### Scenario: Setup tab outside tmux and rex
+- **WHEN** the user switches to the `Setup` tab outside both `tmux` and `rex`
+- **THEN** the tab shows `p2p_council: disabled (requires tmux or rex terminal)` alongside the configured harnesses and variants

@@ -1,12 +1,18 @@
-import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { rmSync } from 'node:fs';
+import { createServer, type Server as HttpServer } from 'node:http';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { WebSocket, WebSocketServer } from 'ws';
-import type { P2pInboundItem } from './communication-presentation';
+import { type ClaudeVariant, type P2pCouncilConfig, P2pCouncilConfigSchema, type PiVariant } from '../../schemas/p2p-council.config.schema.ts';
+import { ensureClaudeWorkspaceTrusted } from './claude-trust.util.ts';
+import { formatMembershipNotice, type P2pInboundItem, type P2pMembershipNoticeDetails } from './communication-presentation.ts';
 import {
   BATCH_MAX_CHARS,
   BATCH_MAX_ITEMS,
   FLUSH_DELAY_MS,
   IDLE_RETRY_MS,
   KEEPALIVE_INTERVAL_MS,
+  MEMBER_NAME_MAX_LENGTH,
   PEEK_TIMEOUT_MS,
   PROMOTION_BASE_DELAY_MS,
   PROMOTION_JITTER_MS,
@@ -15,13 +21,26 @@ import {
   RECONNECT_RETRY_MS,
   RUNTIME_HANDOFF_TIMEOUT_MS,
   WELCOME_TIMEOUT_MS,
-} from './constants';
+} from './constants.ts';
+import { handleCouncilMcpRequest } from './council-mcp-server.ts';
+import { FormatUtil } from './format.util.ts';
+import { type ClaudeDefaultModel, resolveClaudeDefaultModel } from './harness-defaults.util.ts';
+import { resolveP2pIdentity } from './identity.util.ts';
 import {
   type ChatMsg,
+  type ManageAddMemberSpec,
+  ManageAddMemberSpecSchema,
+  type ManageKickMemberSpec,
+  ManageKickMemberSpecSchema,
+  type ManageMemberResult,
+  type ManageRequestMsg,
+  type ManageResponseMsg,
   type MemberJoinedMsg,
   type MemberLeftMsg,
+  type MembershipNoticeMsg,
   type P2pContextSnapshot,
   type P2pIdentity,
+  P2pIdentitySchema,
   type P2pMessage,
   type P2pStatus,
   type PeekResponseMsg,
@@ -31,8 +50,9 @@ import {
   type StatusUpdateMsg,
   safeParseP2pMessage,
   type WelcomeMsg,
-} from './protocol.types';
-import { CouncilRegistry, type CouncilRegistryEntry, councilUrl, generateCouncilToken, isEntryLive } from './registry.util';
+} from './protocol.types.ts';
+import { CouncilRegistry, type CouncilRegistryEntry, councilUrl, generateCouncilToken, isEntryLive } from './registry.util.ts';
+import { type DetectedMux, detectTerminalMux, TerminalMux } from './terminal-mux.ts';
 
 export type P2pConnectionType = 'host' | 'client' | 'disconnected';
 
@@ -52,6 +72,8 @@ export interface P2pCouncilRuntimeBinding {
   deliverBatch: (items: P2pInboundItem[]) => void;
   /** Deliver a single triggerTurn:false message as a steer/non-turn message. */
   deliverSteer: (content: string, from: string) => void;
+  /** Deliver a structured membership notice as a steer without starting a turn. */
+  deliverMembershipNotice?: (notice: P2pMembershipNoticeDetails) => void;
   /** Start a local agent turn for a remote prompt request. */
   runRemotePrompt: (from: string, prompt: string) => void;
   notify: (message: string, level: 'info' | 'warning' | 'error') => void;
@@ -61,6 +83,13 @@ export interface P2pCouncilRuntimeBinding {
 
 export interface P2pCouncilStateDeps extends P2pCouncilRuntimeBinding {
   registry: CouncilRegistry;
+  getConfig?: () => P2pCouncilConfig;
+  detectMux?: () => DetectedMux | undefined;
+  piJoinTimeoutMs?: number;
+  claudeReadyTimeoutMs?: number;
+  trustClaudeWorkspace?: (cwd: string) => void | Promise<void>;
+  resolveClaudeDefaultModel?: (cwd: string) => ClaudeDefaultModel;
+  terminalMux?: Pick<TerminalMux, 'computeSplitTarget' | 'splitPane' | 'isPaneAlive' | 'sendText' | 'closePane'>;
   identity: { name: string; description: string | undefined; cwd: string };
 }
 
@@ -73,9 +102,100 @@ interface PendingPromptResponse {
   ceilingTimeout: ReturnType<typeof setTimeout>;
 }
 
+export type ManageMembersRequest = { action: 'add'; members: ManageAddMemberSpec[] } | { action: 'kick'; members: ManageKickMemberSpec[] };
+
+interface PendingManageResponse {
+  request: ManageRequestMsg;
+  kickTargets?: Map<string, P2pIdentity | undefined>;
+  resolve: (response: ManageResponseMsg) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+interface PendingPiSpawn {
+  role?: string;
+  cwd?: string;
+  variant: string;
+  lineage: string[];
+  mux: DetectedMux['mux'];
+  paneId?: string;
+  socket?: WebSocket;
+  register?: () => void;
+  resolve: (identity: P2pIdentity | undefined) => void;
+}
+
+const DEFAULT_PI_JOIN_TIMEOUT_MS = 15_000;
+const MANAGE_RPC_BASE_TIMEOUT_MS = 30_000;
+const KICKED_CLOSE_CODE = 4000;
+const DEFAULT_MANAGE_CONFIG = P2pCouncilConfigSchema.parse({});
+
+function manageFailure(name: string, error: string): ManageMemberResult {
+  return { name, ok: false, error: error.slice(0, 1000) };
+}
+
+function failedManageResponse(request: ManageRequestMsg, error: string): ManageResponseMsg {
+  return { type: 'manage_response', id: request.id, action: request.action, results: request.members.map(({ name }) => manageFailure(name, error)) };
+}
+
 export type CreateCouncilResult = { success: true } | { success: false; error: string };
 export type JoinCouncilResult = { success: true; councilName: string } | { success: false; error: string };
-export type SendChatResult = { success: true } | { success: false; error: string };
+type ChatDeliveryResult = { success: true } | { success: false; error: string };
+/** For locally hosted external panes, delivery settles after the mux has accepted the message. */
+export type SendChatResult = { success: true; delivery?: Promise<ChatDeliveryResult> } | Extract<ChatDeliveryResult, { success: false }>;
+
+export interface SpawnExternalClaudeOptions {
+  name: string;
+  caller: string;
+  callerPaneId: string;
+  mux: DetectedMux['mux'];
+  role?: string;
+  cwd?: string;
+  variant?: string;
+  variantConfig?: ClaudeVariant;
+  lineage?: string[];
+}
+
+type ExternalIdentity = P2pIdentity & DetectedMux & { harness: 'claude' };
+type ExternalSnapshot = { identity: ExternalIdentity; status?: P2pStatus };
+type ExternalMember = { identity: ExternalIdentity; token: string; configPath?: string; spillFiles: string[] };
+type SpawnedPaneSnapshot = DetectedMux & Pick<P2pIdentity, 'name'>;
+type SpawnExternalResult = { success: true; identity: ExternalIdentity } | { success: false; error: string };
+
+const EXTERNAL_LIVENESS_INTERVAL_MS = 30_000;
+
+function isExternalIdentity(identity: P2pIdentity): identity is ExternalIdentity {
+  return identity.harness === 'claude' && Boolean(identity.paneId && identity.mux);
+}
+
+function removeMemberFile(path?: string): void {
+  if (!path) return;
+  try {
+    rmSync(path, { force: true });
+  } catch {
+    // Best-effort cleanup.
+  }
+}
+
+export type P2pConnectionOptions = Pick<P2pIdentity, 'lineage' | 'paneId' | 'mux' | 'variant' | 'harness'> & {
+  memberName?: string;
+  memberRole?: string;
+};
+
+const registrationIdentitySchema = P2pIdentitySchema.extend({ lineage: P2pIdentitySchema.shape.name.array().optional() });
+
+function receivesMembershipNotice(name: string, notice: MembershipNoticeMsg): boolean {
+  return name !== notice.member && name !== notice.excludeMember && (notice.event !== 'kicked' || name !== notice.actor);
+}
+
+function closeHostTransport(httpServer: HttpServer | null, server: WebSocketServer | null, abruptly = false): void {
+  for (const socket of server?.clients ?? []) {
+    if (abruptly) socket.terminate();
+    else socket.close();
+  }
+  server?.close();
+  httpServer?.close();
+  // HTTP keep-alive and partial POST bodies must not hold the port during promotion.
+  httpServer?.closeAllConnections();
+}
 
 /**
  * Owns one council connection's networking, protocol handling, membership,
@@ -85,16 +205,34 @@ export type SendChatResult = { success: true } | { success: false; error: string
 export class P2pCouncilState {
   private connectionType: P2pConnectionType = 'disconnected';
   private selfName: string;
+  private connectionIdentity: Omit<P2pIdentity, 'name' | 'cwd' | 'model' | 'context'> = {};
   private councilName: string | undefined;
   private councilPort: number | undefined;
   private councilToken: string | undefined;
   private manuallyDisconnected = false;
 
   // Host-side
+  private httpServer: HttpServer | null = null;
   private server: WebSocketServer | null = null;
   private councilClients = new Map<WebSocket, string>();
   private councilIdentities = new Map<string, P2pIdentity>();
   private councilStatuses = new Map<string, P2pStatus>();
+  private readonly terminalMux: NonNullable<P2pCouncilStateDeps['terminalMux']>;
+  private readonly externalMembers = new Map<string, ExternalMember>();
+  private readonly reservedSpawnNames = new Set<string>();
+  private spawnQueue: Promise<unknown> = Promise.resolve();
+  private readonly spawnedPanes = new Map<string, DetectedMux>();
+  private readonly pendingPiSpawns = new Map<string, PendingPiSpawn>();
+  private readonly kickingMembers = new Map<P2pIdentity, string>();
+  private readonly getConfig: () => P2pCouncilConfig;
+  private readonly detectMux: () => DetectedMux | undefined;
+  private readonly piJoinTimeoutMs: number;
+  private readonly trustClaudeWorkspace: NonNullable<P2pCouncilStateDeps['trustClaudeWorkspace']>;
+  private readonly resolveClaudeDefaultModel: NonNullable<P2pCouncilStateDeps['resolveClaudeDefaultModel']>;
+  private readonly claudeReadyTimeoutMs: number;
+  private readonly pendingClaudeReady = new Map<string, () => void>();
+  private externalLivenessTimer: ReturnType<typeof setInterval> | null = null;
+  private externalLivenessRunning = false;
 
   // Client-side
   private ws: WebSocket | null = null;
@@ -111,6 +249,7 @@ export class P2pCouncilState {
 
   // Pending RPC
   private readonly pendingPromptResponses = new Map<string, PendingPromptResponse>();
+  private readonly pendingManageResponses = new Map<string, PendingManageResponse>();
   private pendingRemotePrompt: { id: string; from: string } | null = null;
   private keepaliveTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -124,7 +263,7 @@ export class P2pCouncilState {
   private disposed = false;
   private binding: { token: P2pCouncilBindingToken; runtime: P2pCouncilRuntimeBinding } | null = null;
   private handoffTimer: ReturnType<typeof setTimeout> | null = null;
-  private readonly detachedChats: ChatMsg[] = [];
+  private readonly detachedMessages: (ChatMsg | MembershipNoticeMsg)[] = [];
   private readonly changeListeners = new Set<() => void>();
   private readonly disposeListeners = new Set<() => void>();
   private readonly registry: CouncilRegistry;
@@ -132,6 +271,13 @@ export class P2pCouncilState {
 
   public constructor(deps: P2pCouncilStateDeps) {
     this.registry = deps.registry;
+    this.terminalMux = deps.terminalMux ?? new TerminalMux();
+    this.getConfig = deps.getConfig ?? (() => DEFAULT_MANAGE_CONFIG);
+    this.detectMux = deps.detectMux ?? detectTerminalMux;
+    this.piJoinTimeoutMs = deps.piJoinTimeoutMs ?? DEFAULT_PI_JOIN_TIMEOUT_MS;
+    this.trustClaudeWorkspace = deps.trustClaudeWorkspace ?? ensureClaudeWorkspaceTrusted;
+    this.resolveClaudeDefaultModel = deps.resolveClaudeDefaultModel ?? (cwd => resolveClaudeDefaultModel({ cwd }));
+    this.claudeReadyTimeoutMs = deps.claudeReadyTimeoutMs ?? 15_000;
     this.identity = deps.identity;
     this.selfName = deps.identity.name;
     this.binding = { token: Symbol('p2p-council-runtime-binding'), runtime: deps };
@@ -150,7 +296,7 @@ export class P2pCouncilState {
     this.stateSince = Date.now();
     this.emitChange();
     this.pushStatus(true);
-    this.drainDetachedChats();
+    this.drainDetachedMessages();
     return token;
   }
 
@@ -265,7 +411,7 @@ export class P2pCouncilState {
     this.flushTimer = null;
     this.cancelRuntimeOwnedPrompts('runtime_replaced');
     this.inbox.length = 0;
-    this.detachedChats.length = 0;
+    this.detachedMessages.length = 0;
     this.disconnect('manual');
     this.binding = null;
     this.changeListeners.clear();
@@ -281,35 +427,34 @@ export class P2pCouncilState {
    */
   public debugSimulateCrash(): void {
     this.disposed = true;
-    for (const clientWs of this.councilClients.keys()) {
-      try {
-        clientWs.terminate();
-      } catch {
-        // best-effort
-      }
-    }
-    try {
-      this.ws?.terminate();
-    } catch {
-      // best-effort
-    }
-    try {
-      this.server?.close();
-    } catch {
-      // best-effort
-    }
+    this.stopExternalLiveness();
+    this.cancelClaudeReadyWaits();
+    this.cancelManageRequests();
+    this.cancelPiJoins();
+    this.ws?.terminate();
+    closeHostTransport(this.httpServer, this.server, true);
+    this.httpServer = null;
+    this.server = null;
   }
 
   // ── Identity / status ────────────────────────────────────────────────────
 
   private selfIdentity(): P2pIdentity {
     return {
+      ...this.connectionIdentity,
       name: this.selfName,
       model: this.runtimeFor()?.getModelId(),
-      description: this.identity.description,
       cwd: this.identity.cwd,
       context: this.runtimeFor()?.getContextSnapshot(),
     };
+  }
+
+  private configureConnection(options?: P2pConnectionOptions | string): void {
+    // The modal still calls this API with a positional name.
+    const { memberName, memberRole, ...metadata } = typeof options === 'string' ? { memberName: options } : (options ?? {});
+    this.selfName = memberName || this.identity.name;
+    const role = (memberRole ?? resolveP2pIdentity(this.identity.cwd).role) || undefined;
+    this.connectionIdentity = { ...metadata, harness: metadata.harness ?? 'pi', role, description: role };
   }
 
   private deriveStatus(): P2pStatus {
@@ -369,12 +514,10 @@ export class P2pCouncilState {
   }
 
   /**
-   * `memberName` overrides the registration name for this connection only. It is applied
-   * immediately before hosting so that a failure earlier in this method cannot leave the
-   * session carrying a name it never registered under. Reconnection and promotion re-enter
-   * via the private `startHost`/`connectAsClient` and therefore keep the current name.
+   * Connection overrides are applied on explicit create/join only. Reconnection and
+   * promotion re-enter via `startHost`/`connectAsClient` with the same identity.
    */
-  public async createCouncil(name: string, memberName?: string): Promise<CreateCouncilResult> {
+  public async createCouncil(name: string, options?: P2pConnectionOptions | string): Promise<CreateCouncilResult> {
     if (this.isConnected()) this.disconnect('manual');
 
     const existing = this.registry.read(name);
@@ -383,15 +526,14 @@ export class P2pCouncilState {
     }
     if (existing) this.registry.remove(name);
 
-    if (memberName) this.selfName = memberName;
+    this.configureConnection(options);
     return this.startHost(name, undefined, generateCouncilToken(), true);
   }
 
-  /** `memberName` overrides the registration name for this connection only. See `createCouncil`. */
-  public async joinCouncil(entry: CouncilRegistryEntry, memberName?: string): Promise<JoinCouncilResult> {
+  public async joinCouncil(entry: CouncilRegistryEntry, options?: P2pConnectionOptions | string): Promise<JoinCouncilResult> {
     if (this.isConnected()) this.disconnect('manual');
     this.manuallyDisconnected = false;
-    if (memberName) this.selfName = memberName;
+    this.configureConnection(options);
     const result = await this.connectAsClient(entry.name, entry.port, entry.token);
     if (!result.success) return result;
     return { success: true, councilName: entry.name };
@@ -414,26 +556,20 @@ export class P2pCouncilState {
     this.pendingRemotePrompt = null;
     const priorCouncilName = this.councilName;
     const priorConnectionType = this.connectionType;
+    this.cancelManageRequests();
+    this.cancelPiJoins();
 
     if (priorConnectionType === 'host') {
-      for (const clientWs of this.councilClients.keys()) {
-        try {
-          clientWs.close();
-        } catch {
-          // best-effort
-        }
-      }
+      for (const name of this.externalMembers.keys()) this.removeExternalMember(name);
+      this.stopExternalLiveness();
+      this.cancelClaudeReadyWaits();
+      closeHostTransport(this.httpServer, this.server);
+      this.httpServer = null;
+      this.server = null;
       this.councilClients.clear();
       this.councilIdentities.clear();
       this.councilStatuses.clear();
-      if (this.server) {
-        try {
-          this.server.close();
-        } catch {
-          // best-effort
-        }
-        this.server = null;
-      }
+      this.spawnedPanes.clear();
       // Only the host removes the registry entry on a clean, manual shutdown.
       // Losing clients will race to promote instead of racing to delete.
       if (priorCouncilName) this.registry.remove(priorCouncilName);
@@ -470,11 +606,37 @@ export class P2pCouncilState {
 
   // ── Hosting ──────────────────────────────────────────────────────────────
 
-  private startHost(name: string, preferredPort: number | undefined, token: string, exclusiveCreate = false): Promise<CreateCouncilResult> {
+  private startHost(
+    name: string,
+    preferredPort: number | undefined,
+    token: string,
+    exclusiveCreate = false,
+    preservedExternal: ExternalSnapshot[] = [],
+    preservedSpawnedPanes: SpawnedPaneSnapshot[] = [],
+  ): Promise<CreateCouncilResult> {
     return new Promise(resolve => {
+      const httpServer = createServer((req, res) => {
+        void handleCouncilMcpRequest(req, res, {
+          authenticateMember: bearer => {
+            if (this.disposed || this.httpServer !== httpServer) return undefined;
+            const supplied = Buffer.from(bearer);
+            let caller: string | undefined;
+            for (const member of this.externalMembers.values()) {
+              const expected = Buffer.from(member.token);
+              if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) continue;
+              // Legacy configs may share the council token. An ambiguous token cannot identify a caller.
+              if (caller !== undefined) return undefined;
+              caller = member.identity.name;
+            }
+            return caller;
+          },
+          onMemberReady: caller => this.pendingClaudeReady.get(caller)?.(),
+          onListMembers: caller => this.listMcpMembers(caller),
+          onSendMessage: (caller, args) => this.sendMcpChat(caller, args.to, args.message, args.triggerTurn ?? true),
+        });
+      });
       const server = new WebSocketServer({
-        port: preferredPort ?? 0,
-        host: '127.0.0.1',
+        server: httpServer,
         maxPayload: 8 * 1024 * 1024,
         verifyClient: (info, callback) => {
           const origin = info.origin ?? info.req.headers.origin;
@@ -495,32 +657,44 @@ export class P2pCouncilState {
         },
       });
 
-      server.on('listening', () => {
+      const failStart = (error: string) => {
+        closeHostTransport(httpServer, server, true);
+        resolve({ success: false, error });
+      };
+
+      httpServer.once('listening', () => {
         void (async () => {
           if (this.disposed) {
-            server.close();
-            resolve({ success: false, error: 'disposed' });
+            failStart('disposed');
             return;
           }
-          const address = server.address();
-          const port = typeof address === 'object' && address !== null ? address.port : (preferredPort ?? 0);
-
+          const address = httpServer.address();
+          if (!address || typeof address === 'string') {
+            failStart('Council server has no TCP address');
+            return;
+          }
+          const { port } = address;
           const registryEntry = { name, port, hostPid: process.pid, createdAt: new Date().toISOString(), token };
           try {
             let created = true;
             if (exclusiveCreate) created = await this.registry.create(registryEntry);
             else await this.registry.write(registryEntry);
             if (!created) {
-              server.close();
-              resolve({ success: false, error: `Council "${name}" already exists and is live.` });
+              failStart(`Council "${name}" already exists and is live.`);
               return;
             }
           } catch (error) {
-            server.close();
-            resolve({ success: false, error: error instanceof Error ? error.message : String(error) });
+            failStart(error instanceof Error ? error.message : String(error));
+            return;
+          }
+          if (this.disposed) {
+            const entry = this.registry.read(name);
+            if (entry?.port === port && entry.token === token) this.registry.remove(name);
+            failStart('disposed');
             return;
           }
 
+          this.httpServer = httpServer;
           this.server = server;
           this.connectionType = 'host';
           this.councilName = name;
@@ -530,6 +704,15 @@ export class P2pCouncilState {
           this.councilClients.clear();
           this.councilIdentities.clear();
           this.councilStatuses.clear();
+          this.spawnedPanes.clear();
+          for (const { name: memberName, mux, paneId } of preservedSpawnedPanes) {
+            this.spawnedPanes.set(memberName, { mux, paneId });
+          }
+          for (const { identity, status } of preservedExternal) {
+            const configPath = this.registry.findMcpConfig(name, identity.name);
+            const memberToken = (configPath && this.registry.readMcpConfigToken(configPath)) || token;
+            this.storeExternalMember(identity, memberToken, configPath, status);
+          }
           this.lastPushedKind = null;
           this.lastPushedTool = null;
 
@@ -541,7 +724,7 @@ export class P2pCouncilState {
       });
 
       server.on('connection', clientWs => {
-        if (this.disposed) {
+        if (this.disposed || this.server !== server) {
           clientWs.close();
           return;
         }
@@ -549,17 +732,65 @@ export class P2pCouncilState {
       });
 
       server.on('error', error => {
-        resolve({ success: false, error: error instanceof Error ? error.message : String(error) });
+        if (this.server === server) this.runtimeFor()?.notify(`Council server error: ${error.message}`, 'error');
+        else failStart(error.message);
       });
+      httpServer.listen(preferredPort ?? 0, '127.0.0.1');
     });
+  }
+
+  private listMcpMembers(caller: string): string {
+    const members = this.getRoster().map(({ identity, status }) => {
+      const label = `${identity.name}${identity.name === caller ? ' (you)' : ''}`;
+      return [
+        status ? `${label} — ${FormatUtil.formatStatus(status)}` : label,
+        identity.role && `  role: ${identity.role}`,
+        identity.cwd && `  cwd: ${identity.cwd}`,
+      ]
+        .filter(Boolean)
+        .join('\n');
+    });
+    return `Members of council "${this.councilName}":\n${members.join('\n')}`;
+  }
+
+  private async sendMcpChat(from: string, to: string, content: string, triggerTurn: boolean): Promise<{ text: string; isError?: boolean }> {
+    if (to === from) return { text: 'Cannot send to yourself', isError: true };
+    const msg: ChatMsg = { type: 'chat', from, to, content, triggerTurn };
+    const external = this.externalMembers.get(to);
+    if (external) {
+      const delivered = await this.deliverExternalChat(external, msg);
+      if (!delivered.success) return { text: delivered.error, isError: true };
+    } else {
+      if (to !== this.selfName && this.councilClientByName(to)?.readyState !== WebSocket.OPEN) {
+        return { text: `Member "${to}" not found`, isError: true };
+      }
+      this.routeAsHost(msg);
+    }
+    return { text: `Accepted message for transport to "${to}"` };
   }
 
   private handleHostConnection(clientWs: WebSocket): void {
     let clientName = '';
     let isPeeker = false;
+    let pendingSpawn: PendingPiSpawn | undefined;
+
+    const completeRegistration = (identity: P2pIdentity) => {
+      clientName = identity.name;
+      this.councilClients.set(clientWs, clientName);
+      this.councilIdentities.set(clientName, identity);
+      const welcome: WelcomeMsg = {
+        type: 'welcome',
+        assignedName: clientName,
+        host: this.selfIdentity(),
+        clients: [...this.councilIdentities.values()].filter(member => member.name !== clientName),
+        statuses: { [this.selfName]: this.deriveStatus(), ...this.snapshotStatuses(clientName) },
+      };
+      clientWs.send(JSON.stringify(welcome));
+      this.announceJoinedMember(identity);
+    };
 
     clientWs.on('message', raw => {
-      if (this.disposed) return;
+      if (this.disposed || pendingSpawn || (clientName && this.councilClients.get(clientWs) !== clientName)) return;
       const msg = safeParseP2pMessage(raw.toString());
       if (!msg) {
         if (!clientName) clientWs.close();
@@ -586,34 +817,47 @@ export class P2pCouncilState {
 
       if (msg.type === 'register') {
         if (clientName) return; // already registered
-        clientName = this.dedupeName(msg.name);
-        const identity: P2pIdentity = {
-          name: clientName,
-          model: msg.model,
-          description: msg.description,
-          cwd: msg.cwd,
-          context: msg.context,
-        };
-        this.councilClients.set(clientWs, clientName);
-        this.councilIdentities.set(clientName, identity);
-
-        const welcome: WelcomeMsg = {
-          type: 'welcome',
-          assignedName: clientName,
-          host: this.selfIdentity(),
-          clients: Array.from(this.councilIdentities.values()).filter(member => member.name !== clientName),
-          statuses: { [this.selfName]: this.deriveStatus(), ...this.snapshotStatuses(clientName) },
-        };
-        clientWs.send(JSON.stringify(welcome));
-
-        const joined: MemberJoinedMsg = { type: 'member_joined', identity };
-        this.councilBroadcast(joined, clientName);
-        this.runtimeFor()?.notify(`member has joined: "${clientName}" -> "${this.councilName}"`, 'info');
-        this.emitChange();
+        // The shared register parser preserves the legacy fields only. Validate the
+        // full identity on this handshake before using any newer registration metadata.
+        const registered = registrationIdentitySchema.safeParse(JSON.parse(raw.toString()));
+        if (!registered.success) {
+          clientWs.close();
+          return;
+        }
+        const spawn = this.pendingPiSpawns.get(msg.name);
+        const role = (registered.data.role ?? registered.data.description) || undefined;
+        const identity: P2pIdentity = { ...registered.data, name: msg.name, role, description: role, harness: 'pi' };
+        if (spawn && !spawn.socket) {
+          pendingSpawn = spawn;
+          spawn.socket = clientWs;
+          spawn.register = () => {
+            if (!spawn.paneId || clientWs.readyState !== WebSocket.OPEN) return;
+            pendingSpawn = undefined;
+            const pane = { paneId: spawn.paneId, mux: spawn.mux };
+            Object.assign(identity, pane, { lineage: spawn.lineage, variant: spawn.variant, cwd: spawn.cwd ?? identity.cwd });
+            if (spawn.role !== undefined) identity.role = identity.description = spawn.role || undefined;
+            this.spawnedPanes.set(identity.name, pane);
+            completeRegistration(identity);
+            spawn.resolve(identity);
+          };
+          spawn.register();
+        } else {
+          identity.name = this.dedupeName(identity.name);
+          completeRegistration(identity);
+        }
         return;
       }
 
       if (!clientName || isPeeker) return; // ignore anything before registration
+
+      if (msg.type === 'manage_request') {
+        const callerName = clientName;
+        const stillConnected = () => this.councilClients.get(clientWs) === callerName && clientWs.readyState === WebSocket.OPEN;
+        void this.executeManageRequest(msg, callerName, stillConnected).then(response => {
+          if (stillConnected()) clientWs.send(JSON.stringify(response));
+        });
+        return;
+      }
 
       if (msg.type === 'status_update') {
         this.councilStatuses.set(clientName, msg.status);
@@ -624,7 +868,7 @@ export class P2pCouncilState {
         }
         this.resetInactivityFor(clientName);
         const normalized: StatusUpdateMsg = { type: 'status_update', name: clientName, status: msg.status, model: msg.model, context: msg.context };
-        this.councilBroadcast(normalized, clientName, /* excludeHost */ true);
+        this.councilBroadcast(normalized, clientName);
         this.emitChange();
         return;
       }
@@ -635,22 +879,517 @@ export class P2pCouncilState {
     });
 
     clientWs.on('close', () => {
+      if (pendingSpawn?.socket === clientWs) {
+        pendingSpawn.socket = undefined;
+        pendingSpawn.register = undefined;
+      }
       if (this.disposed) return;
       const name = this.councilClients.get(clientWs);
       if (!name) return; // peeker or already removed
       this.councilClients.delete(clientWs);
-      this.councilIdentities.delete(name);
-      this.councilStatuses.delete(name);
-      this.failPendingFor(name);
-      const left: MemberLeftMsg = { type: 'member_left', name };
-      this.councilBroadcast(left);
-      this.runtimeFor()?.notify(`"member has left: "${name}"`, 'info');
-      this.emitChange();
+      const identity = this.councilIdentities.get(name);
+      this.announceRemovedMember(name, identity && this.kickingMembers.get(identity));
     });
 
     clientWs.on('error', () => {
       clientWs.close();
     });
+  }
+
+  public async manageMembers(
+    request: ManageMembersRequest,
+    opts?: { config?: P2pCouncilConfig; detectedMux?: DetectedMux },
+  ): Promise<ManageResponseMsg> {
+    const id = randomUUID();
+    const mux = request.action === 'add' ? (opts?.detectedMux ?? this.detectMux()) : undefined;
+    const wire: ManageRequestMsg =
+      request.action === 'add'
+        ? { ...request, type: 'manage_request', id, callerMux: mux?.mux, callerPaneId: mux?.paneId, callerCwd: this.identity.cwd }
+        : { ...request, type: 'manage_request', id };
+    if (this.connectionType === 'host') {
+      const host = this.httpServer;
+      return this.executeManageRequest(wire, this.selfName, () => !!host && this.httpServer === host, opts?.config);
+    }
+    const socket = this.ws;
+    if (this.connectionType !== 'client' || socket?.readyState !== WebSocket.OPEN) return failedManageResponse(wire, 'Not connected to a council');
+
+    // Keep malformed entries local so the strict wire schema cannot reject the whole batch.
+    const invalid = new Map<number, ManageMemberResult>();
+    wire.members.forEach((member, index) => {
+      const error = wire.action === 'add' ? this.validateManagedName(member.name) : undefined;
+      const schema = wire.action === 'add' ? ManageAddMemberSpecSchema : ManageKickMemberSpecSchema;
+      if (error || !schema.safeParse(member).success) invalid.set(index, manageFailure(member.name, error ?? 'Invalid member specification'));
+    });
+    const valid: ManageRequestMsg = { ...wire, members: wire.members.filter((_, index) => !invalid.has(index)) };
+    const response = valid.members.length ? await this.sendManageRequest(socket, valid) : failedManageResponse(valid, 'No members to manage');
+    let index = 0;
+    return {
+      ...response,
+      results: wire.members.map((member, i) => invalid.get(i) ?? response.results[index++] ?? manageFailure(member.name, 'Missing result')),
+    };
+  }
+
+  private sendManageRequest(socket: WebSocket, request: ManageRequestMsg): Promise<ManageResponseMsg> {
+    return new Promise(resolve => {
+      const timeout = MANAGE_RPC_BASE_TIMEOUT_MS + (request.action === 'add' ? request.members.length * this.piJoinTimeoutMs : 0);
+      const timer = setTimeout(
+        () => this.finishManageRequest(request.id, failedManageResponse(request, 'Timed out waiting for council host')),
+        timeout,
+      );
+      timer.unref?.();
+      const kickTargets = request.action === 'kick' ? new Map(request.members.map(({ name }) => [name, this.members.get(name)])) : undefined;
+      this.pendingManageResponses.set(request.id, { request, kickTargets, resolve, timer });
+      socket.send(JSON.stringify(request), error => {
+        if (error) this.finishManageRequest(request.id, failedManageResponse(request, 'Could not send request to council host'));
+      });
+    });
+  }
+
+  private finishManageRequest(id: string, result: ManageResponseMsg): void {
+    const pending = this.pendingManageResponses.get(id);
+    if (!pending) return;
+    this.pendingManageResponses.delete(id);
+    clearTimeout(pending.timer);
+    let changed = false;
+    if (pending.kickTargets) {
+      // The actor learns of the removal from the RPC rather than receiving a broadcast.
+      for (const member of result.results) {
+        const target = pending.kickTargets.get(member.name);
+        if (!member.ok || !target || this.members.get(member.name) !== target) continue;
+        this.forgetClientMember(member.name);
+        changed = true;
+      }
+    }
+    if (changed) this.emitChange();
+    pending.resolve(result);
+  }
+
+  private cancelManageRequests(): void {
+    for (const { request } of this.pendingManageResponses.values()) {
+      this.finishManageRequest(request.id, failedManageResponse(request, 'Disconnected from council host'));
+    }
+  }
+
+  private async executeManageRequest(
+    request: ManageRequestMsg,
+    callerName: string,
+    stillConnected: () => boolean,
+    configOverride?: P2pCouncilConfig,
+  ): Promise<ManageResponseMsg> {
+    const results: ManageMemberResult[] = [];
+    const response: ManageResponseMsg = { type: 'manage_response', action: request.action, id: request.id, results };
+    const caller = callerName === this.selfName ? this.selfIdentity() : this.councilIdentities.get(callerName);
+    if (!caller) return failedManageResponse(request, 'Caller is not registered with the council');
+    try {
+      if (request.action === 'add') {
+        const config = configOverride ?? this.getConfig();
+        const mux =
+          this.spawnedPanes.get(callerName) ??
+          (request.callerMux && request.callerPaneId ? { mux: request.callerMux, paneId: request.callerPaneId } : undefined);
+        for (const member of request.members) {
+          try {
+            results.push(await this.addManagedMember(member, config, caller, mux, request.callerCwd, stillConnected));
+          } catch (error) {
+            results.push(manageFailure(member.name, error instanceof Error ? error.message : String(error)));
+          }
+        }
+      } else {
+        for (const { name } of request.members) {
+          try {
+            results.push(stillConnected() ? await this.kickManagedMember(name, callerName) : manageFailure(name, 'Caller disconnected'));
+          } catch (error) {
+            results.push(manageFailure(name, error instanceof Error ? error.message : String(error)));
+          }
+        }
+      }
+      return response;
+    } catch (error) {
+      return failedManageResponse(request, error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  private validateManagedName(name: string): string | undefined {
+    if (typeof name !== 'string' || !/^\S+$/.test(name) || name.length > MEMBER_NAME_MAX_LENGTH) {
+      return `Member name must be non-empty, contain no whitespace, and be at most ${MEMBER_NAME_MAX_LENGTH} characters`;
+    }
+    return undefined;
+  }
+
+  private async addManagedMember(
+    spec: ManageAddMemberSpec,
+    config: P2pCouncilConfig,
+    caller: P2pIdentity,
+    mux: DetectedMux | undefined,
+    callerCwd: string | undefined,
+    stillConnected: () => boolean,
+  ): Promise<ManageMemberResult> {
+    const { name, role } = spec;
+    const error = this.validateManagedName(name);
+    if (error) return manageFailure(name, error);
+    const harness = spec.harness ?? 'pi';
+    const allowedHarnesses = ['pi', ...config.externalHarnesses];
+    if (!allowedHarnesses.includes(harness)) {
+      return manageFailure(name, `Harness "${harness}" is not allowed. Allowed harnesses: ${allowedHarnesses.join(', ')}`);
+    }
+    const variant = spec.variant ?? 'default';
+    const variants = config.variants[harness];
+    if (variant !== 'default' && !Object.hasOwn(variants, variant)) {
+      const allowed = [...new Set(['default', ...Object.keys(variants)])];
+      return manageFailure(name, `Unknown ${harness} variant "${variant}". Allowed variants: ${allowed.join(', ')}`);
+    }
+    if (!ManageAddMemberSpecSchema.safeParse(spec).success) return manageFailure(name, 'Invalid member specification');
+    if (!stillConnected()) return manageFailure(name, 'Caller disconnected');
+    if (!mux) return manageFailure(name, 'Adding members requires a rex or tmux pane');
+    const cwd = spec.cwd ?? callerCwd ?? caller.cwd;
+    const host = this.httpServer;
+    const result =
+      harness === 'claude'
+        ? await this.spawnExternalClaudeMember(
+            {
+              name,
+              caller: caller.name,
+              callerPaneId: mux.paneId,
+              mux: mux.mux,
+              cwd,
+              role,
+              lineage: [...(caller.lineage ?? []), caller.name],
+              variant,
+              variantConfig: variant === 'default' ? undefined : config.variants.claude[variant],
+            },
+            stillConnected,
+          )
+        : await this.enqueueSpawn(() => {
+            if (!stillConnected() || !host || this.httpServer !== host) return { success: false, error: 'Caller disconnected' } as const;
+            return this.spawnPiMember(name, role, cwd, variant, variant === 'default' ? undefined : config.variants.pi[variant], caller, mux, host);
+          });
+    if (!result.success) return manageFailure(name, result.error);
+    return {
+      name: result.identity.name,
+      ok: true,
+      harness,
+      variant,
+      role: result.identity.role,
+      cwd: result.identity.cwd,
+      paneId: result.identity.paneId,
+    };
+  }
+
+  private async spawnPiMember(
+    requestedName: string,
+    role: string | undefined,
+    cwd: string | undefined,
+    variant: string,
+    variantConfig: PiVariant | undefined,
+    caller: P2pIdentity,
+    mux: DetectedMux,
+    host: HttpServer,
+  ): Promise<{ success: true; identity: P2pIdentity } | { success: false; error: string }> {
+    const name = this.dedupeName(requestedName);
+    const lineage = [...(caller.lineage ?? []), caller.name];
+    const joined = Promise.withResolvers<P2pIdentity | undefined>();
+    const pending: PendingPiSpawn = { role, cwd, variant, lineage, mux: mux.mux, resolve: joined.resolve };
+    this.reservedSpawnNames.add(name);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let registered = false;
+    try {
+      const split = await this.computeSpawnTarget(mux);
+      if (this.httpServer !== host) return { success: false, error: 'Council stopped hosting' };
+      const command = ['pi', '--council', this.councilName ?? '', '--council-member-name', name];
+      if (role !== undefined) command.push('--council-member-role', role);
+      if (variantConfig) {
+        command.push('--provider', variantConfig.provider, '--model', variantConfig.modelId);
+        if (variantConfig.reasoning) command.push('--thinking', variantConfig.reasoning);
+      }
+      this.pendingPiSpawns.set(name, pending);
+      const { paneId } = await this.terminalMux.splitPane({
+        ...split,
+        mux: mux.mux,
+        cwd,
+        command,
+        env: { PI_COUNCIL_LINEAGE: JSON.stringify(lineage), PI_COUNCIL_MUX: mux.mux, PI_COUNCIL_VARIANT: variant },
+      });
+      pending.paneId = paneId;
+      if (this.httpServer !== host) return { success: false, error: 'Council stopped hosting' };
+      pending.register?.();
+      timer = setTimeout(() => joined.resolve(undefined), this.piJoinTimeoutMs);
+      timer.unref?.();
+      const identity = await joined.promise;
+      if (!identity || this.httpServer !== host) {
+        return { success: false, error: this.httpServer === host ? 'Timed out waiting for Pi member to join council' : 'Council stopped hosting' };
+      }
+      registered = true;
+      return { success: true, identity };
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (this.pendingPiSpawns.get(name) === pending) this.pendingPiSpawns.delete(name);
+      this.reservedSpawnNames.delete(name);
+      if (!registered) {
+        pending.socket?.close(KICKED_CLOSE_CODE);
+        if (pending.paneId) await this.terminalMux.closePane({ mux: mux.mux, paneId: pending.paneId }).catch(() => {});
+      }
+    }
+  }
+
+  private cancelPiJoins(): void {
+    for (const pending of this.pendingPiSpawns.values()) pending.resolve(undefined);
+  }
+
+  private async kickManagedMember(name: string, caller: string): Promise<ManageMemberResult> {
+    const target = this.councilIdentities.get(name);
+    if (!target) return manageFailure(name, `Member "${name}" not found in council`);
+    if (!target.lineage?.includes(caller)) return manageFailure(name, 'Permission denied: you can only kick members in your lineage');
+    if (this.kickingMembers.has(target)) return manageFailure(name, `Member "${name}" is already being removed`);
+    this.kickingMembers.set(target, caller);
+    const host = this.httpServer;
+    try {
+      // Use tracked panes rather than the target's current registration metadata.
+      const pane = this.spawnedPanes.get(name);
+      if (pane) {
+        try {
+          await this.terminalMux.closePane({ mux: pane.mux, paneId: pane.paneId });
+        } catch (error) {
+          if (await this.isPaneAlive(pane)) throw error;
+        }
+      }
+      if (this.httpServer !== host) return manageFailure(name, 'Council stopped hosting');
+      if (this.councilIdentities.get(name) === target) {
+        if (!this.removeExternalMember(name, caller)) {
+          const socket = this.councilClientByName(name);
+          if (socket) {
+            this.councilClients.delete(socket);
+            socket.close(KICKED_CLOSE_CODE);
+          }
+          this.announceRemovedMember(name, caller);
+        }
+      }
+      this.broadcastMembershipNotice({ event: 'kicked', member: name, actor: caller });
+      return { name, ok: true, harness: target.harness ?? 'pi', paneId: target.paneId };
+    } finally {
+      this.kickingMembers.delete(target);
+    }
+  }
+
+  /** Spawn one external pane on the host; serialize splits to maintain column order. */
+  public spawnExternalClaudeMember(options: SpawnExternalClaudeOptions, callerConnected = () => true): Promise<SpawnExternalResult> {
+    const host = this.httpServer;
+    return this.enqueueSpawn(() => (callerConnected() ? this.spawnClaudePane(options, host) : { success: false, error: 'Caller disconnected' }));
+  }
+
+  private enqueueSpawn<T>(spawn: () => T | Promise<T>): Promise<T> {
+    const pending = this.spawnQueue.then(spawn);
+    this.spawnQueue = pending.catch(() => {});
+    return pending;
+  }
+
+  private async computeSpawnTarget(caller: DetectedMux) {
+    const candidates = [...this.spawnedPanes.entries()].filter(([, pane]) => pane.mux === caller.mux);
+    const live = await Promise.all(candidates.map(([, pane]) => this.isPaneAlive(pane)));
+    const liveSpawnedPaneIds = candidates.flatMap(([name, pane], index) =>
+      live[index] && this.spawnedPanes.get(name) === pane ? [pane.paneId] : [],
+    );
+    return this.terminalMux.computeSplitTarget({ callerPaneId: caller.paneId, liveSpawnedPaneIds });
+  }
+
+  private async spawnClaudePane(options: SpawnExternalClaudeOptions, host: HttpServer | null): Promise<SpawnExternalResult> {
+    const { councilName, councilPort, councilToken } = this;
+    if (!host || this.httpServer !== host || !councilName || !councilPort || !councilToken) return { success: false, error: 'not_host' };
+    if (!P2pIdentitySchema.shape.name.safeParse(options.name).success) return { success: false, error: 'invalid_member_name' };
+    const caller = options.caller === this.selfName ? this.selfIdentity() : this.councilIdentities.get(options.caller);
+    if (!caller) return { success: false, error: 'caller_not_found' };
+    const name = this.dedupeName(options.name);
+    const role = options.role || undefined;
+    const callerCwd = caller.cwd ?? this.identity.cwd;
+    const cwd = options.cwd ?? callerCwd;
+    const memberToken = randomBytes(32).toString('hex');
+    const lineage = options.lineage ?? [...(caller.lineage ?? []), caller.name];
+    this.reservedSpawnNames.add(name);
+    let configPath: string | undefined;
+    try {
+      const split = await this.computeSpawnTarget({ mux: options.mux, paneId: options.callerPaneId });
+      if (this.httpServer !== host) return { success: false, error: 'not_host' };
+      configPath = await this.registry.writeMcpConfig({ name: councilName, port: councilPort, token: memberToken }, name);
+      if (this.httpServer !== host) return { success: false, error: 'not_host' };
+      const prompt = [
+        `You are member ${JSON.stringify(name)} of the council ${JSON.stringify(councilName)}.`,
+        role ? `Your role: ${role}` : 'No specific role was assigned.',
+        'Use mcp__p2p-council__p2p_ls to list council members and mcp__p2p-council__p2p_send to message or reply to them.',
+      ].join('\n');
+      const command = ['claude', '--name', name];
+      if (options.variantConfig?.model) command.push('--model', options.variantConfig.model);
+      if (options.variantConfig?.effort) command.push('--effort', options.variantConfig.effort);
+      command.push('--mcp-config', configPath, '--allowedTools', 'mcp__p2p-council__*', '--append-system-prompt', prompt);
+      const relativeCwd = relative(resolve(callerCwd), resolve(cwd));
+      if (relativeCwd !== '..' && !relativeCwd.startsWith(`..${sep}`) && !isAbsolute(relativeCwd)) {
+        try {
+          await this.trustClaudeWorkspace(cwd);
+        } catch {
+          // If the trust preference could not be saved, Claude can still prompt in its pane.
+        }
+      }
+      if (this.httpServer !== host) return { success: false, error: 'not_host' };
+      const { paneId } = await this.terminalMux.splitPane({ ...split, cwd, mux: options.mux, command });
+      if (this.httpServer !== host) {
+        await this.terminalMux.closePane({ mux: options.mux, paneId }).catch(() => {});
+        return { success: false, error: 'not_host' };
+      }
+      const identity: ExternalIdentity = {
+        name,
+        role,
+        description: role,
+        cwd,
+        harness: 'claude',
+        variant: options.variant,
+        model: options.variantConfig?.model ?? this.resolveClaudeDefaultModel(cwd).model ?? 'default',
+        lineage,
+        paneId,
+        mux: options.mux,
+      };
+      this.storeExternalMember(identity, memberToken, configPath);
+      configPath = undefined; // The registered member now owns the file.
+      const ready = this.claudeReadyTimeoutMs > 0 ? this.waitForClaudeReady(name) : undefined;
+      this.announceJoinedMember(identity);
+      if (ready) {
+        const connected = await ready;
+        const stillHosting = () => this.httpServer === host && this.externalMembers.get(name)?.identity === identity;
+        if (!stillHosting()) return { success: false, error: 'not_host' };
+        if (!connected) {
+          const alive = await this.isPaneAlive(identity);
+          if (!stillHosting()) return { success: false, error: 'not_host' };
+          if (!alive) {
+            this.removeExternalMember(name);
+            return { success: false, error: 'Claude pane exited before connecting to council MCP' };
+          }
+        }
+      }
+      return { success: true, identity };
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : String(error) };
+    } finally {
+      this.reservedSpawnNames.delete(name);
+      removeMemberFile(configPath);
+    }
+  }
+
+  private waitForClaudeReady(name: string): Promise<boolean> {
+    return new Promise(resolve => {
+      const finish = (ready: boolean) => {
+        clearTimeout(timer);
+        this.pendingClaudeReady.delete(name);
+        resolve(ready);
+      };
+      const timer = setTimeout(() => finish(false), this.claudeReadyTimeoutMs);
+      timer.unref?.();
+      this.pendingClaudeReady.set(name, () => finish(true));
+    });
+  }
+
+  private cancelClaudeReadyWaits(): void {
+    for (const settle of this.pendingClaudeReady.values()) settle();
+    this.pendingClaudeReady.clear();
+  }
+
+  private storeExternalMember(identity: ExternalIdentity, token: string, configPath?: string, status?: P2pStatus): void {
+    this.externalMembers.set(identity.name, { identity, token, configPath, spillFiles: [] });
+    this.spawnedPanes.set(identity.name, identity);
+    this.councilIdentities.set(identity.name, identity);
+    this.councilStatuses.set(identity.name, status ?? { kind: 'idle', since: Date.now() });
+    if (this.externalLivenessTimer) return;
+    this.externalLivenessTimer = setInterval(() => void this.checkExternalLiveness(), EXTERNAL_LIVENESS_INTERVAL_MS);
+    this.externalLivenessTimer.unref?.();
+  }
+
+  /** Remove an external member after its pane exits or has been closed by a kick. */
+  public removeExternalMember(name: string, excludeName?: string): boolean {
+    const member = this.externalMembers.get(name);
+    if (!member) return false;
+    this.externalMembers.delete(name);
+    this.pendingClaudeReady.get(name)?.();
+    if (this.externalMembers.size === 0) this.stopExternalLiveness();
+    removeMemberFile(member.configPath);
+    for (const filePath of member.spillFiles) removeMemberFile(filePath);
+    this.announceRemovedMember(name, excludeName ?? this.kickingMembers.get(member.identity));
+    return true;
+  }
+
+  private stopExternalLiveness(): void {
+    if (this.externalLivenessTimer) clearInterval(this.externalLivenessTimer);
+    this.externalLivenessTimer = null;
+  }
+
+  private async isPaneAlive(pane: DetectedMux): Promise<boolean> {
+    try {
+      return await this.terminalMux.isPaneAlive({ mux: pane.mux, paneId: pane.paneId });
+    } catch {
+      return false;
+    }
+  }
+
+  private async checkExternalLiveness(): Promise<void> {
+    if (this.externalLivenessRunning || !this.httpServer) return;
+    this.externalLivenessRunning = true;
+    try {
+      await Promise.all(
+        [...this.externalMembers.values()].map(async member => {
+          if (!(await this.isPaneAlive(member.identity)) && this.httpServer && this.externalMembers.get(member.identity.name) === member) {
+            this.removeExternalMember(member.identity.name);
+          }
+        }),
+      );
+    } finally {
+      this.externalLivenessRunning = false;
+    }
+  }
+
+  private async deliverExternalChat(member: ExternalMember, msg: ChatMsg): Promise<ChatDeliveryResult> {
+    const { paneId, mux, name } = member.identity;
+    try {
+      if (!(await this.isPaneAlive(member.identity))) throw new Error('pane is no longer alive');
+      if (!this.httpServer || this.externalMembers.get(name) !== member) throw new Error('member has left the council');
+      await this.terminalMux.sendText({
+        paneId,
+        mux,
+        text: `[Council message from ${JSON.stringify(msg.from)}]: ${msg.content} (Reply using the mcp__p2p-council__p2p_send tool.)`,
+        onSpillFile: filePath => {
+          if (this.externalMembers.get(name) === member) member.spillFiles.push(filePath);
+          else removeMemberFile(filePath);
+        },
+      });
+      return { success: true };
+    } catch {
+      if (!(await this.isPaneAlive(member.identity)) && this.httpServer && this.externalMembers.get(name) === member) {
+        this.removeExternalMember(name);
+      }
+      return { success: false, error: `Could not deliver to Claude member "${name}": pane unavailable` };
+    }
+  }
+
+  private announceJoinedMember(identity: P2pIdentity): void {
+    const member = identity.name;
+    const joined: MemberJoinedMsg = { type: 'member_joined', identity };
+    this.councilBroadcast(joined, member);
+    const status = this.councilStatuses.get(member);
+    if (status) this.councilBroadcast({ type: 'status_update', name: member, status }, member);
+    this.runtimeFor()?.notify(`member has joined: "${member}" -> "${this.councilName}"`, 'info');
+    this.emitChange();
+    this.broadcastMembershipNotice({
+      event: 'joined',
+      member,
+      actor: identity.lineage?.at(-1),
+      role: identity.role,
+      cwd: identity.cwd,
+      harness: identity.harness,
+    });
+  }
+
+  private announceRemovedMember(name: string, excludeName?: string): void {
+    this.councilIdentities.delete(name);
+    this.councilStatuses.delete(name);
+    this.spawnedPanes.delete(name);
+    this.failPendingFor(name);
+    const left: MemberLeftMsg = { type: 'member_left', name };
+    this.councilBroadcast(left, excludeName);
+    if (excludeName !== this.selfName) this.runtimeFor()?.notify(`member has left: "${name}"`, 'info');
+    this.emitChange();
   }
 
   private snapshotStatuses(excludeName?: string): Record<string, P2pStatus> {
@@ -662,20 +1401,33 @@ export class P2pCouncilState {
   }
 
   private dedupeName(requested: string): string {
-    const existing = new Set<string>([this.selfName, ...this.councilIdentities.keys()]);
+    const existing = new Set<string>([this.selfName, ...this.councilIdentities.keys(), ...this.reservedSpawnNames]);
     if (!existing.has(requested)) return requested;
     let i = 2;
     while (existing.has(`${requested}-${i}`)) i++;
     return `${requested}-${i}`;
   }
 
-  /** Host: send to every client except `excludeName`; optionally skip delivering to self. */
-  private councilBroadcast(msg: P2pMessage, excludeName?: string, excludeHost = false): void {
+  /** Host: send to clients only; host-side state and notifications are handled locally. */
+  private councilBroadcast(msg: P2pMessage, excludeName?: string): void {
     const json = JSON.stringify(msg);
     for (const [clientWs, name] of this.councilClients) {
-      if (name !== excludeName) clientWs.send(json);
+      if (
+        name !== excludeName &&
+        clientWs.readyState === WebSocket.OPEN &&
+        (msg.type !== 'membership_notice' || receivesMembershipNotice(name, msg))
+      ) {
+        clientWs.send(json);
+      }
     }
-    if (!excludeHost && excludeName !== this.selfName) this.handleIncoming(msg);
+  }
+
+  /** Host-only, after registering or removing a member. This does not modify the roster. */
+  public broadcastMembershipNotice(notice: Omit<MembershipNoticeMsg, 'type'>): void {
+    if (this.connectionType !== 'host') return;
+    const msg: MembershipNoticeMsg = { ...notice, type: 'membership_notice' };
+    this.councilBroadcast(msg);
+    this.handleIncoming(msg);
   }
 
   private councilClientByName(name: string): WebSocket | undefined {
@@ -691,13 +1443,24 @@ export class P2pCouncilState {
       this.handleIncoming(msg);
       return;
     }
+    const external = this.externalMembers.get(msg.to);
+    if (external && msg.type === 'chat') {
+      const host = this.httpServer;
+      const sender = this.councilIdentities.get(msg.from);
+      void this.deliverExternalChat(external, msg).then(result => {
+        if (!result.success && this.councilIdentities.get(msg.from) === sender && this.httpServer === host) {
+          this.deliverToSenderOrClient(msg.from, { type: 'error', message: result.error });
+        }
+      });
+      return;
+    }
     const targetWs = this.councilClientByName(msg.to);
     if (targetWs) {
       targetWs.send(JSON.stringify(msg));
       return;
     }
     // Target not found: bounce an error back to the sender.
-    const errText = `Terminal "${msg.to}" not found`;
+    const errText = external ? `Member "${msg.to}" does not support p2p_ask` : `Terminal "${msg.to}" not found`;
     if (msg.type === 'prompt_request') {
       const errorMsg: PromptResponseMsg = { type: 'prompt_response', id: msg.id, from: this.selfName, to: msg.from, response: '', error: errText };
       this.deliverToSenderOrClient(msg.from, errorMsg);
@@ -763,14 +1526,7 @@ export class P2pCouncilState {
         this.councilName = councilName;
         this.councilPort = port;
         this.councilToken = token;
-        const register: RegisterMsg = {
-          type: 'register',
-          name: this.selfName,
-          model: this.runtimeFor()?.getModelId(),
-          description: this.identity.description,
-          cwd: this.identity.cwd,
-          context: this.runtimeFor()?.getContextSnapshot(),
-        };
+        const register: RegisterMsg & P2pIdentity = { type: 'register', ...this.selfIdentity() };
         socket.send(JSON.stringify(register));
       });
 
@@ -793,15 +1549,17 @@ export class P2pCouncilState {
         if (msg) this.handleIncoming(msg);
       });
 
-      socket.on('close', () => {
+      socket.on('close', code => {
         if (!welcomed) {
           finishFailure(this.disposed ? 'disposed' : 'connection closed before welcome');
           return;
         }
+        if (this.ws !== socket) return;
         const wasClient = this.connectionType === 'client';
-        if (this.ws === socket) this.ws = null;
+        this.ws = null;
         if (this.disposed) return;
         if (wasClient) {
+          this.cancelManageRequests();
           const lostHostName = this.clientHostName;
           if (lostHostName) this.failPendingFor(lostHostName);
           const lostCouncilName = this.councilName;
@@ -812,12 +1570,28 @@ export class P2pCouncilState {
           this.councilPort = undefined;
           this.councilToken = undefined;
           this.clientHostName = undefined;
+          const external = [...this.members.values()]
+            .filter(isExternalIdentity)
+            .filter(identity => identity.name !== lostHostName)
+            .map(identity => ({ identity, status: this.statuses.get(identity.name) }));
+          const preservedSpawnedPanes = [...this.members.values()].flatMap(identity =>
+            !isExternalIdentity(identity) &&
+            identity.lineage?.length &&
+            identity.paneId &&
+            identity.mux &&
+            identity.name !== lostHostName &&
+            identity.name !== this.selfName
+              ? [{ name: identity.name, paneId: identity.paneId, mux: identity.mux }]
+              : [],
+          );
           this.members.clear();
           this.statuses.clear();
           this.emitChange();
-          if (!this.manuallyDisconnected && lostCouncilName && lostPort && lostToken) {
+          if (code === KICKED_CLOSE_CODE) {
+            this.runtimeFor()?.notify(`Kicked from council "${lostCouncilName}"`, 'warning');
+          } else if (!this.manuallyDisconnected && lostCouncilName && lostPort && lostToken) {
             this.runtimeFor()?.notify(`Lost connection to council "${lostCouncilName}" - attempting promotion`, 'warning');
-            this.schedulePromotion(lostCouncilName, lostPort, lostToken);
+            this.schedulePromotion(lostCouncilName, lostPort, lostToken, external, preservedSpawnedPanes);
           }
         }
       });
@@ -828,19 +1602,31 @@ export class P2pCouncilState {
 
   // ── Promotion ────────────────────────────────────────────────────────────
 
-  private schedulePromotion(councilName: string, port: number, token: string): void {
+  private schedulePromotion(
+    councilName: string,
+    port: number,
+    token: string,
+    external: ExternalSnapshot[],
+    preservedSpawnedPanes: SpawnedPaneSnapshot[],
+  ): void {
     if (this.disposed || this.manuallyDisconnected || this.promotionTimer) return;
     const delay = PROMOTION_BASE_DELAY_MS + Math.random() * PROMOTION_JITTER_MS;
     this.promotionTimer = setTimeout(() => {
       this.promotionTimer = null;
       if (this.disposed || this.manuallyDisconnected || this.connectionType !== 'disconnected') return;
-      void this.attemptPromotion(councilName, port, token);
+      void this.attemptPromotion(councilName, port, token, external, preservedSpawnedPanes);
     }, delay);
     this.promotionTimer.unref?.();
   }
 
-  private async attemptPromotion(councilName: string, port: number, token: string): Promise<void> {
-    const hostResult = await this.startHost(councilName, port, token);
+  private async attemptPromotion(
+    councilName: string,
+    port: number,
+    token: string,
+    external: ExternalSnapshot[],
+    preservedSpawnedPanes: SpawnedPaneSnapshot[],
+  ): Promise<void> {
+    const hostResult = await this.startHost(councilName, port, token, false, external, preservedSpawnedPanes);
     if (hostResult.success) {
       this.runtimeFor()?.notify(`Promoted to host of council "${councilName}"`, 'info');
       return;
@@ -852,7 +1638,7 @@ export class P2pCouncilState {
         () => {
           this.reconnectRetryTimer = null;
           if (!this.disposed && !this.manuallyDisconnected && this.connectionType === 'disconnected') {
-            this.schedulePromotion(councilName, port, token);
+            this.schedulePromotion(councilName, port, token, external, preservedSpawnedPanes);
           }
         },
         RECONNECT_RETRY_MS + Math.random() * 1000,
@@ -908,15 +1694,17 @@ export class P2pCouncilState {
         break;
       }
       case 'member_joined': {
-        this.members.set(msg.identity.name, msg.identity);
+        const name = msg.identity.name;
+        this.members.set(name, msg.identity);
+        for (const { kickTargets } of this.pendingManageResponses.values()) {
+          if (kickTargets?.has(name) && !kickTargets.get(name)) kickTargets.set(name, msg.identity);
+        }
         this.emitChange();
         this.runtimeFor()?.notify(`"${msg.identity.name}" joined council "${this.councilName}"`, 'info');
         break;
       }
       case 'member_left': {
-        this.members.delete(msg.name);
-        this.statuses.delete(msg.name);
-        this.failPendingFor(msg.name);
+        this.forgetClientMember(msg.name);
         this.emitChange();
         this.runtimeFor()?.notify(`"${msg.name}" left council "${this.councilName}"`, 'info');
         break;
@@ -932,10 +1720,23 @@ export class P2pCouncilState {
         this.emitChange();
         break;
       }
+      case 'membership_notice': {
+        if (!receivesMembershipNotice(this.selfName, msg)) break;
+        const runtime = this.runtimeFor();
+        if (!runtime) {
+          this.detachedMessages.push(msg);
+          break;
+        }
+        const { event, member, actor, role, cwd, harness } = msg;
+        const notice: P2pMembershipNoticeDetails = { kind: 'membership_notice', delivery: 'steer', event, member, actor, role, cwd, harness };
+        if (runtime.deliverMembershipNotice) runtime.deliverMembershipNotice(notice);
+        else runtime.deliverSteer(formatMembershipNotice(notice), actor ?? member);
+        break;
+      }
       case 'chat': {
         const runtime = this.runtimeFor();
         if (!runtime) {
-          this.detachedChats.push(msg);
+          this.detachedMessages.push(msg);
         } else if (msg.triggerTurn) {
           this.inbox.push({ from: msg.from, content: msg.content });
           this.scheduleFlush(FLUSH_DELAY_MS);
@@ -977,6 +1778,11 @@ export class P2pCouncilState {
         this.runtimeFor()?.runRemotePrompt(msg.from, msg.prompt);
         break;
       }
+      case 'manage_response': {
+        const pending = this.pendingManageResponses.get(msg.id);
+        if (pending?.request.action === msg.action && pending.request.members.length === msg.results.length) this.finishManageRequest(msg.id, msg);
+        break;
+      }
       case 'prompt_response': {
         const pending = this.cleanupPending(msg.id);
         if (pending) pending.resolve({ response: msg.response, error: msg.error, from: msg.from });
@@ -989,6 +1795,12 @@ export class P2pCouncilState {
       default:
         break;
     }
+  }
+
+  private forgetClientMember(name: string): void {
+    this.members.delete(name);
+    this.statuses.delete(name);
+    this.failPendingFor(name);
   }
 
   /** Send a chat/prompt-shaped message from this node, routing per connection type. */
@@ -1006,13 +1818,9 @@ export class P2pCouncilState {
 
   // ── Inbox flush (idle-gated batching) ───────────────────────────────────
 
-  private drainDetachedChats(): void {
-    if (!this.binding || this.detachedChats.length === 0) return;
-    const queued = this.detachedChats.splice(0);
-    for (const msg of queued) {
-      if (msg.triggerTurn) this.inbox.push({ from: msg.from, content: msg.content });
-      else this.binding.runtime.deliverSteer(msg.content, msg.from);
-    }
+  private drainDetachedMessages(): void {
+    if (!this.binding || this.detachedMessages.length === 0) return;
+    for (const msg of this.detachedMessages.splice(0)) this.handleIncoming(msg);
     if (this.inbox.length > 0) this.scheduleFlush(0);
   }
 
@@ -1087,6 +1895,15 @@ export class P2pCouncilState {
     if (to === this.selfName) return { success: false, error: 'self_target' };
     if (!this.hasMember(to)) return { success: false, error: 'not_found' };
     const msg: ChatMsg = { type: 'chat', from: this.selfName, to, content, triggerTurn };
+    const external = this.externalMembers.get(to);
+    if (external) {
+      const host = this.httpServer;
+      const delivery = this.deliverExternalChat(external, msg).then(result => {
+        if (!result.success && this.httpServer === host) this.runtimeFor()?.notify(result.error, 'error');
+        return result;
+      });
+      return { success: true, delivery };
+    }
     const delivered = this.sendChatLikeMessage(msg);
     return delivered ? { success: true } : { success: false, error: 'not_delivered' };
   }
@@ -1094,7 +1911,9 @@ export class P2pCouncilState {
   public askPrompt(to: string, prompt: string, signal?: AbortSignal): Promise<{ response?: string; error?: string; from?: string }> {
     if (!this.isConnected()) return Promise.resolve({ error: 'not_connected' });
     if (to === this.selfName) return Promise.resolve({ error: 'self_target' });
-    if (!this.hasMember(to)) return Promise.resolve({ error: 'not_found' });
+    const target = this.getRoster().find(member => member.identity.name === to)?.identity;
+    if (!target) return Promise.resolve({ error: 'not_found' });
+    if (isExternalIdentity(target)) return Promise.resolve({ error: `Member "${to}" does not support p2p_ask` });
 
     const requestId = randomUUID();
     return new Promise(resolve => {
