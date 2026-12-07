@@ -7,7 +7,19 @@ export interface P2pInboundItem {
   content: string;
 }
 
+export interface P2pMembershipNoticeDetails {
+  kind: 'membership_notice';
+  delivery: 'steer';
+  event: 'joined' | 'kicked';
+  member: string;
+  actor?: string;
+  role?: string;
+  cwd?: string;
+  harness?: string;
+}
+
 export type P2pInboundDetails =
+  | P2pMembershipNoticeDetails
   | { kind: 'steer'; delivery: 'steer'; items: P2pInboundItem[] }
   | { kind: 'batch'; delivery: 'trigger_when_idle'; items: P2pInboundItem[] }
   | { kind: 'remote_prompt'; delivery: 'remote_prompt'; items: P2pInboundItem[] };
@@ -42,9 +54,36 @@ export function formatRemotePrompt(item: P2pInboundItem): string {
   return `[Remote prompt from "${item.from}" — your final reply is returned automatically; do not use p2p_send to answer]\n\n${item.content}`;
 }
 
+function membershipNoticeBody(notice: P2pMembershipNoticeDetails): string {
+  const member = JSON.stringify(notice.member);
+  const actor = notice.actor === undefined ? undefined : JSON.stringify(notice.actor);
+  if (notice.event === 'kicked') {
+    return `Member ${member} left the council (${actor === undefined ? 'kicked' : `kicked by ${actor}`})`;
+  }
+  const metadata = [
+    actor === undefined ? undefined : `added by ${actor}`,
+    notice.role === undefined ? undefined : `role: ${JSON.stringify(notice.role)}`,
+    notice.cwd === undefined ? undefined : `cwd: ${JSON.stringify(notice.cwd)}`,
+    notice.harness === undefined ? undefined : `harness: ${JSON.stringify(notice.harness)}`,
+  ].filter(part => part !== undefined);
+  return `Member ${member} joined${metadata.length ? ` (${metadata.join(', ')})` : ''}`;
+}
+
+export function formatMembershipNotice(notice: P2pMembershipNoticeDetails): string {
+  return `[Council notice] ${membershipNoticeBody(notice)}`;
+}
+
 function isInboundDetails(value: unknown): value is P2pInboundDetails {
   if (!value || typeof value !== 'object') return false;
   const details = value as Partial<P2pInboundDetails>;
+  if (details.kind === 'membership_notice') {
+    return (
+      details.delivery === 'steer' &&
+      (details.event === 'joined' || details.event === 'kicked') &&
+      typeof details.member === 'string' &&
+      [details.actor, details.role, details.cwd, details.harness].every(field => field === undefined || typeof field === 'string')
+    );
+  }
   return (
     (details.kind === 'steer' || details.kind === 'batch' || details.kind === 'remote_prompt') &&
     Array.isArray(details.items) &&
@@ -55,6 +94,7 @@ function isInboundDetails(value: unknown): value is P2pInboundDetails {
 const QUOTE_GUTTER = '⎸';
 
 function headingFor(details: P2pInboundDetails): string {
+  if (details.kind === 'membership_notice') return 'council notice · steer';
   if (details.kind === 'batch') {
     const noun = details.items.length === 1 ? 'message' : 'messages';
     return `${details.items.length} council ${noun} · p2p_send · triggered when idle`;
@@ -106,8 +146,12 @@ export function renderP2pCouncilMessage(
           .join('\n');
   if (!details) return new Text(dye.strip(textualContent), options.outputPad, 0);
 
-  const blocks = details.items.map(item => chatMessageLines({ data: item, expanded: options.expanded, theme }));
-  const quoted = blocks.flatMap((block, index) => (index === 0 ? block : ['', ...block]));
+  const quoted =
+    details.kind === 'membership_notice'
+      ? [theme.fg('customMessageText', membershipNoticeBody(details))]
+      : details.items
+          .map(item => chatMessageLines({ data: item, expanded: options.expanded, theme }))
+          .flatMap((block, index) => (index === 0 ? block : ['', ...block]));
 
   const box = new Box(options.outputPad, 0, value => theme.bg('customMessageBg', value));
   box.addChild(new Text(theme.fg('customMessageLabel', theme.bold(headingFor(details))), 0, 1));

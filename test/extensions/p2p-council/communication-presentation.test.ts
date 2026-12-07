@@ -2,14 +2,16 @@ import { describe, expect, test } from 'bun:test';
 import type { Theme } from '@earendil-works/pi-coding-agent';
 import { visibleWidth } from '@earendil-works/pi-tui';
 import {
+  formatMembershipNotice,
   formatPeerBatch,
   formatPeerMessage,
   formatPreview,
   formatRemotePrompt,
+  type P2pMembershipNoticeDetails,
   renderP2pCouncilMessage,
-} from '../../../src/extensions/p2p-council/communication-presentation';
-import { createP2pAskTool } from '../../../src/extensions/p2p-council/tools/p2p-ask.tool';
-import { createP2pSendTool } from '../../../src/extensions/p2p-council/tools/p2p-send.tool';
+} from '../../../src/extensions/p2p-council/communication-presentation.ts';
+import { createP2pAskTool } from '../../../src/extensions/p2p-council/tools/p2p-ask.tool.ts';
+import { createP2pSendTool } from '../../../src/extensions/p2p-council/tools/p2p-send.tool.ts';
 
 const theme = {
   fg: (color: string, text: string) => `<${color}>${text}</${color}>`,
@@ -52,6 +54,39 @@ describe('p2p communication presentation', () => {
     expect(formatRemotePrompt(items[0]!)).toBe(
       '[Remote prompt from "alpha" — your final reply is returned automatically; do not use p2p_send to answer]\n\nfirst\nmessage',
     );
+  });
+
+  test('membership notices format join and kick details and keep the quote gutter on wrapped rows', () => {
+    const notice: P2pMembershipNoticeDetails = {
+      kind: 'membership_notice',
+      delivery: 'steer',
+      event: 'joined',
+      member: 'worker',
+      actor: 'lead',
+      role: 'review API changes',
+      cwd: '/tmp/repo',
+      harness: 'pi',
+    };
+    expect(formatMembershipNotice(notice)).toBe(
+      '[Council notice] Member "worker" joined (added by "lead", role: "review API changes", cwd: "/tmp/repo", harness: "pi")',
+    );
+    expect(formatMembershipNotice({ ...notice, actor: undefined, role: undefined, cwd: undefined, harness: undefined })).toBe(
+      '[Council notice] Member "worker" joined',
+    );
+    const kicked = { ...notice, event: 'kicked' } as const;
+    expect(formatMembershipNotice(kicked)).toBe('[Council notice] Member "worker" left the council (kicked by "lead")');
+
+    for (const details of [notice, kicked]) {
+      const component = renderP2pCouncilMessage({ content: 'unused fallback', details }, { expanded: false, outputPad: 0 }, plainTheme());
+      const lines = render(component, 28);
+      expect(lines.join('\n')).toContain('council notice · steer');
+      expect(lines.join('\n')).not.toContain('unused fallback');
+      const quoted = lines.filter(line => line.startsWith('⎸'));
+      expect(quoted.length).toBeGreaterThan(1);
+      expect(quoted[0]).toContain('Member "worker"');
+      expect(quoted.at(-1)).toContain(details.event === 'joined' ? '"pi")' : '"lead")');
+      expect(lines.every(line => visibleWidth(line) <= 28)).toBe(true);
+    }
   });
 
   test('collapsed previews keep up to five lines and mark truncation', () => {

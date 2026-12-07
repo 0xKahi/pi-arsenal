@@ -1,0 +1,207 @@
+import { describe, expect, mock, spyOn, test } from 'bun:test';
+import * as childProcess from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { detectTerminalMux, type MuxType, TerminalMux } from '../../../src/extensions/p2p-council/terminal-mux.ts';
+
+function setup(stdout = '') {
+  const run = mock(async (_command: MuxType, _args: string[]) => ({ stdout }));
+  return { run, mux: new TerminalMux(run) };
+}
+
+describe('detectTerminalMux', () => {
+  test('prefers the trimmed rex block over tmux', () => {
+    expect(detectTerminalMux({ REX_BLOCK: ' rex-1 ', TMUX: '/tmp/tmux', TMUX_PANE: '%1' })).toEqual({ mux: 'rex', paneId: 'rex-1' });
+  });
+
+  test('detects tmux with or without a pane ID', () => {
+    expect(detectTerminalMux({ REX_BLOCK: ' ', TMUX: ' /tmp/tmux ', TMUX_PANE: ' %1 ' })).toEqual({ mux: 'tmux', paneId: '%1' });
+    expect(detectTerminalMux({ TMUX: '/tmp/tmux' })).toEqual({ mux: 'tmux', paneId: '' });
+    expect(detectTerminalMux({ TMUX: '/tmp/tmux', TMUX_PANE: ' ' })).toEqual({ mux: 'tmux', paneId: '' });
+  });
+
+  test('does not detect either mux from missing or blank markers', () => {
+    expect(detectTerminalMux({})).toBeUndefined();
+    expect(detectTerminalMux({ REX_BLOCK: ' ', TMUX: ' ', TMUX_PANE: '%1' })).toBeUndefined();
+  });
+});
+
+describe('computeSplitTarget', () => {
+  test('splits to the right of the caller when no spawned panes are live', () => {
+    const { mux, run } = setup();
+    expect(mux.computeSplitTarget({ callerPaneId: 'caller', liveSpawnedPaneIds: [] })).toEqual({ targetPaneId: 'caller', direction: 'right' });
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  test('splits below the last live pane after middle or tail panes are removed', () => {
+    const { mux } = setup();
+    for (const liveSpawnedPaneIds of [['first', 'middle', 'last'], ['first', 'last']]) {
+      expect(mux.computeSplitTarget({ callerPaneId: 'caller', liveSpawnedPaneIds })).toEqual({ targetPaneId: 'last', direction: 'below' });
+    }
+    expect(mux.computeSplitTarget({ callerPaneId: 'caller', liveSpawnedPaneIds: ['first'] })).toEqual({ targetPaneId: 'first', direction: 'below' });
+  });
+});
+
+test('default runner passes a 15-second timeout to execFile', async () => {
+  const execFile = spyOn(childProcess, 'execFile').mockImplementationOnce((() => {
+    throw new Error('stop before launching tmux');
+  }) as unknown as typeof childProcess.execFile);
+  try {
+    await expect(new TerminalMux().closePane({ mux: 'tmux', paneId: '%1' })).rejects.toThrow('stop before launching tmux');
+    expect(execFile).toHaveBeenCalledWith('tmux', ['kill-pane', '-t', '%1'], { timeout: 15_000 }, expect.any(Function));
+  } finally {
+    execFile.mockRestore();
+  }
+});
+
+describe('splitPane', () => {
+  test('rex passes cwd and the pane environment and parses the first block ID', async () => {
+    const { mux, run } = setup('{"block_ids":["block-2","block-3"]}\n');
+    expect(
+      await mux.splitPane({
+        mux: 'rex',
+        targetPaneId: 'block-1',
+        direction: 'right',
+        cwd: '/work dir',
+        command: ['pi', 'hello world'],
+        env: { MESSAGE: 'a b', EMPTY: '' },
+      }),
+    ).toEqual({ paneId: 'block-2' });
+    expect(run.mock.calls).toEqual([
+      [
+        'rex',
+        ['split', '-b', 'block-1', '--split=right', '--focus=false', '-c', '/work dir', '--json', '--', 'env', 'MESSAGE=a b', 'EMPTY=', 'pi', 'hello world'],
+      ],
+    ]);
+  });
+
+  test('rex omits unset options and can split below', async () => {
+    const { mux, run } = setup('{"block_ids":["block-2"]}');
+    await mux.splitPane({ mux: 'rex', targetPaneId: 'block-1', direction: 'below', command: ['pi'] });
+    expect(run.mock.calls).toEqual([['rex', ['split', '-b', 'block-1', '--split=below', '--focus=false', '--json', '--', 'pi']]]);
+  });
+
+  test('tmux passes cwd and the pane environment and trims stdout', async () => {
+    const { mux, run } = setup(' %2\n');
+    expect(
+      await mux.splitPane({
+        mux: 'tmux',
+        targetPaneId: '%1',
+        direction: 'right',
+        cwd: '/work dir',
+        command: ['pi', 'hello world'],
+        env: { MESSAGE: 'a b', EMPTY: '' },
+      }),
+    ).toEqual({ paneId: '%2' });
+    expect(run.mock.calls).toEqual([
+      [
+        'tmux',
+        ['split-window', '-h', '-d', '-t', '%1', '-P', '-F', '#{pane_id}', '-c', '/work dir', '-e', 'MESSAGE=a b', '-e', 'EMPTY=', 'pi', 'hello world'],
+      ],
+    ]);
+  });
+
+  test('tmux omits the default target and can split below', async () => {
+    const { mux, run } = setup('%2');
+    await mux.splitPane({ mux: 'tmux', targetPaneId: '', direction: 'below', command: ['pi'] });
+    expect(run.mock.calls).toEqual([['tmux', ['split-window', '-v', '-d', '-P', '-F', '#{pane_id}', 'pi']]]);
+  });
+
+  test('rex rejects malformed JSON', async () => {
+    const { mux } = setup('not JSON');
+    await expect(mux.splitPane({ mux: 'rex', targetPaneId: 'block-1', direction: 'right', command: ['pi'] })).rejects.toThrow('invalid JSON');
+  });
+
+  test.each(['null', '{}', '{"block_ids":"block-2"}', '{"block_ids":[]}', '{"block_ids":[2]}', '{"block_ids":[" ","block-2"]}'])(
+    'rex rejects missing or invalid first block ID: %s',
+    async stdout => {
+      const { mux } = setup(stdout);
+      await expect(mux.splitPane({ mux: 'rex', targetPaneId: 'block-1', direction: 'right', command: ['pi'] })).rejects.toThrow('no pane ID');
+    },
+  );
+
+  test('tmux rejects blank stdout', async () => {
+    const { mux } = setup(' \n');
+    await expect(mux.splitPane({ mux: 'tmux', targetPaneId: '%1', direction: 'right', command: ['pi'] })).rejects.toThrow('no pane ID');
+  });
+});
+
+const cases: { type: MuxType; paneId: string; closeArgs: string[]; inspectArgs: string[] }[] = [
+  { type: 'rex', paneId: 'block-1', closeArgs: ['block', 'close', 'block-1'], inspectArgs: ['block', 'inspect', 'block-1', '--json'] },
+  { type: 'tmux', paneId: '%1', closeArgs: ['kill-pane', '-t', '%1'], inspectArgs: ['display-message', '-p', '-t', '%1', '#{pane_id}'] },
+];
+
+function sendCalls(type: MuxType, paneId: string, payload: string): [MuxType, string[]][] {
+  return type === 'rex'
+    ? [['rex', ['send', '--submit', '-b', paneId, payload]]]
+    : [['tmux', ['send-keys', '-t', paneId, '-l', payload]], ['tmux', ['send-keys', '-t', paneId, 'Enter']]];
+}
+
+for (const { type, paneId, closeArgs, inspectArgs } of cases) {
+  describe(type, () => {
+    test('splitPane propagates command failures', async () => {
+      const { mux, run } = setup();
+      run.mockRejectedValueOnce(new Error('split failed'));
+      await expect(mux.splitPane({ mux: type, targetPaneId: paneId, direction: 'right', command: ['pi'] })).rejects.toThrow('split failed');
+    });
+
+    test('sendText sends single-line text up to 1500 characters inline', async () => {
+      const { mux, run } = setup();
+      const text = 'x'.repeat(1500);
+      const onSpillFile = mock();
+      await mux.sendText({ mux: type, paneId, text, onSpillFile });
+      expect(onSpillFile).not.toHaveBeenCalled();
+      expect(run.mock.calls).toEqual(sendCalls(type, paneId, text));
+    });
+
+    test.each([
+      { kind: 'multiline', text: 'first line\nsecond line' },
+      { kind: 'large', text: 'x'.repeat(1501) },
+    ])('sendText reports a private spill file for $kind text before sending', async ({ text }) => {
+      const { mux, run } = setup();
+      const spillDir = await mkdtemp(join(tmpdir(), 'terminal-mux-test-'));
+      try {
+        const onSpillFile = mock((filePath: string) => {
+          expect(readFileSync(filePath, 'utf8')).toBe(text);
+          expect(run).not.toHaveBeenCalled();
+        });
+        await mux.sendText({ mux: type, paneId, text, spillDir, onSpillFile });
+        const files = await readdir(spillDir);
+        expect(files).toHaveLength(1);
+        const [file] = files;
+        if (!file) throw new Error('Expected a spill file');
+        expect(file).toMatch(/^p2p-msg-.+\.txt$/);
+        const filePath = join(spillDir, file);
+        expect(onSpillFile.mock.calls).toEqual([[filePath]]);
+        expect(await readFile(filePath, 'utf8')).toBe(text);
+        expect((await stat(filePath)).mode & 0o777).toBe(0o600);
+        expect(run.mock.calls).toEqual(sendCalls(type, paneId, `Read and respond to the council message saved at ${filePath}`));
+      } finally {
+        await rm(spillDir, { recursive: true, force: true });
+      }
+    });
+
+    test('closePane targets the specified pane', async () => {
+      const { mux, run } = setup();
+      await mux.closePane({ mux: type, paneId });
+      expect(run.mock.calls).toEqual([[type, closeArgs]]);
+    });
+
+    test('isPaneAlive checks the specified pane and handles nonzero exit', async () => {
+      const { mux, run } = setup(type === 'rex' ? '' : ` ${paneId}\n`);
+      expect(await mux.isPaneAlive({ mux: type, paneId })).toBe(true);
+      expect(run.mock.calls).toEqual([[type, inspectArgs]]);
+      run.mockRejectedValueOnce(new Error('pane not found'));
+      expect(await mux.isPaneAlive({ mux: type, paneId })).toBe(false);
+    });
+  });
+}
+
+test('tmux isPaneAlive rejects blank output and a different pane ID', async () => {
+  for (const stdout of [' \n', '%2\n']) {
+    const { mux } = setup(stdout);
+    expect(await mux.isPaneAlive({ mux: 'tmux', paneId: '%1' })).toBe(false);
+  }
+});

@@ -32,7 +32,7 @@ const setup = (enabled: boolean, enabledRoster = true) => {
     events: { emit: (_name: string, payload: { agentName: string }) => agentNameEvents.push(payload.agentName), on: () => {} },
   } as unknown as ExtensionAPI;
   const config: ConfigProvider = {
-    getP2pCouncil: () => ({ enabled: false, layout: 'inline' }),
+    getP2pCouncil: () => ({ enabled: false, layout: 'inline', externalHarnesses: [], variants: { pi: {}, claude: {} } }),
     getTmuxPopup: () => ({ enabled: false, width: 50, height: 50, fileCommand: 'nvim' }),
     getMultiverse: () =>
       MultiverseConfigSchema.parse({

@@ -74,11 +74,19 @@ An agent's identity SHALL consist of a name, an optional description, its canoni
 
 ### Requirement: Membership and status propagation
 
-Members of a council SHALL maintain an explicit topology that identifies exactly one host connection type and zero or more client connection types, independently of whether a member is the local session. A joining client's welcome handshake SHALL explicitly identify the host and existing clients and carry their identities and statuses. A join SHALL report success only after that welcome handshake has assigned the joiner's final name and initialized its complete roster. Members SHALL subsequently receive join/leave notifications and status updates for all other members. Status updates SHALL carry the member's current activity state (idle, thinking, or the active tool name), canonical model ID, and context usage (tokens and context window), so consumers can render usage without additional queries.
+The roster SHALL identify exactly one host and classify all other members as clients, independently of local identity. WebSocket clients SHALL complete a welcome handshake with their final name and the complete roster before reporting join success, and SHALL receive subsequent membership and status updates. External Claude members SHALL appear in that roster without a WebSocket handshake, query it via MCP, and not participate in host election.
+
+#### Scenario: Status fields are sufficient to render usage
+- **WHEN** a Pi member publishes a status update
+- **THEN** it carries activity state (idle, thinking, or the active tool), canonical model ID, and context usage (tokens and context window) without requiring additional queries
 
 #### Scenario: Join visibility
-- **WHEN** a new agent joins a council with an existing host and clients
-- **THEN** existing members are notified of the new client's full identity, and the join operation completes only after the joiner knows the actual host, all existing clients, their statuses, and its final assigned name
+- **WHEN** a new WebSocket client joins a council with an existing host, WebSocket clients, and external Claude members
+- **THEN** existing WebSocket members are notified of the new client's full identity, and the join completes only after the joiner knows the actual host, all existing members and their roster statuses, and its final assigned name
+
+#### Scenario: External member becomes visible without a WebSocket handshake
+- **WHEN** the host spawns and registers a Claude member
+- **THEN** existing WebSocket members receive its identity and roster status, and the Claude member can query the roster through its authenticated MCP endpoint
 
 #### Scenario: Joining session retains client role
 - **WHEN** an agent connects as a client and receives its welcome handshake
@@ -89,8 +97,8 @@ Members of a council SHALL maintain an explicit topology that identifies exactly
 - **THEN** the join fails, the partial connection is closed, and the session does not report itself as connected
 
 #### Scenario: Status change propagates
-- **WHEN** a member's agent starts running a tool
-- **THEN** other members' view of that agent's status reflects `tool:<name>` until the state changes and associates the update with that member's canonical model ID
+- **WHEN** a Pi member's agent starts running a tool
+- **THEN** other WebSocket members' view of that agent's status reflects `tool:<name>` until the state changes and associates the update with that member's canonical model ID
 
 ### Requirement: Host-death promotion
 
@@ -147,3 +155,31 @@ The process-scoped connection SHALL allow at most one current extension runtime 
 #### Scenario: Replacement runtime never attaches
 - **WHEN** an extension runtime shuts down for replacement but no enabled replacement binds within the handoff interval
 - **THEN** the process-scoped connection closes cleanly and does not remain as a ghost host or client
+
+### Requirement: Council join and kick membership notices
+
+When any member joins a council (whether added by an agent or joined manually by a user), the council SHALL deliver a `triggerTurn: false` steer notice to all other connected members excluding the newly joined member, identifying who added it (when agent-added), its name, role, and cwd. When a member is kicked, the council SHALL deliver a `triggerTurn: false` steer notice to all remaining members excluding the kicking agent, identifying the removed member and who kicked it.
+
+#### Scenario: Agent-added member triggers join notice to other members
+- **WHEN** `agent1` adds `agent2` (role `frontend`, cwd `/app`) to a council that also contains `agent0`
+- **THEN** `agent0` and `agent1` receive a `triggerTurn: false` join notice containing `agent2`, its role, and its cwd, and `agent2` does not receive that notice
+
+#### Scenario: Manual join triggers join notice to existing members
+- **WHEN** a user manually joins a council as `helper` while `host` is connected
+- **THEN** `host` receives a `triggerTurn: false` join notice for `helper` without duplicate notifications, and `helper` does not receive it
+
+#### Scenario: Kick triggers leave notice to remaining non-kicker members
+- **WHEN** `agent1` kicks `agent2` in a council that also contains `agent0`
+- **THEN** `agent0` receives a `triggerTurn: false` kick notice stating `agent2` left and was kicked by `agent1`, while `agent1` does not receive it
+
+### Requirement: Host-routed council management RPC
+
+The council protocol SHALL support id-correlated `manage_request` and `manage_response` messages over WebSocket so any connected Pi member can delegate `add` and `kick` operations to the host. The host SHALL authenticate the requester from its registered socket identity rather than trusting a client-supplied sender field.
+
+#### Scenario: Client agent delegates add to host
+- **WHEN** a client Pi member `agent2` sends a `manage_request` to add `agent3`
+- **THEN** the host records `agent2` as the immediate parent in `agent3`'s lineage, spawns the pane, and returns the per-member result in `manage_response`
+
+#### Scenario: Host failover preserves member metadata
+- **WHEN** the host terminates and a client Pi promotes to host on the same port and token
+- **THEN** the promoted host restores external Claude members from synced metadata (`harness`, `variant`, `lineage`, `paneId`, `mux`) and continues serving their `/mcp` endpoint using credentials recovered from their MCP configs. It also restores Pi-spawned pane tracking (`paneId`, `mux`) in `spawnedPanes` so those panes remain available for layout and kick operations

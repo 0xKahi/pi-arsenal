@@ -2,7 +2,7 @@
 
 ## Architecture
 
-p2p_council creates a **hub-and-spoke WebSocket network** on `127.0.0.1` that lets multiple Pi agent sessions communicate in real time. One agent acts as the **host** (runs the WebSocket server), and others connect as **clients**. If the host disconnects, a client automatically **promotes** itself to host, preserving the council.
+p2p_council connects local Pi sessions over a **hub-and-spoke WebSocket network** on `127.0.0.1`. One Pi agent acts as the **host**, and other Pi sessions connect as clients. If the host disconnects, a Pi client can **promote** itself to host, preserving the council. The host can also manage Claude Code sessions as external members via MCP and terminal panes.
 
 ### Connection lifecycle
 
@@ -22,38 +22,104 @@ When a client detects the host has disconnected:
 2. The first client to bind the port becomes the new host.
 3. Remaining clients reconnect to the promoted host.
 
+## Configuration
+
+Set `p2p_council` in [global or trusted-project configuration](../README.md#configuration):
+
+```json
+{
+  "p2p_council": {
+    "enabled": true,
+    "layout": "inline",
+    "externalHarnesses": ["claude"],
+    "variants": {
+      "pi": {
+        "reviewer": { "provider": "anthropic", "modelId": "claude-sonnet-4", "reasoning": "high" }
+      },
+      "claude": {
+        "reviewer": { "model": "sonnet", "effort": "high" }
+      }
+    }
+  }
+}
+```
+
+- `enabled` defaults to `false`. Enable it in each Pi session that should use the council.
+- `layout` is `"inline"` (default) or `"overlay"`.
+- `externalHarnesses` defaults to `[]`. Set it to `["claude"]` to allow Claude Code. Pi is always allowed when the feature is enabled.
+- `variants.pi` maps names to Pi variants. Each needs non-empty `provider` and `modelId` strings. Optional `reasoning` is `off`, `minimal`, `low`, `medium`, `high`, or `xhigh`.
+- `variants.claude` maps names to Claude variants. `model` is an optional non-empty string; `effort` is optional and accepts `low`, `medium`, `high`, `xhigh`, or `max`.
+- Both variant maps default to `{}`. The built-in `default` variant launches a harness without model or reasoning overrides.
+
+The trusted-project config overrides only the council fields it specifies. It replaces the `externalHarnesses` array when supplied (use `[]` to turn off external harnesses). Variant maps merge separately by harness and variant name: a project can add a Pi variant without affecting global Claude variants, and a same-name project variant replaces the entire global entry for that harness rather than merging individual fields.
+
 ## Identity
 
 Each agent's identity is resolved from `<cwd>/.arsenal/p2p-role.yml`:
 
 ```yaml
 name: backend-agent
-description: Handles API and database work
+role: Handles API and database work
 ```
 
 - **name** — display name in the council roster. Falls back to `basename(cwd)`.
-- **description** — optional text shown in `p2p_ls` output and the council detail modal.
+- **role** — optional text shown in `p2p_ls` and the council detail modal. The legacy `description` key supplies the default only if `role` is absent.
 
 If the file is absent or invalid, the directory name is used as the agent name.
 
-### Choosing a name at connect time
+### Choosing a name and role at connect time
 
-The resolved name is a **default**, not a fixed identity. Both connect paths in `/p2p-council` present a member-name step immediately before registering:
+The resolved name and role are defaults, not fixed identity. Both connect paths in `/p2p-council` include a member-name step followed by an optional role step:
 
 ```
-create:  create new  →  council name  →  member name  →  host the council
-join:    council     →  detail view   →  member name  →  join the council
+create:  create new  →  council name  →  member name  →  member role  →  host the council
+join:    council     →  detail view   →  Join         →  member name  →  member role  →  join the council
 ```
 
-Both name inputs open in Vim insert mode and show a mode letter before the text (`I` for insert, `N` for normal). The member-name input is prefilled with the resolved default name, with the caret at the end. Enter confirms the name in either mode. With the default Vim bindings, press Esc once to switch to normal mode, then again to go back one step without connecting.
+The mini-vim inputs start in insert mode. Member name and role are prefilled from the resolved defaults, with the caret at the end. Enter confirms in either mode. Use Shift+Enter to add a newline in the role editor. You can submit an empty role, including by clearing the prefill. With the default Vim bindings, press Esc once to switch to normal mode, then again to go back one step without connecting.
 
 - The name must be **at least one character** and contain **no whitespace**.
 - Collisions are not checked as you type. A name already taken on the council is deduplicated by the host as usual (`fixer` → `fixer-2`).
 - The prefill is always the resolved default, never a previously assigned name, so dedupe suffixes never accumulate across connections.
-- The chosen name applies to that connection only. It is **not** written back to `p2p-role.yml`, and `description` is still read from that file.
-- Reconnection after a dropped link and promotion to host reuse the session's current name without prompting again.
+- The chosen name and role apply to that connection only and are **not** written back to `p2p-role.yml`.
+- Reconnection after a dropped link and promotion to host reuse the session's current identity without prompting again.
+
+### Pi CLI auto-join
+
+With the extension loaded and `p2p_council.enabled: true`, Pi can join a live council on startup without opening the modal:
+
+```bash
+pi --council my-council --council-member-name worker --council-member-role "Review API changes"
+```
+
+`--council` names the council. The optional `--council-member-name` and `--council-member-role` override the resolved identity (pass `--council-member-role ""` to clear the default role). A missing council results in a non-fatal warning. When launching Pi with a named variant, the host passes `provider` as `--provider`, `modelId` as `--model`, and `reasoning`, if set, as `--thinking`.
+
+## Council tools
+
+Pi council tools require `p2p_council.enabled: true` and an active council connection, joined through the modal or CLI.
+
+### Inspect the roster (`p2p_ls`)
+
+Call `p2p_ls` with no arguments. The Pi tool output includes `Your Role`, `Allowed Harnesses`, `allowed_pi_variants`, and `allowed_claude_variants` (when Claude is allowed). Each member entry shows its name, role (if set), harness, working directory (`cwd`), status, and `can_kick` from your perspective. The TUI shows a compact tree; expand it for the full output.
+
+### Manage membership (`p2p_council`)
+
+`p2p_council({ action, members })` is active only when the feature is enabled, Pi is connected, and the terminal is `rex` (detected via `$REX_BLOCK`) or `tmux` (detected via `$TMUX`). Pass `"add"` or `"kick"` as `action` and a non-empty `members` array. The host handles each batch and reports per-member outcomes, so one member's failure does not undo successful operations for others.
+
+- `action: "add"` takes `members: [{ name, harness?, role?, cwd?, variant? }]`. `harness` defaults to `"pi"`, `cwd` to the caller's working directory, and `variant` to `"default"`. The first spawned pane opens to the right of the caller. Later panes open below the most recently spawned pane that is still live in that multiplexer. If no spawned pane is live, the next one opens to the right of the caller again. For Pi, success means the new session has registered with the council.
+- `action: "kick"` takes `members: [{ name }]`, using assigned roster names. Kicking closes the target pane and removes the member. Only ancestors in the target's spawn lineage have permission (`can_kick: true` in `p2p_ls`). A grandparent can kick a grandchild even if the intermediate member leaves; a child cannot kick a parent, and manually joined members without spawn lineage cannot be kicked.
+
+### External Claude harness
+
+To add Claude Code members, allow `"claude"` in `externalHarnesses` and have the `claude` executable available in the multiplexer environment. The host serves a stateless Streamable HTTP MCP endpoint at `POST /mcp` on its loopback HTTP server. It requires a council bearer token and rejects requests with an `Origin` header.
+
+The host launches Claude with `--name`, an additive `--mcp-config` file (existing user and project MCP servers stay enabled), `--allowedTools "mcp__p2p-council__*"`, and `--append-system-prompt` with its council identity and role. A named Claude variant supplies `--model` and/or `--effort` when configured.
+
+The council MCP server offers only `p2p_ls` and `p2p_send`. Claude's MCP `p2p_send` accepts `{ to, message, triggerTurn? }`; `triggerTurn` defaults to `true` (requesting a turn on a Pi recipient once idle), and `false` delivers without starting a turn. To send to Claude, use `p2p_send`: the host submits the message to the Claude pane with `rex send` or `tmux send-keys` and includes the sender's name and a reminder to reply via MCP. Pi's steer and idle-queue semantics do not apply to pane delivery. `p2p_ask` rejects external targets. If a Claude pane exits or is kicked, the host removes the member and cleans up its temporary MCP config.
 
 ## Message delivery
+
+The Pi tool requires `p2p_send({ to, message, triggerTurn })` with an explicit boolean `triggerTurn` (`true` to request a turn once idle, `false` to deliver as a steer without starting a turn).
 
 ### Steer messages (`triggerTurn: false`)
 
@@ -62,6 +128,10 @@ Delivered immediately as a non-turn message. The recipient sees the message but 
 ### Trigger-when-idle messages (`triggerTurn: true`)
 
 Queued in an inbox and delivered as a **batch** when the recipient's agent loop is idle. Batches are capped at 20 items or 16,000 characters (whichever is hit first). If the agent is busy, delivery retries every 500ms.
+
+### Membership notices
+
+When a member joins manually or is added by an agent, or when a member is kicked, the host broadcasts a notice. Other Pi members receive it as a steer with `triggerTurn: false`, so it does not start a turn. Notices use the same quote-gutter style as peer messages and remote prompts. The joining member, or the kicked member and the agent who kicked it, do not receive that notice.
 
 ### Remote prompts (`p2p_ask`)
 
@@ -76,7 +146,7 @@ Queued in an inbox and delivered as a **batch** when the recipient's agent loop 
 }
 ```
 
-Target names must be unique within the batch (case-sensitive). A duplicate rejects the entire call before any prompt is sent. Distinct requests start concurrently, but progress and final replies always remain in request order. Each target settles independently: a busy, missing, timed-out, disconnected, or aborted request does not discard successful sibling replies.
+Target names must be unique within the batch (case-sensitive). A duplicate rejects the entire call before any prompt is sent. Distinct requests start concurrently, but progress and final replies always remain in request order. Targets must be Pi peers; external harnesses such as Claude are rejected individually. Each target settles independently, so a failed request does not discard successful sibling replies.
 
 Timeouts apply independently to each request:
 
@@ -101,7 +171,11 @@ The widget updates in real time as members join, leave, or change status.
 
 The `/p2p-council` command and its Pi Vim key event open on the **Councils** tab. It lists live councils and their connection status. Choose **create new** to name and host a council, or select a council to view its roster, join, or disconnect.
 
-Use `Tab` or `Shift+Tab` to switch between **Councils** and **Settings**. When a name field is focused, those keys stay with the input instead of switching tabs. Both tabs use the configured `p2p_council.layout`: `"inline"` (rendered in-place) or `"overlay"` (floating above content).
+The **Council Detail** view is a selectable list. Highlight **Join** or **Leave** and press Enter to act on the connection. Member rows show model, harness, working directory, connection type (host or client), and a shortened role (or `no role defined`). Highlight a member and press Enter to see their full details and role.
+
+Use `Tab` or `Shift+Tab` to switch between **Councils**, **Setup**, and **Settings**. When a name or role field is focused, those keys stay with the input instead of switching tabs. The modal uses the configured `p2p_council.layout`: `"inline"` (rendered in-place) or `"overlay"` (floating above content).
+
+**Setup** shows the terminal requirement for agent-managed membership, allowed harnesses, and configured Pi and Claude variants. Without a supported pane it reports `p2p_council: disabled (requires tmux or rex terminal)`. This does not prevent manual connections or use of the messaging tools.
 
 **Settings** shows the on-disk enabled state of `p2p_council` and the config paths. It offers only the toggle opposite to the current state: **Enable** or **Disable**.
 
@@ -120,6 +194,8 @@ Communication uses a JSON WebSocket protocol. Key message types:
 | `welcome` | host → client | Roster snapshot on join |
 | `member_joined` | host → all | New member notification |
 | `member_left` | host → all | Departure notification |
+| `membership_notice` | host → clients | Non-turn join or kick notice |
+| `manage_request` / `manage_response` | client ↔ host | Batched add/kick request and outcomes |
 | `chat` | any → any | Fire-and-forget message |
 | `prompt_request` | any → any | Start synchronous RPC |
 | `prompt_response` | any → any | Return RPC result |

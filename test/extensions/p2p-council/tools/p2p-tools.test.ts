@@ -1,14 +1,17 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DEFAULT_MAX_BYTES } from '@earendil-works/pi-coding-agent';
-import { P2pCouncilState, type P2pCouncilStateDeps } from '../../../../src/extensions/p2p-council/p2p-council-state';
-import { CouncilRegistry } from '../../../../src/extensions/p2p-council/registry.util';
-import { createP2pAskTool } from '../../../../src/extensions/p2p-council/tools/p2p-ask.tool';
-import { createP2pLsTool, P2pLsResultComponent } from '../../../../src/extensions/p2p-council/tools/p2p-ls.tool';
-import { createP2pSendTool } from '../../../../src/extensions/p2p-council/tools/p2p-send.tool';
-import { PathUtil } from '../../../../src/utils/path.util';
+import { visibleWidth } from '@earendil-works/pi-tui';
+import { P2pCouncilState, type P2pCouncilStateDeps } from '../../../../src/extensions/p2p-council/p2p-council-state.ts';
+import { CouncilRegistry } from '../../../../src/extensions/p2p-council/registry.util.ts';
+import { TerminalMux } from '../../../../src/extensions/p2p-council/terminal-mux.ts';
+import { createP2pAskTool } from '../../../../src/extensions/p2p-council/tools/p2p-ask.tool.ts';
+import { createP2pLsTool, type P2pLsDetails, P2pLsResultComponent } from '../../../../src/extensions/p2p-council/tools/p2p-ls.tool.ts';
+import { createP2pSendTool } from '../../../../src/extensions/p2p-council/tools/p2p-send.tool.ts';
+import type { P2pCouncilConfig } from '../../../../src/schemas/p2p-council.config.schema.ts';
+import { PathUtil } from '../../../../src/utils/path.util.ts';
 
 function makeDeps(overrides: Partial<P2pCouncilStateDeps> & { name: string; registry: CouncilRegistry }): P2pCouncilStateDeps {
   return {
@@ -61,7 +64,7 @@ describe('p2p-council tools', () => {
   test('p2p_send returns not-connected error when disconnected', async () => {
     const state = spawn('lonely');
     const tool = createP2pSendTool(state);
-    const result = await tool.execute('id', { to: 'nobody', message: 'hi' }, undefined, undefined, undefined as never);
+    const result = await tool.execute('id', { to: 'nobody', message: 'hi', triggerTurn: false }, undefined, undefined, undefined as never);
     expect(result.details.error).toBe('not_connected');
   });
 
@@ -71,13 +74,19 @@ describe('p2p-council tools', () => {
     const send = createP2pSendTool(() => state);
     const ls = createP2pLsTool(() => state);
 
-    const beforeActivation = await send.execute('id', { to: 'nobody', message: 'hi' }, undefined, undefined, undefined as never);
+    const beforeActivation = await send.execute('id', { to: 'nobody', message: 'hi', triggerTurn: false }, undefined, undefined, undefined as never);
     expect(beforeActivation.details.error).toBe('not_connected');
     expect((await ls.execute('id', {}, undefined, undefined, undefined as never)).details.error).toBe('not_connected');
 
     const { host, client } = await connectedPair('lazy-council');
     state = host;
-    const afterActivation = await send.execute('id', { to: client.getSelfName(), message: 'hi' }, undefined, undefined, undefined as never);
+    const afterActivation = await send.execute(
+      'id',
+      { to: client.getSelfName(), message: 'hi', triggerTurn: false },
+      undefined,
+      undefined,
+      undefined as never,
+    );
     expect(afterActivation.details.error).toBeUndefined();
     expect(afterActivation.details.to).toBe(client.getSelfName());
   });
@@ -86,21 +95,86 @@ describe('p2p-council tools', () => {
     const received: { content: string; from: string }[] = [];
     const { client } = await connectedPair('send-council', (content, from) => received.push({ content, from }));
     const tool = createP2pSendTool(client);
-    const result = await tool.execute('id', { to: 'host-a', message: 'hello' }, undefined, undefined, undefined as never);
+    const result = await tool.execute('id', { to: 'host-a', message: 'hello', triggerTurn: false }, undefined, undefined, undefined as never);
     expect(result.details.error).toBeUndefined();
     expect(result.content[0]?.type === 'text' ? result.content[0].text : '').toBe(
       'Accepted message for transport to "host-a" as a steer; no turn was requested.',
     );
     await Bun.sleep(20);
-    expect(received).toEqual([{ content: 'hello', from: 'client-a' }]);
+    expect(received).toEqual([
+      { content: expect.stringContaining('[Council notice] Member "client-a" joined'), from: 'client-a' },
+      { content: 'hello', from: 'client-a' },
+    ]);
   });
 
   test('p2p_send against an unknown target lists connected members', async () => {
     const { client } = await connectedPair('send-council-2');
     const tool = createP2pSendTool(client);
-    const result = await tool.execute('id', { to: 'ghost', message: 'hi' }, undefined, undefined, undefined as never);
+    const result = await tool.execute('id', { to: 'ghost', message: 'hi', triggerTurn: false }, undefined, undefined, undefined as never);
     expect(result.details.error).toBe('not_found');
     expect(result.content[0]?.type === 'text' ? result.content[0].text : '').toContain('host-a');
+  });
+
+  test.each(['success', 'failure', 'rejection'] as const)('p2p_send awaits external pane delivery: %s', async outcome => {
+    const host = spawn('host-a');
+    await host.createCouncil('pane-delivery');
+    const delivery = Promise.withResolvers<{ success: true } | { success: false; error: string }>();
+    spyOn(host, 'sendChat').mockReturnValue({ success: true, delivery: delivery.promise });
+
+    const tool = createP2pSendTool(host);
+    let settled = false;
+    const execution = tool
+      .execute('id', { to: 'claude-peer', message: 'review this', triggerTurn: true }, undefined, undefined, undefined as never)
+      .then(result => {
+        settled = true;
+        return result;
+      });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
+    if (outcome === 'success') delivery.resolve({ success: true });
+    if (outcome === 'failure') delivery.resolve({ success: false, error: 'Claude pane unavailable' });
+    if (outcome === 'rejection') delivery.reject(new Error('Pane cleanup failed'));
+
+    const result = await execution;
+    const text = result.content[0]?.type === 'text' ? result.content[0].text : '';
+    if (outcome === 'success') {
+      expect(result.details.error).toBeUndefined();
+      expect(text).toContain('Delivered message to "claude-peer"');
+    } else {
+      expect(result.details.error).toBe(outcome === 'failure' ? 'Claude pane unavailable' : 'delivery_failed');
+      expect(text).toContain(outcome === 'failure' ? 'Claude pane unavailable' : 'Pane cleanup failed');
+      expect(text).not.toContain('Accepted');
+    }
+  });
+
+  test('p2p_send requires explicit triggerTurn without a steer flag', async () => {
+    const { client } = await connectedPair('explicit-trigger');
+    const sendChat = spyOn(client, 'sendChat');
+    const tool = createP2pSendTool(client);
+    expect([...(tool.parameters.required ?? [])]).toEqual(['to', 'message', 'triggerTurn']);
+    expect('steer' in tool.parameters.properties).toBe(false);
+    const result = await tool.execute('id', { to: 'host-a', message: 'do work', triggerTurn: true }, undefined, undefined, undefined as never);
+    expect(sendChat).toHaveBeenCalledWith('host-a', 'do work', true);
+    expect(result.details.triggerTurn).toBe(true);
+  });
+
+  test('p2p tools provide short snippets and distinct routing guidelines', () => {
+    const source = () => undefined;
+    const ls = createP2pLsTool(source);
+    const send = createP2pSendTool(source);
+    const ask = createP2pAskTool(source);
+    for (const tool of [ls, send, ask]) {
+      expect(tool.promptSnippet).toStartWith(tool.name);
+      expect(tool.promptSnippet).not.toContain('\n');
+      expect((tool.promptSnippet ?? '').length).toBeLessThanOrEqual(120);
+      expect(tool.promptGuidelines?.length).toBeLessThanOrEqual(3);
+    }
+    expect(ls.promptSnippet).toMatch(/your role.*harnesses\/variants.*can_kick/);
+    expect(send.promptSnippet).toContain('any council peer');
+    expect(send.promptGuidelines?.join(' ')).toMatch(/triggerTurn: true.*triggerTurn: false/);
+    expect(ask.promptSnippet).toContain('idle Pi peers in parallel');
+    expect(ask.promptGuidelines?.join(' ')).toMatch(/p2p_send.*external harnesses.*one request per target/);
   });
 
   test('p2p_ask returns the remote reply on success', async () => {
@@ -177,67 +251,143 @@ describe('p2p-council tools', () => {
     expect(details.entries[0]?.error).toBe('not_connected');
   });
 
-  test('p2p_ls returns only routing-relevant fields and marks the caller', async () => {
-    const { host, client } = await connectedPair('ls-council');
-    const clientResult = await createP2pLsTool(client).execute('id', {}, undefined, undefined, undefined as never);
-    const clientText = clientResult.content[0]?.type === 'text' ? clientResult.content[0].text : '';
-    expect(clientText).toContain('host-a');
-    expect(clientText).toContain('client-a (you)');
-    expect(clientText).not.toContain('[host]');
-    expect(clientText).not.toContain('[client]');
-    expect(clientText).not.toContain('gpt-5.6-sol');
-    expect(clientText).not.toContain('%');
-    expect(clientResult.details.members).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ name: 'host-a', isSelf: false, cwd: '/tmp/host-a' }),
-        expect.objectContaining({ name: 'client-a', isSelf: true, cwd: '/tmp/client-a' }),
-      ]),
-    );
+  test('p2p_ls defaults to Pi and reports when the caller has no role', async () => {
+    const { client } = await connectedPair('ls-defaults');
+    const result = await createP2pLsTool(client).execute('id', {}, undefined, undefined, undefined as never);
+    const text = result.content[0]?.type === 'text' ? result.content[0].text : '';
+    expect(text).toContain('Connected to council "ls-defaults" (2 agents)');
+    expect(text).toContain('Your Role: (none)');
+    expect(text).toContain('Allowed Harnesses: pi\n');
+    expect(text).toContain('allowed_pi_variants: default\n');
+    expect(text).not.toContain('allowed_claude_variants');
+    expect(text).toContain('client-a (you)');
+    expect(result.details).toMatchObject({
+      councilName: 'ls-defaults',
+      selfRole: null,
+      allowedHarnesses: ['pi'],
+      allowedPiVariants: ['default'],
+      allowedClaudeVariants: [],
+    });
+  });
 
-    const hostResult = await createP2pLsTool(host).execute('id', {}, undefined, undefined, undefined as never);
-    const hostMembers = hostResult.details.members as Record<string, unknown>[];
-    expect(hostMembers).toEqual(
+  test('p2p_ls lists configured variants, member roles, and kick eligibility across lineage', async () => {
+    const host = spawn('host-a', {
+      terminalMux: {
+        computeSplitTarget: new TerminalMux().computeSplitTarget,
+        splitPane: async () => ({ paneId: '%1' }),
+        sendText: async () => {},
+        closePane: async () => {},
+        isPaneAlive: async () => true,
+      },
+      claudeReadyTimeoutMs: 0,
+      trustClaudeWorkspace: () => {},
+      resolveClaudeDefaultModel: () => ({}),
+    });
+    await host.createCouncil('ls-council', { memberRole: 'coordinator' });
+    const entry = registry.read('ls-council');
+    if (!entry) throw new Error('missing entry');
+    await spawn('child').joinCouncil(entry, { memberRole: 'builder', lineage: ['host-a'] });
+    const grandchild = await host.spawnExternalClaudeMember({
+      name: 'grandchild',
+      caller: 'child',
+      callerPaneId: '%0',
+      mux: 'tmux',
+      role: 'reviewer',
+      cwd: '/tmp/grandchild',
+    });
+    expect(grandchild.success).toBe(true);
+    await spawn('visitor').joinCouncil(entry, { lineage: ['other-agent'] });
+
+    const config: P2pCouncilConfig = {
+      enabled: true,
+      layout: 'inline',
+      externalHarnesses: [],
+      variants: {
+        pi: { fast: { provider: 'openai', modelId: 'private-model' } },
+        claude: { careful: { effort: 'high' } },
+      },
+    };
+    const tool = createP2pLsTool(host, () => config);
+    config.externalHarnesses = ['claude']; // Read the current policy at execution, not at registration.
+    const result = await tool.execute('id', {}, undefined, undefined, undefined as never);
+    const text = result.content[0]?.type === 'text' ? result.content[0].text : '';
+    expect(text).toContain('Your Role: coordinator');
+    expect(text).toContain('Allowed Harnesses: pi, claude');
+    expect(text).toContain('allowed_pi_variants: default, fast');
+    expect(text).toContain('allowed_claude_variants: default, careful');
+    expect(text).toMatch(
+      /host-a \(you\)\n    role: coordinator\n    harness: pi\n    cwd: \/tmp\/host-a\n    status: idle [^\n]+\n    can_kick: false/,
+    );
+    expect(text).toMatch(/child\n    role: builder\n    harness: pi\n    cwd: \/tmp\/child\n    status: [^\n]+\n    can_kick: true/);
+    expect(text).toMatch(/grandchild\n    role: reviewer\n    harness: claude\n    cwd: \/tmp\/grandchild\n    status: [^\n]+\n    can_kick: true/);
+    expect(text).toMatch(/visitor\n    harness: pi\n    cwd: \/tmp\/visitor\n    status: [^\n]+\n    can_kick: false/);
+    expect(text).not.toMatch(/model|context|connectionType|gpt-5\.6-sol|\[host\]|\[client\]|%/i);
+    expect(result.details).toMatchObject({
+      councilName: 'ls-council',
+      selfRole: 'coordinator',
+      allowedHarnesses: ['pi', 'claude'],
+      allowedPiVariants: ['default', 'fast'],
+      allowedClaudeVariants: ['default', 'careful'],
+    });
+    const members = (result.details as P2pLsDetails).members;
+    expect(members).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ name: 'host-a', isSelf: true }),
-        expect.objectContaining({ name: 'client-a', isSelf: false }),
+        expect.objectContaining({
+          name: 'host-a',
+          isSelf: true,
+          role: 'coordinator',
+          harness: 'pi',
+          canKick: false,
+          status: expect.stringContaining('idle'),
+        }),
+        expect.objectContaining({ name: 'child', isSelf: false, role: 'builder', harness: 'pi', canKick: true }),
+        expect.objectContaining({ name: 'grandchild', isSelf: false, role: 'reviewer', harness: 'claude', cwd: '/tmp/grandchild', canKick: true }),
+        expect.objectContaining({ name: 'visitor', isSelf: false, harness: 'pi', canKick: false }),
       ]),
     );
-    for (const member of [...(clientResult.details.members as Record<string, unknown>[]), ...hostMembers]) {
-      expect(member).not.toHaveProperty('role');
+    for (const member of members) {
       expect(member).not.toHaveProperty('connectionType');
       expect(member).not.toHaveProperty('model');
       expect(member).not.toHaveProperty('context');
     }
+
+    config.externalHarnesses = [];
+    const piOnly = await tool.execute('id', {}, undefined, undefined, undefined as never);
+    expect(piOnly.details.allowedHarnesses).toEqual(['pi']);
+    expect(piOnly.details.allowedClaudeVariants).toEqual([]);
+    expect(piOnly.content[0]?.type === 'text' ? piOnly.content[0].text : '').not.toContain('allowed_claude_variants');
   });
 
-  test('p2p_ls renders a compact member tree and reveals raw output when expanded', () => {
-    const component = new P2pLsResultComponent(
-      {
-        fg: (color, value) => `[${color}:${value}]`,
-        bold: value => `*${value}*`,
-      },
-      [
-        { name: 'agent', status: 'idle', isSelf: true },
-        { name: 'peer', status: 'thinking', isSelf: false },
+  test('p2p_ls renders a compact member tree and reveals full output when expanded', () => {
+    const theme = { fg: (_color: string, value: string) => value, bold: (value: string) => value };
+    const details: P2pLsDetails = {
+      councilName: 'example',
+      selfRole: 'lead',
+      allowedHarnesses: ['pi', 'claude'],
+      allowedPiVariants: ['default', 'fast'],
+      allowedClaudeVariants: ['default', 'careful'],
+      members: [
+        { name: 'agent', status: 'idle', isSelf: true, harness: 'pi', canKick: false, role: 'lead' },
+        { name: 'peer', status: 'thinking', isSelf: false, harness: 'claude', canKick: true, role: 'reviewer of long reports' },
       ],
-      'Connected to council "example" (2 agents):\n  • agent (you)  idle',
-      false,
-    );
-    const collapsed = component.render(120).join('\n');
-    expect(collapsed).toContain('[dim:├─ ][text:agent] [warning:(idle)] [accent:(you)]');
-    expect(collapsed).toContain('[dim:└─ ][text:peer] [warning:(thinking)]');
-    expect(collapsed).not.toContain('Connected to council');
+    };
+    const output = 'Connected to council "example" (2 agents):\nYour Role: lead\n    cwd: /tmp/agent';
+    const component = new P2pLsResultComponent(theme, details, output, false);
+    const collapsed = component.render(120);
+    expect(collapsed).toEqual([
+      'p2p_ls example (2) pi[default, fast] · claude[default, careful]',
+      '├─ agent (you) · pi · idle · lead',
+      '└─ peer · claude · thinking [can_kick] · reviewer of long reports',
+    ]);
+    const narrow = component.render(48);
+    expect(narrow).toHaveLength(3);
+    expect(narrow.every(line => visibleWidth(line) <= 48)).toBe(true);
+    expect(narrow[2]).toContain('[can_kick] · review');
+    expect(narrow[2]).not.toContain('long reports');
 
-    const expanded = new P2pLsResultComponent(
-      {
-        fg: (_color, value) => value,
-        bold: value => value,
-      },
-      [{ name: 'agent', status: 'idle', isSelf: true }],
-      'actual output',
-      true,
-    ).render(120);
-    expect(expanded).toEqual(['p2p_ls', '└─ agent (idle) (you)', '', 'actual output']);
+    const expanded = new P2pLsResultComponent(theme, details, output, true).render(120);
+    expect(expanded.slice(0, collapsed.length)).toEqual(collapsed);
+    expect(expanded.slice(collapsed.length + 1).map(line => line.slice(3)).join('\n')).toBe(output);
   });
 
   test('p2p_ls returns not-connected error when disconnected', async () => {

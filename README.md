@@ -18,7 +18,7 @@ pi-arsenal reads layered JSON configuration from the following locations:
 2. **Global configuration** at `<agent-dir>/extensions/pi-arsenal/config.json`.
 3. **Trusted project configuration** at `<project-root>/.pi/extensions/pi-arsenal/config.json`, applied only when the project is trusted.
 
-Feature objects are shallow-merged, so a project override only replaces the fields it specifies.
+Feature objects are shallow-merged, so a project override only replaces the fields it specifies. Council variant maps additionally merge by harness and variant name.
 
 ### Manage features in the TUI
 
@@ -40,11 +40,11 @@ The generated schema at `assets/config.schema.json` documents all supported conf
 
 ## `p2p_council` — Peer-to-Peer Agent Communication
 
-Connect multiple Pi agent sessions into a local council for real-time collaboration over WebSocket.
+Connect local Pi sessions for real-time collaboration. Agents in `rex` or `tmux` can add and kick members, including optional Claude Code peers that communicate through the council's MCP server.
 
 ### Requirements
 
-- Pi must be running in TUI mode for the modal and status widget (tools work in any mode).
+- Pi TUI mode is required for the modal and status widget, not for CLI auto-join or messaging.
 
 ### Configuration
 
@@ -60,17 +60,12 @@ Connect multiple Pi agent sessions into a local council for real-time collaborat
 
 - `enabled` (`boolean`, default `false`) — whether p2p_council tools and the `/p2p-council` command are active.
 - `layout` (`"inline"` | `"overlay"`, default `"inline"`) — modal presentation style.
+- `externalHarnesses` (default `[]`) — set to `["claude"]` to allow Claude Code members.
+- `variants` — optional named Pi (`provider`, `modelId`, optional `reasoning`) and Claude (`model` and `effort`, both optional) launch settings. See the [configuration reference](docs/p2p-council.md#configuration) for examples and merge rules.
 
 ### Agent Identity
 
-Create `<cwd>/.arsenal/p2p-role.yml` to set your agent's name and description:
-
-```yaml
-name: backend-agent
-description: Handles API and database work
-```
-
-Falls back to `basename(cwd)` when absent.
+Set default `name` and `role` in `<cwd>/.arsenal/p2p-role.yml` (`description` is a legacy fallback for `role`). The name defaults to `basename(cwd)`.
 
 ### Command
 
@@ -80,19 +75,20 @@ Falls back to `basename(cwd)` when absent.
 
 The extension also listens for a `pi.vimKeys.event:pi-arsenal.p2p_council` event, which external vim-key integrations can emit for quick access.
 
-The council modal opens on the council list. Its `Settings` tab offers **Enable** or **Disable** and the [same project actions as Arsenal](#manage-features-in-the-tui), for p2p council only. Changes take effect after reload and do not disconnect the current session.
+The **Councils** tab opens a selectable roster with member drill-down. Creating or joining prompts for a name and an optional role in mini-vim. **Setup** shows terminal support, allowed harnesses, and configured variants. **Settings** offers **Enable** or **Disable** and the [same project actions as Arsenal](#manage-features-in-the-tui); changes apply after reload and do not disconnect the current session.
 
 ### Tools
 
 | Tool | Description |
 |------|-------------|
-| `p2p_ls` | List all connected council members with status, description, and cwd |
-| `p2p_send(to, message, triggerTurn?)` | Fire-and-forget message to another agent. `triggerTurn: true` queues delivery until idle; `false` (default) delivers as a steer |
-| `p2p_ask(to, prompt)` | Synchronous RPC — sends a prompt to a remote agent and waits for its assistant reply |
+| `p2p_ls()` | Show your role, allowed harnesses and variants, and the roster with roles, harnesses, working directories, and kick eligibility |
+| `p2p_send({ to, message, triggerTurn?, steer? })` | Message any peer. For Pi, default to a steer or request a turn once idle. For Claude, submit the message to its pane |
+| `p2p_ask({ requests: [{ to, prompt }] })` | Ask Pi peers in parallel and wait for replies; external targets are rejected |
+| `p2p_council({ action, members })` | Batch `add` or `kick` in `rex` or `tmux`; only spawn ancestors can kick a target |
 
-Tools are only available when `enabled: true` **and** connected to a council. Connection is managed through the TUI modal.
+Pi tools require `enabled: true` and an active connection via the modal or [`--council`](docs/p2p-council.md#pi-cli-auto-join). The Claude MCP server exposes only `p2p_ls` and `p2p_send`.
 
-> ⚠️ **Security note:** The council WebSocket server binds to `127.0.0.1` with no authentication. Any local process can connect, peek, or send messages.
+> **Security:** Council endpoints bind to `127.0.0.1` and require a token. Other processes running as the same user can read the token from the council registry.
 
 > 📖 **[Full p2p_council documentation →](docs/p2p-council.md)** — architecture, protocol, message delivery, host promotion, session lifecycle, and more.
 

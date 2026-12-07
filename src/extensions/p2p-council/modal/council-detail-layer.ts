@@ -1,24 +1,37 @@
+import { dye } from '@0xkahi/cli-dye';
 import type { Theme } from '@earendil-works/pi-coding-agent';
-import { type TUI, wrapTextWithAnsi } from '@earendil-works/pi-tui';
-import type { ModalVim } from '../../../libs/mini-vim';
-import { fitLine, type Hint, type ModalLayer, type ModalTabContext, type NavigationAction } from '../../../libs/modal';
-import { FormatUtil } from '../format.util';
-import type { P2pCouncilState, P2pRosterEntry } from '../p2p-council-state';
-import type { P2pIdentity, P2pStatus } from '../protocol.types';
-import type { CouncilRegistryEntry } from '../registry.util';
-import { MemberNameLayer } from './member-name-layer';
+import type { TUI } from '@earendil-works/pi-tui';
+import type { ModalVim } from '../../../libs/mini-vim.ts';
+import {
+  BODY_INDENT,
+  fitLine,
+  type Hint,
+  type ModalLayer,
+  type ModalTabContext,
+  type NavigationAction,
+  normalizeTerminalRows,
+} from '../../../libs/modal/index.ts';
+import { FormatUtil } from '../format.util.ts';
+import type { P2pCouncilState, P2pRosterEntry } from '../p2p-council-state.ts';
+import type { CouncilRegistryEntry } from '../registry.util.ts';
+import { MemberDetailLayer } from './member-detail-layer.ts';
+import { MemberNameLayer } from './member-name-layer.ts';
+import { MemberRoleLayer } from './member-role-layer.ts';
 
 /**
  * Detail view for one council. For the currently connected council, renders the live
  * local roster; for any other council, peeks it for a read-only snapshot without
- * joining. `Enter` connects or disconnects depending on current state.
+ * joining. Select the connection action or open a member's details.
  *
- * Connecting first pushes the member-name step and joins only once a valid name is
- * submitted; disconnecting takes effect immediately with no member-name step.
+ * Connecting collects the member name and role before joining. Disconnecting is immediate.
  */
 export class CouncilDetailLayer implements ModalLayer {
-  private lines: string[] = ['Loading...'];
-  private connectedToThis = false;
+  private peekRoster: P2pRosterEntry[] = [];
+  private peekState: 'loading' | 'unreachable' | 'ready' = 'loading';
+  private selected = 0;
+  private selectedName: string | undefined;
+  private scrollOffset = 0;
+  private pageSize = 1;
   private busy = false;
   private readonly unsubscribe: () => void;
 
@@ -31,62 +44,67 @@ export class CouncilDetailLayer implements ModalLayer {
     private readonly onStateChange: () => void,
     private readonly onConnectionChange?: (connected: boolean) => void,
     private readonly tabContext?: ModalTabContext,
+    private readonly defaultRole: () => string = () => '',
   ) {
     this.unsubscribe = state.subscribe(() => tui.requestRender());
     void this.load();
   }
 
   private async load(): Promise<void> {
-    this.connectedToThis = this.state.getCouncilName() === this.entry.name && this.state.isConnected();
-    if (!this.connectedToThis) {
+    if (!this.isConnectedToThis()) {
+      this.peekState = 'loading';
+      this.peekRoster = [];
       const snapshot = await this.state.peek(this.entry);
-      if (!snapshot) {
-        this.lines = [this.theme.fg('error', 'Council is unreachable.')];
-      } else {
-        const roster: P2pRosterEntry[] = [];
+      this.peekState = snapshot ? 'ready' : 'unreachable';
+      if (snapshot) {
         if (snapshot.host) {
-          roster.push({ identity: snapshot.host, status: snapshot.statuses[snapshot.host.name], connectionType: 'host', isSelf: false });
+          this.peekRoster.push({ identity: snapshot.host, status: snapshot.statuses[snapshot.host.name], connectionType: 'host', isSelf: false });
         }
         for (const client of snapshot.clients) {
-          roster.push({ identity: client, status: snapshot.statuses[client.name], connectionType: 'client', isSelf: false });
+          this.peekRoster.push({ identity: client, status: snapshot.statuses[client.name], connectionType: 'client', isSelf: false });
         }
-        this.lines = this.rosterLines(roster);
       }
     }
     this.tui.requestRender();
   }
 
-  private rosterLines(roster: P2pRosterEntry[]): string[] {
-    const lines: string[] = [];
-    const host = roster.find(r => r.connectionType === 'host');
-    const clients = roster.filter(r => r !== host);
-
-    lines.push(this.theme.fg('accent', `Council: ${this.entry.name}`), '');
-    lines.push(this.theme.fg('toolTitle', 'Host:'));
-    if (host) lines.push(...this.renderMember(host.identity, host.status));
-    else lines.push('  (unknown)');
-    lines.push('');
-    lines.push(this.theme.fg('toolTitle', `Clients (${clients.length}):`));
-    if (clients.length === 0) lines.push('(none)');
-    for (const client of clients) lines.push(...this.renderMember(client.identity, client.status));
-
-    return lines;
+  private roster(): P2pRosterEntry[] {
+    if (!this.isConnectedToThis()) return this.peekRoster;
+    const roster = this.state.getRoster();
+    return [...roster.filter(member => member.connectionType === 'host'), ...roster.filter(member => member.connectionType === 'client')];
   }
 
-  private renderMember(identity: P2pIdentity, status: P2pStatus | undefined): string[] {
-    const model = identity.model ? `${identity.model}` : '';
-    const statusStr = status ? `${FormatUtil.formatStatus(status)}` : '';
-    const lines: string[] = [];
-    lines.push(`${this.theme.fg('mdHeading', `[${identity.name}]`)} ${this.theme.fg('dim', statusStr)}`);
-    lines.push(`model: ${this.theme.fg('syntaxString', model)}`);
-    if (identity.description) lines.push(`description: ${this.theme.fg('syntaxString', identity.description)}`);
-    if (identity.cwd) lines.push(`cwd: ${this.theme.fg('mdLinkUrl', identity.cwd)}`);
-    return lines;
+  private syncSelection(roster: P2pRosterEntry[]): void {
+    const index = roster.findIndex(member => member.identity.name === this.selectedName);
+    this.select(index >= 0 ? index + 1 : this.selected, roster);
+  }
+
+  private select(index: number, roster: P2pRosterEntry[]): void {
+    this.selected = Math.min(roster.length, Math.max(0, index));
+    this.selectedName = roster[this.selected - 1]?.identity.name;
+  }
+
+  private heading(label: string, selected: boolean): string {
+    return selected ? `${this.theme.fg('accent', '> ')}${this.theme.fg('accent', label)}` : `${BODY_INDENT}${label}`;
+  }
+
+  private renderMember({ identity, status, connectionType }: P2pRosterEntry, selected: boolean): string[] {
+    const { theme } = this;
+    const role = inlineText(identity.role ?? '');
+    const heading = this.heading(`[${inlineText(identity.name)}]`, selected);
+    return [
+      status ? `${heading} ${theme.fg('dim', FormatUtil.formatStatus(status))}` : heading,
+      `    model: ${theme.fg('syntaxString', inlineText(identity.model ?? '—'))}`,
+      `    harness: ${theme.fg('syntaxKeyword', identity.harness ?? 'pi')}`,
+      `    cwd: ${theme.fg('mdLinkUrl', inlineText(identity.cwd ?? '—'))}`,
+      `    type: ${theme.fg(connectionType === 'host' ? 'warning' : 'muted', connectionType)}`,
+      `    role: ${role ? theme.fg('text', role) : theme.fg('dim', 'no role defined')}`,
+    ];
   }
 
   public hints(): Hint[] {
     if (this.busy) return [['...', 'Working']];
-    return [['Enter', this.isConnectedToThis() ? this.theme.fg('error', 'Disconnect') : this.theme.fg('accent', 'Connect')]];
+    return [['Enter', this.selected > 0 ? 'Details' : this.isConnectedToThis() ? 'Leave' : 'Join']];
   }
 
   public handleInput(_data: string): void {
@@ -94,8 +112,39 @@ export class CouncilDetailLayer implements ModalLayer {
   }
 
   public handleNavigation(action: NavigationAction): void {
-    if (action !== 'confirm' || this.busy) return;
+    if (this.busy) return;
+    const roster = this.roster();
+    this.syncSelection(roster);
+    switch (action) {
+      case 'step-back':
+        this.select(this.selected - 1, roster);
+        return;
+      case 'step-forward':
+        this.select(this.selected + 1, roster);
+        return;
+      case 'page-back':
+        this.select(this.selected - this.pageSize, roster);
+        return;
+      case 'page-forward':
+        this.select(this.selected + this.pageSize, roster);
+        return;
+      case 'first':
+        this.select(0, roster);
+        return;
+      case 'last':
+        this.select(roster.length, roster);
+        return;
+      case 'confirm':
+        break;
+      default:
+        return;
+    }
 
+    const member = roster[this.selected - 1];
+    if (member) {
+      this.tabContext?.pushLayer(new MemberDetailLayer(this.theme, this.tui, member));
+      return;
+    }
     if (!this.isConnectedToThis()) {
       this.pushMemberNameStep();
       return;
@@ -109,20 +158,38 @@ export class CouncilDetailLayer implements ModalLayer {
   }
 
   private pushMemberNameStep(): void {
-    this.tabContext?.pushLayer(
+    const context = this.tabContext;
+    if (!context) return;
+    const { theme, tui } = this;
+    const vim = this.vim;
+    context.pushLayer(
       new MemberNameLayer(
-        this.theme,
-        this.tui,
-        this.vim,
+        theme,
+        tui,
+        vim,
         this.state.getDefaultName(),
         `Join "${this.entry.name}" as`,
-        name => this.state.joinCouncil(this.entry, name),
-        async () => {
-          this.tabContext?.popLayer();
-          this.onConnectionChange?.(true);
-          this.onStateChange();
-          await this.load();
+        async memberName => {
+          context.pushLayer(
+            new MemberRoleLayer({
+              theme,
+              tui,
+              vim,
+              defaultRole: this.defaultRole(),
+              onSubmit: memberRole => this.state.joinCouncil(this.entry, { memberName, memberRole }),
+              onCancel: context.popLayer,
+              onAccepted: () => {
+                context.popLayer();
+                context.popLayer();
+                this.onConnectionChange?.(true);
+                this.onStateChange();
+                void this.load();
+              },
+            }),
+          );
+          return { success: true };
         },
+        () => {},
       ),
     );
   }
@@ -135,13 +202,41 @@ export class CouncilDetailLayer implements ModalLayer {
   }
 
   public render(width: number, height: number | undefined): string[] {
-    const lines = this.isConnectedToThis() ? this.rosterLines(this.state.getRoster()) : this.lines;
-    const lineWidth = Math.max(1, width);
-    const rendered = lines.flatMap(line => wrapTextWithAnsi(line, lineWidth).map(wrapped => fitLine(wrapped, lineWidth)));
-    if (height === undefined) return rendered;
-    const bounded = rendered.slice(0, height);
-    while (bounded.length < height) bounded.push('');
-    return bounded;
+    const available = height ?? Math.max(1, normalizeTerminalRows(this.tui.terminal.rows) - 8);
+    if (available <= 0) return [];
+    const connected = this.isConnectedToThis();
+    const roster = this.roster();
+    this.syncSelection(roster);
+    const lines = [this.heading(connected ? '[Leave]' : '[Join]', this.selected === 0)];
+    let selectedStart = 0;
+    let selectedEnd = 1;
+    for (const [index, member] of roster.entries()) {
+      const selected = index + 1 === this.selected;
+      const block = this.renderMember(member, selected);
+      if (selected) {
+        selectedStart = lines.length;
+        selectedEnd = selectedStart + block.length;
+      }
+      lines.push(...block);
+    }
+    if (!connected && this.peekState !== 'ready') {
+      lines.push(this.peekState === 'loading' ? 'Loading...' : this.theme.fg('error', 'Council is unreachable.'));
+    }
+
+    const header = available > 1 ? [this.theme.fg('accent', `Council: ${inlineText(this.entry.name)}`)] : [];
+    const room = available - header.length;
+    const showOverflow = lines.length > room && room > 1;
+    const bodyHeight = room - Number(showOverflow);
+    this.pageSize = Math.max(1, Math.floor(bodyHeight / 6));
+    // Keep the selected heading visible and show its metadata when the viewport allows it.
+    const visibleEnd = Math.min(selectedEnd, selectedStart + bodyHeight);
+    this.scrollOffset = Math.min(selectedStart, Math.max(this.scrollOffset, visibleEnd - bodyHeight));
+    this.scrollOffset = Math.min(this.scrollOffset, Math.max(0, lines.length - bodyHeight));
+    const body = lines.slice(this.scrollOffset, this.scrollOffset + bodyHeight);
+    if (showOverflow) {
+      body.push(this.theme.fg('dim', `${BODY_INDENT}(${this.scrollOffset + 1}–${this.scrollOffset + body.length}/${lines.length})`));
+    }
+    return [...header, ...body].map(line => fitLine(line, width));
   }
 
   public dispose(): void {
@@ -151,4 +246,8 @@ export class CouncilDetailLayer implements ModalLayer {
   private isConnectedToThis(): boolean {
     return this.state.getCouncilName() === this.entry.name && this.state.isConnected();
   }
+}
+
+function inlineText(text: string): string {
+  return dye.strip(text).replace(/\s+/g, ' ').trim();
 }

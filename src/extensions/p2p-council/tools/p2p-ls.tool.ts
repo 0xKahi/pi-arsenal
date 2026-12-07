@@ -2,9 +2,12 @@ import type { AgentToolResult } from '@earendil-works/pi-agent-core';
 import type { ThemeColor, ToolDefinition } from '@earendil-works/pi-coding-agent';
 import { type Component, Container, truncateToWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui';
 import { Type } from 'typebox';
-import { FormatUtil } from '../format.util';
-import type { P2pRosterEntry } from '../p2p-council-state';
-import { notConnectedResult, type P2pStateSource, resolveState, textResult } from './tool-helpers';
+import { treeConnector, treeContinuation } from '../../../libs/tui-glyphs.ts';
+import type { P2pCouncilConfig } from '../../../schemas/p2p-council.config.schema.ts';
+import { FormatUtil } from '../format.util.ts';
+import type { P2pRosterEntry } from '../p2p-council-state.ts';
+import type { P2pHarness } from '../protocol.types.ts';
+import { notConnectedResult, type P2pStateSource, resolveState, textResult } from './tool-helpers.ts';
 
 export const P2pLsToolName = 'p2p_ls';
 
@@ -13,44 +16,60 @@ export const p2pLsSchema = Type.Object({});
 export interface P2pLsMember {
   name: string;
   isSelf: boolean;
+  harness: P2pHarness;
+  canKick: boolean;
   status?: string;
-  description?: string;
+  role?: string;
   cwd?: string;
 }
 
-export interface P2pLsDetails {
+export type P2pLsDetails = {
   councilName: string;
+  selfRole: string | null;
+  allowedHarnesses: P2pHarness[];
+  allowedPiVariants: string[];
+  allowedClaudeVariants: string[];
   members: P2pLsMember[];
-}
+};
+
+const DEFAULT_CONFIG: P2pCouncilConfig = { enabled: true, layout: 'inline', externalHarnesses: [], variants: { pi: {}, claude: {} } };
 
 type P2pLsTheme = {
   fg: (color: ThemeColor, text: string) => string;
   bold: (text: string) => string;
 };
 
-export function createP2pLsTool(source: P2pStateSource): ToolDefinition<typeof p2pLsSchema, Record<string, unknown>> {
+export function createP2pLsTool(
+  source: P2pStateSource,
+  getConfig: () => P2pCouncilConfig = () => DEFAULT_CONFIG,
+): ToolDefinition<typeof p2pLsSchema, Record<string, unknown>> {
   return {
     name: P2pLsToolName,
     label: 'p2p ls',
-    description: 'List agents connected to the current p2p communication council with routing-relevant status, description, and cwd.',
-    promptSnippet: 'p2p_ls(): list connected p2p-council agents with status, description, and cwd',
-    promptGuidelines: ['use p2p_ls to list all connected council members'],
+    description: 'List connected council members, their roles and kick eligibility, and the allowed harnesses and variants.',
+    promptSnippet: 'p2p_ls(): inspect council members, your role, allowed harnesses/variants, and can_kick permissions',
+    promptGuidelines: [
+      'use p2p_ls() to inspect all available council members, their roles, allowed harnesses and variants, and whether you can kick them (lineage includes you)',
+      'p2p_ls should be used before deciding how to add or kick council members',
+    ],
     parameters: p2pLsSchema,
     async execute(): Promise<AgentToolResult<Record<string, unknown>>> {
       const state = resolveState(source);
       if (!state?.isConnected()) return notConnectedResult();
 
-      const roster = state.getRoster();
-      const members = roster.map(entry => renderMember(entry));
-      const lines = roster.map(entry => renderLine(entry));
-
-      return textResult(
-        `Connected to council "${state.getCouncilName()}" (${roster.length} agent${roster.length === 1 ? '' : 's'}):\n${lines.join('\n')}`,
-        {
-          councilName: state.getCouncilName(),
-          members,
-        },
-      );
+      const config = getConfig();
+      const allowClaude = config.externalHarnesses.includes('claude');
+      const selfName = state.getSelfName();
+      const members = state.getRoster().map(entry => toMember(entry, selfName));
+      const details: P2pLsDetails = {
+        councilName: state.getCouncilName() ?? '',
+        selfRole: members.find(member => member.isSelf)?.role ?? null,
+        allowedHarnesses: allowClaude ? ['pi', 'claude'] : ['pi'],
+        allowedPiVariants: variantNames(config.variants.pi),
+        allowedClaudeVariants: allowClaude ? variantNames(config.variants.claude) : [],
+        members,
+      };
+      return textResult(formatOutput(details), details);
     },
     renderCall() {
       return new Container();
@@ -58,7 +77,7 @@ export function createP2pLsTool(source: P2pStateSource): ToolDefinition<typeof p
     renderResult(result, { expanded }, theme) {
       const content = result.content[0];
       const output = content?.type === 'text' ? content.text : '';
-      return new P2pLsResultComponent(theme, membersFromDetails(result.details), output, expanded);
+      return new P2pLsResultComponent(theme, readDetails(result.details), output, expanded);
     },
   };
 }
@@ -66,69 +85,105 @@ export function createP2pLsTool(source: P2pStateSource): ToolDefinition<typeof p
 export class P2pLsResultComponent implements Component {
   public constructor(
     private readonly theme: P2pLsTheme,
-    private readonly members: P2pLsMember[],
+    private readonly details: P2pLsDetails | undefined,
     private readonly output: string,
     private readonly expanded: boolean,
   ) {}
 
   public render(width: number): string[] {
     const safeWidth = Math.max(1, width);
-    const lines = [truncateToWidth(this.theme.fg('toolTitle', this.theme.bold('p2p_ls')), safeWidth, '')];
+    let header = this.theme.fg('toolTitle', this.theme.bold(P2pLsToolName));
+    if (this.details) {
+      const { councilName, members, allowedHarnesses, allowedPiVariants, allowedClaudeVariants } = this.details;
+      const summary = allowedHarnesses
+        .map(harness => `${harness}[${(harness === 'pi' ? allowedPiVariants : allowedClaudeVariants).join(', ')}]`)
+        .join(' · ');
+      header += ` ${this.theme.fg('text', councilName)} ${this.theme.fg('syntaxNumber', `(${members.length})`)} ${this.theme.fg('muted', summary)}`;
+    }
+    const lines = [truncateToWidth(header, safeWidth, '')];
 
-    if (this.members.length === 0) {
-      // A restored or failed call may not have roster details; keep its result visible.
-      lines.push(...wrapOutput(this.output, safeWidth).map(line => this.theme.fg('toolOutput', line)));
+    if (!this.details) {
+      // A restored or failed call may not have current roster details; keep its result visible.
+      lines.push(...this.renderOutput(safeWidth));
       return lines;
     }
 
-    this.members.forEach((member, index) => {
-      const connector = index === this.members.length - 1 ? '└─ ' : '├─ ';
+    const { members } = this.details;
+    members.forEach((member, index) => {
+      const connector = treeConnector(index === members.length - 1);
       let line = this.theme.fg('dim', connector) + this.theme.fg('text', member.name);
-      if (member.status) line += ` ${this.theme.fg('warning', `(${member.status})`)}`;
       if (member.isSelf) line += ` ${this.theme.fg('accent', '(you)')}`;
+      line += ` · ${this.theme.fg('muted', member.harness)} · ${this.theme.fg('warning', member.status ?? 'unknown')}`;
+      if (member.canKick) line += ` ${this.theme.fg('accent', '[can_kick]')}`;
+      if (member.role) line += ` · ${this.theme.fg('dim', member.role.replace(/[\r\n\t]/g, ' '))}`;
       lines.push(truncateToWidth(line, safeWidth, ''));
     });
 
     if (this.expanded && this.output) {
-      lines.push('');
-      lines.push(...wrapOutput(this.output, safeWidth).map(line => this.theme.fg('toolOutput', line)));
+      lines.push('', ...this.renderOutput(safeWidth, treeContinuation(true)));
     }
     return lines;
   }
 
   public invalidate(): void {}
+
+  private renderOutput(width: number, indent = ''): string[] {
+    const prefix = width > indent.length ? indent : '';
+    return this.output
+      .split('\n')
+      .flatMap(line => wrapTextWithAnsi(line, width - prefix.length))
+      .map(line => truncateToWidth(prefix + this.theme.fg('toolOutput', line), width, ''));
+  }
 }
 
-function membersFromDetails(details: unknown): P2pLsMember[] {
-  if (!details || typeof details !== 'object' || !Array.isArray((details as P2pLsDetails).members)) return [];
-  return (details as P2pLsDetails).members.filter(
-    (member): member is P2pLsMember =>
-      !!member &&
-      typeof member.name === 'string' &&
-      typeof member.isSelf === 'boolean' &&
-      (member.status === undefined || typeof member.status === 'string'),
-  );
+function readDetails(details: Record<string, unknown> | undefined): P2pLsDetails | undefined {
+  if (
+    !details ||
+    typeof details.councilName !== 'string' ||
+    !Array.isArray(details.allowedHarnesses) ||
+    !Array.isArray(details.allowedPiVariants) ||
+    !Array.isArray(details.allowedClaudeVariants) ||
+    !Array.isArray(details.members)
+  )
+    return undefined;
+  return details as P2pLsDetails;
 }
 
-function wrapOutput(output: string, width: number): string[] {
-  return output.split('\n').flatMap(line => wrapTextWithAnsi(line, width).map(wrapped => truncateToWidth(wrapped, width, '')));
+function variantNames(variants: Record<string, unknown>): string[] {
+  return [...new Set(['default', ...Object.keys(variants)])];
 }
 
-function renderMember(entry: P2pRosterEntry): P2pLsMember {
+function toMember(entry: P2pRosterEntry, selfName: string): P2pLsMember {
+  const { identity, status, isSelf } = entry;
   return {
-    name: entry.identity.name,
-    isSelf: entry.isSelf,
-    status: entry.status ? FormatUtil.formatStatus(entry.status) : undefined,
-    description: entry.identity.description,
-    cwd: entry.identity.cwd,
+    name: identity.name,
+    isSelf,
+    harness: identity.harness ?? 'pi',
+    canKick: Boolean(identity.lineage?.includes(selfName)),
+    status: status ? FormatUtil.formatStatus(status) : undefined,
+    role: identity.role,
+    cwd: identity.cwd,
   };
 }
 
-function renderLine(entry: P2pRosterEntry): string {
-  const marker = entry.isSelf ? ' (you)' : '';
-  const status = entry.status ? `  ${FormatUtil.formatStatus(entry.status)}` : '';
-  let line = `  • ${entry.identity.name}${marker}${status}`;
-  if (entry.identity.description) line += `\n    ${entry.identity.description}`;
-  if (entry.identity.cwd) line += `\n    cwd: ${entry.identity.cwd}`;
-  return line;
+function formatOutput(details: P2pLsDetails): string {
+  const { councilName, selfRole, allowedHarnesses, allowedPiVariants, allowedClaudeVariants, members } = details;
+  const lines = [
+    `Connected to council "${councilName}" (${members.length} agent${members.length === 1 ? '' : 's'}):`,
+    `Your Role: ${selfRole ?? '(none)'}`,
+    `Allowed Harnesses: ${allowedHarnesses.join(', ')}`,
+    `allowed_pi_variants: ${allowedPiVariants.join(', ')}`,
+  ];
+  if (allowedHarnesses.includes('claude')) lines.push(`allowed_claude_variants: ${allowedClaudeVariants.join(', ')}`);
+  for (const member of members) {
+    lines.push(`  • ${member.name}${member.isSelf ? ' (you)' : ''}`);
+    if (member.role) lines.push(`    role: ${member.role}`);
+    lines.push(
+      `    harness: ${member.harness}`,
+      `    cwd: ${member.cwd ?? '(unknown)'}`,
+      `    status: ${member.status ?? '(unknown)'}`,
+      `    can_kick: ${member.canKick}`,
+    );
+  }
+  return lines.join('\n');
 }

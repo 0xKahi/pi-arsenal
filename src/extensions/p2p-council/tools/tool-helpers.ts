@@ -23,7 +23,3 @@ export function notConnectedResult(): AgentToolResult<Record<string, unknown>> {
 export function memberNames(state: P2pCouncilState): string[] {
   return state.getRoster().map(entry => entry.identity.name);
 }
-
-export function truncatePreview(text: string, max = 60): string {
-  return text.length > max ? `${text.slice(0, max)}...` : text;
-}

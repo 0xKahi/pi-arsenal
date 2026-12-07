@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { ExtensionContext, KeybindingsManager, Theme } from '@earendil-works/pi-coding-agent';
 import { CURSOR_MARKER } from '@earendil-works/pi-tui';
 import { ArsenalConfigStore } from '../../../../src/extensions/arsenal/config-store';
@@ -91,7 +91,7 @@ describe('buildCouncilModalFactory', () => {
     return state;
   }
 
-  test('opens on the council list with Settings available', () => {
+  test('opens on Councils and cycles through Setup and Settings in both directions', () => {
     const state = spawn('agent-a');
     const entries: CouncilRegistryEntry[] = [
       { name: 'team-a', port: 1234, hostPid: process.pid, createdAt: new Date().toISOString(), token: 'test-token' },
@@ -104,9 +104,13 @@ describe('buildCouncilModalFactory', () => {
     expect(rendered).toContain('Current Council: (none)');
     expect(rendered).toContain('team-a');
     expect(rendered).toContain('create new');
+    expect(dialog.activeIndex).toBe(0);
     expect(dialog.activeTab.label).toBe('Councils');
-    expect(rendered).toContain('Councils  Settings');
+    expect(rendered).toContain('Councils  Setup  Settings');
 
+    dialog.handleInput('\t');
+    expect(dialog.activeTab.label).toBe('Setup');
+    expect(renderText(dialog)).toContain('Allowed harnesses: pi');
     dialog.handleInput('\t');
     expect(dialog.activeTab.label).toBe('Settings');
     const settings = renderText(dialog);
@@ -118,8 +122,12 @@ describe('buildCouncilModalFactory', () => {
     expect(settings).not.toContain('Reset project override');
     for (const label of ['Multiverse', 'Ask User', 'Tmux Popup', 'create new']) expect(settings).not.toContain(label);
 
-    dialog.handleInput('\x1b[Z');
+    dialog.handleInput('\t');
     expect(dialog.activeTab.label).toBe('Councils');
+    for (const label of ['Settings', 'Setup', 'Councils']) {
+      dialog.handleInput('\x1b[Z');
+      expect(dialog.activeTab.label).toBe(label);
+    }
   });
 
   test('tab keys go to the focused create-name view rather than switching tabs', () => {
@@ -150,7 +158,7 @@ describe('buildCouncilModalFactory', () => {
     const theme = { ...miniVimTestTheme, fg: (color: string, text: string) => (color === 'warning' ? `[warning]${text}` : text) } as Theme;
     const { dialog, tui } = makeDialog(factory, undefined, theme);
 
-    dialog.handleInput('\t');
+    dialog.selectTab(2);
     expect(renderText(dialog)).toContain('State: enabled');
     expect(renderText(dialog)).not.toContain('project override:');
     dialog.handleInput('j');
@@ -180,6 +188,10 @@ describe('buildCouncilModalFactory', () => {
     };
     expectBottomWarning(-3);
     dialog.handleInput('\x1b[Z');
+    expect(dialog.activeTab.label).toBe('Setup');
+    expectBottomWarning(-3);
+    dialog.handleInput('\x1b[Z');
+    expect(dialog.activeTab.label).toBe('Councils');
     expectBottomWarning(-3);
     dialog.handleInput('j');
     dialog.handleInput('\r');
@@ -188,7 +200,7 @@ describe('buildCouncilModalFactory', () => {
 
     dialog.dispose();
     const { dialog: reopened } = makeDialog(factory, undefined, theme);
-    reopened.handleInput('\t');
+    reopened.selectTab(2);
     expect(renderText(reopened)).not.toContain(warning);
   });
 
@@ -234,6 +246,12 @@ describe('buildCouncilModalFactory', () => {
     expect(dialog.render(60).join('\n')).toContain('agent-a');
 
     dialog.handleInput('\r');
+    await Bun.sleep(0);
+    expect(renderText(dialog)).toContain('Member Role (optional)');
+    expect(state.isConnected()).toBe(false);
+    expect(results).toEqual([]);
+
+    dialog.handleInput('\r');
     await Bun.sleep(30);
 
     expect(results).toEqual([{ action: 'close' }]);
@@ -242,7 +260,10 @@ describe('buildCouncilModalFactory', () => {
     expect(state.getSelfName()).toBe('agent-a');
   });
 
-  test('create flow hosts under a member name edited at the second step', async () => {
+  test('create prefills the role and Esc returns to the edited member name before hosting', async () => {
+    const rolePath = join(isolated.cwd, '.arsenal', 'p2p-role.yml');
+    mkdirSync(dirname(rolePath), { recursive: true });
+    writeFileSync(rolePath, 'role: inspect regressions\n');
     const state = spawn('agent-a');
     const factory = buildCouncilModalFactory(state, [], modalOptions());
     const { dialog } = makeDialog(factory);
@@ -255,10 +276,27 @@ describe('buildCouncilModalFactory', () => {
 
     for (const char of '-host') dialog.handleInput(char);
     dialog.handleInput('\r');
+    await Bun.sleep(0);
+    expect(renderText(dialog)).toContain('inspect regressions');
+    expect(state.isConnected()).toBe(false);
+    for (const key of ['\t', '\x1b[Z']) {
+      dialog.handleInput(key);
+      expect(dialog.activeTab.label).toBe('Councils');
+      expect(renderText(dialog)).toContain('Member Role (optional)');
+    }
+    dialog.handleInput('\x1b');
+    expect(renderText(dialog)).toContain('Esc Back');
+    dialog.handleInput('\x1b');
+    expect(renderText(dialog)).toContain('I agent-a-host');
+    expect(state.isConnected()).toBe(false);
+
+    dialog.handleInput('\r');
+    dialog.handleInput('\r');
     await Bun.sleep(30);
 
     expect(state.getCouncilName()).toBe('named-council');
     expect(state.getSelfName()).toBe('agent-a-host');
+    expect(state.getRoster().find(member => member.isSelf)?.identity.role).toBe('inspect regressions');
     expect(state.getDefaultName()).toBe('agent-a');
   });
 
@@ -391,8 +429,11 @@ describe('buildCouncilModalFactory', () => {
     expect(second).toContain('[accent]> [/accent][accent]team-b[/accent]');
   });
 
-  test('Settings keeps the configured layout on the same dialog', async () => {
+  test('Setup and Settings keep the configured layout on the same dialog', async () => {
     const state = spawn('agent-a');
+    const path = PathUtil.extensionConfigPath({ type: 'project', cwd: isolated.cwd });
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, JSON.stringify({ p2p_council: { externalHarnesses: ['claude'] } }));
     const options: unknown[] = [];
     const ctx = {
       cwd: isolated.cwd,
@@ -407,6 +448,11 @@ describe('buildCouncilModalFactory', () => {
             const border = options.length === 1 ? '─' : '╭';
             expect(dialog.activeTab.label).toBe('Councils');
             expect(renderText(dialog).startsWith(border)).toBe(true);
+            dialog.handleInput('\t');
+            expect(dialog.activeTab.label).toBe('Setup');
+            const setup = renderText(dialog, 100);
+            expect(setup.startsWith(border)).toBe(true);
+            expect(setup).toContain('Allowed harnesses: pi, claude');
             dialog.handleInput('\t');
             expect(dialog.activeTab.label).toBe('Settings');
             const settings = renderText(dialog, 100);
