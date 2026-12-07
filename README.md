@@ -82,11 +82,10 @@ The **Councils** tab opens a selectable roster with member drill-down. Creating 
 | Tool | Description |
 |------|-------------|
 | `p2p_ls()` | Show your role, allowed harnesses and variants, and the roster with roles, harnesses, working directories, and kick eligibility |
-| `p2p_send({ to, message, triggerTurn?, steer? })` | Message any peer. For Pi, default to a steer or request a turn once idle. For Claude, submit the message to its pane |
-| `p2p_ask({ requests: [{ to, prompt }] })` | Ask Pi peers in parallel and wait for replies; external targets are rejected |
+| `p2p_chat({ requests: [{ to, message, wait }] })` | Message peers in a batch. Use `wait: false` to queue messages for a batched turn when a Pi peer goes idle or deliver them to a Claude pane without waiting for a reply. Use `wait: true` for synchronous replies from idle Pi peers |
 | `p2p_council({ action, members })` | Batch `add` or `kick` in `rex` or `tmux`; only spawn ancestors can kick a target |
 
-Pi tools require `enabled: true` and an active connection via the modal or [`--council`](docs/p2p-council.md#pi-cli-auto-join). The Claude MCP server exposes only `p2p_ls` and `p2p_send`.
+Pi tools require `enabled: true` and an active connection via the modal or [`--council`](docs/p2p-council.md#pi-cli-auto-join). The Claude MCP server exposes only `p2p_ls` and `p2p_chat`.
 
 > **Security:** Council endpoints bind to `127.0.0.1` and require a token. Other processes running as the same user can read the token from the council registry.
 

@@ -59,12 +59,12 @@ export interface MemberLeftMsg {
   name: string;
 }
 
+/** Chat is delivered in an idle batch that triggers a turn. */
 export interface ChatMsg {
   type: 'chat';
   from: string;
   to: string;
   content: string;
-  triggerTurn: boolean;
 }
 
 export interface PromptRequestMsg {
@@ -125,8 +125,7 @@ export type P2pMessage =
   | PeekMsg
   | PeekResponseMsg
   | ManageRequestMsg
-  | ManageResponseMsg
-  | MembershipNoticeMsg;
+  | ManageResponseMsg;
 
 // Assigned names can be longer than the input limit when the host appends a deduplication suffix.
 const memberNameSchema = z.string().min(1).max(128).regex(/^\S+$/);
@@ -202,18 +201,6 @@ export const ManageResponseMsgSchema = z.object({
 });
 export type ManageResponseMsg = z.infer<typeof ManageResponseMsgSchema>;
 
-export const MembershipNoticeMsgSchema = z.object({
-  type: z.literal('membership_notice'),
-  event: z.enum(['joined', 'kicked']),
-  member: memberNameSchema,
-  actor: memberNameSchema.optional(),
-  role: roleSchema.optional(),
-  cwd: cwdSchema.optional(),
-  harness: P2pHarnessSchema.optional(),
-  excludeMember: memberNameSchema.optional(),
-});
-export type MembershipNoticeMsg = z.infer<typeof MembershipNoticeMsgSchema>;
-
 const statusesSchema = z.record(memberNameSchema, statusSchema);
 const councilNameSchema = z.string().max(256);
 export const P2pMessageSchema = z.discriminatedUnion('type', [
@@ -234,7 +221,7 @@ export const P2pMessageSchema = z.discriminatedUnion('type', [
   }),
   z.object({ type: z.literal('member_joined'), identity: P2pIdentitySchema, role: roleSchema.optional() }),
   z.object({ type: z.literal('member_left'), name: memberNameSchema }),
-  z.object({ type: z.literal('chat'), from: memberNameSchema, to: memberNameSchema, content: z.string(), triggerTurn: z.boolean() }),
+  z.object({ type: z.literal('chat'), from: memberNameSchema, to: memberNameSchema, content: z.string() }),
   z.object({ type: z.literal('prompt_request'), id: boundedString(256), from: memberNameSchema, to: memberNameSchema, prompt: z.string() }),
   z.object({
     type: z.literal('prompt_response'),
@@ -262,7 +249,6 @@ export const P2pMessageSchema = z.discriminatedUnion('type', [
   }),
   ManageRequestMsgSchema,
   ManageResponseMsgSchema,
-  MembershipNoticeMsgSchema,
 ]);
 
 export function safeParseP2pMessage(raw: string): P2pMessage | undefined {

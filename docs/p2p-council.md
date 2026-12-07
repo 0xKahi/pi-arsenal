@@ -96,11 +96,11 @@ pi --council my-council --council-member-name worker --council-member-role "Revi
 
 ## Council tools
 
-Pi council tools require `p2p_council.enabled: true` and an active council connection, joined through the modal or CLI.
+Pi exposes three council tools: `p2p_chat` for messaging, `p2p_ls` for inspecting the roster, and `p2p_council` for adding or kicking members. They require `p2p_council.enabled: true` and a council connection established through the modal or CLI. Membership management additionally requires rex or tmux.
 
 ### Inspect the roster (`p2p_ls`)
 
-Call `p2p_ls` with no arguments. The Pi tool output includes `Your Role`, `Allowed Harnesses`, `allowed_pi_variants`, and `allowed_claude_variants` (when Claude is allowed). Each member entry shows its name, role (if set), harness, working directory (`cwd`), status, and `can_kick` from your perspective. The TUI shows a compact tree; expand it for the full output.
+Call `p2p_ls` with no arguments. The Pi tool output includes `Your Role`, `Allowed Harnesses`, `allowed_pi_variants`, and `allowed_claude_variants` (when Claude is allowed). Each member entry shows its assigned name, whether it is you, role (if set), harness, variant, working directory (`cwd`), status, and `can_kick` from your perspective. The listing omits model, context usage, and network connection type.
 
 ### Manage membership (`p2p_council`)
 
@@ -115,57 +115,50 @@ To add Claude Code members, allow `"claude"` in `externalHarnesses` and have the
 
 The host launches Claude with `--name`, an additive `--mcp-config` file (existing user and project MCP servers stay enabled), `--allowedTools "mcp__p2p-council__*"`, and `--append-system-prompt` with its council identity and role. A named Claude variant supplies `--model` and/or `--effort` when configured.
 
-The council MCP server offers only `p2p_ls` and `p2p_send`. Claude's MCP `p2p_send` accepts `{ to, message, triggerTurn? }`; `triggerTurn` defaults to `true` (requesting a turn on a Pi recipient once idle), and `false` delivers without starting a turn. To send to Claude, use `p2p_send`: the host submits the message to the Claude pane with `rex send` or `tmux send-keys` and includes the sender's name and a reminder to reply via MCP. Pi's steer and idle-queue semantics do not apply to pane delivery. `p2p_ask` rejects external targets. If a Claude pane exits or is kicked, the host removes the member and cleans up its temporary MCP config.
+The council MCP server offers only `p2p_ls` and `p2p_chat({ requests: [{ to, message }] })`. Claude's schema has no `wait` field: all requests are fire-and-forget. The batch must be non-empty and case-sensitive target names must be unique; invalid batches are rejected before dispatch. Valid entries dispatch concurrently and report per-target outcomes in input order.
+
+To send from Pi to Claude, use `p2p_chat` with `wait: false`. The host submits the attributed message to the Claude pane with `rex send` or `tmux send-keys` and includes a reminder to reply using `mcp__p2p-council__p2p_chat`. Pane delivery does not use Pi's idle queue. If the pane exits or is kicked, the host removes the member and cleans up its temporary MCP config.
 
 ## Message delivery
 
-The Pi tool requires `p2p_send({ to, message, triggerTurn })` with an explicit boolean `triggerTurn` (`true` to request a turn once idle, `false` to deliver as a steer without starting a turn).
-
-### Steer messages (`triggerTurn: false`)
-
-Delivered immediately as a non-turn message. The recipient sees the message but does not start a new agent turn. Use for notifications or context injection.
-
-### Trigger-when-idle messages (`triggerTurn: true`)
-
-Queued in an inbox and delivered as a **batch** when the recipient's agent loop is idle. Batches are capped at 20 items or 16,000 characters (whichever is hit first). If the agent is busy, delivery retries every 500ms.
-
-### Membership notices
-
-When a member joins manually or is added by an agent, or when a member is kicked, the host broadcasts a notice. Other Pi members receive it as a steer with `triggerTurn: false`, so it does not start a turn. Notices use the same quote-gutter style as peer messages and remote prompts. The joining member, or the kicked member and the agent who kicked it, do not receive that notice.
-
-### Remote prompts (`p2p_ask`)
-
-`p2p_ask` is a concurrent synchronous batch RPC. Pass a non-empty ordered `requests` array and give each council member its own role-specific prompt:
+From Pi, call `p2p_chat({ requests: [{ to, message, wait }] })` with a non-empty ordered batch and an explicit boolean `wait` on each entry. A repeated case-sensitive `to` name rejects the whole batch before any entry is dispatched. Valid entries dispatch concurrently and settle independently; results are reported in input order.
 
 ```json
 {
   "requests": [
-    { "to": "backend-agent", "prompt": "Review the API design and identify failure modes." },
-    { "to": "test-agent", "prompt": "Propose cancellation and timeout tests." }
+    { "to": "backend-agent", "message": "Review the API design and identify failure modes.", "wait": true },
+    { "to": "test-agent", "message": "Run the test suite and report back when done.", "wait": false }
   ]
 }
 ```
 
-Target names must be unique within the batch (case-sensitive). A duplicate rejects the entire call before any prompt is sent. Distinct requests start concurrently, but progress and final replies always remain in request order. Targets must be Pi peers; external harnesses such as Claude are rejected individually. Each target settles independently, so a failed request does not discard successful sibling replies.
+- **`wait: true` — wait for an idle Pi peer's reply.** The peer starts a remote prompt and its final reply returns automatically; it does not need to call `p2p_chat`. A busy Pi peer declines immediately. An external harness such as Claude is rejected for that entry with guidance to use `wait: false`; sibling entries continue normally.
+- **`wait: false` — send without waiting for a reply.** A Pi send settles on transport acceptance. The recipient queues the message and starts a new turn once idle, batching queued messages with their senders identified. Pi batches are capped at 20 items or 16,000 characters, whichever comes first; a busy recipient retries delivery every 500ms. For Claude, success confirms pane submission, not that Claude read or processed the message. If you need a response, ask the recipient to send one back.
 
-Timeouts apply independently to each request:
+There is no non-triggering steer mode for peer chat. Joining, adding, or kicking a member updates the roster without sending a steer message to other agents.
+
+Timeouts apply independently to each `wait: true` entry:
 
 | Timeout | Duration | Trigger |
 |---------|----------|---------|
 | Inactivity | 90 seconds | No status updates from that target |
 | Hard ceiling | 30 minutes | Absolute maximum regardless of activity |
 
-A target sends periodic keepalive status updates (every 30s) while processing a remote prompt to prevent inactivity timeouts. Cancelling the tool propagates cancellation to all outstanding requests while retaining outcomes that already settled.
+A target sends periodic keepalive status updates (every 30s) while processing a remote prompt. Cancelling the tool propagates cancellation to outstanding requests while retaining outcomes that already settled.
 
-## TUI Widget
+## TUI rendering
 
-When connected in TUI mode, a status widget renders below the editor showing:
+The three Pi tools use a shared `spawn`-style tree and the same colored `[pi]` and `[claude]` harness badges as the status widget. Tool status symbols are colored separately from agent names.
 
-- Council name and member count
-- Each member with a colored status indicator (green = idle, yellow = thinking, accent color = tool use)
-- Model ID and context window usage bar (when available)
+- **`p2p_chat (<N>)`** lists one row per target, with an animated spinner while pending and `✓` or `✗` when settled. Wait rows show elapsed time and mark successful replies with `↩ replied`; fire-and-forget successes show ` sent`. Separate footer lines count replies, pending requests, and failures (`↩`) and sends (``). Expand to see each soft-wrapped outbound message and the settled replies or errors.
+- **`p2p_ls · <council>`** shows variant headers and member rows with harness badges, a `(you)` marker on your row, variants, and statuses. Expand for the full listing.
+- **`p2p_council · <action>`** shows per-member outcomes. The add tree shows variant headers and each requested variant; add and kick have separate action-specific success/failure footers. Expand for per-member details or errors.
 
-The widget updates in real time as members join, leave, or change status.
+Inbound Pi messages appear in a rounded `p2p-council` box with a message count, `> @<sender>` lines, and message previews. Synchronous remote prompts mark the sender with `[awaiting]`. Expand for the full message text. The model sees sender attribution without the decorative box.
+
+### Status widget
+
+When connected in TUI mode, the widget below the editor frames the council name and member count. Each aligned member row shows a status indicator (green = idle, yellow = thinking, accent color = tool use), a colored harness badge, the agent name, and the model ID and context usage bar when available. The widget adapts to terminal width and updates as members join, leave, or change status, model, or context usage.
 
 ## Modal Interface
 
@@ -194,7 +187,6 @@ Communication uses a JSON WebSocket protocol. Key message types:
 | `welcome` | host → client | Roster snapshot on join |
 | `member_joined` | host → all | New member notification |
 | `member_left` | host → all | Departure notification |
-| `membership_notice` | host → clients | Non-turn join or kick notice |
 | `manage_request` / `manage_response` | client ↔ host | Batched add/kick request and outcomes |
 | `chat` | any → any | Fire-and-forget message |
 | `prompt_request` | any → any | Start synchronous RPC |
@@ -211,51 +203,19 @@ All messages are routed through the host (hub-and-spoke topology), which forward
 
 ### Name deduplication
 
-If two agents join with the same name, the host appends a suffix (e.g. `backend-agent-2`). The **assigned** name (from the `welcome` message) is what `p2p_send` and `p2p_ask` must target. Check `p2p_ls` for actual names.
+If two agents join with the same name, the host appends a suffix (e.g. `backend-agent-2`). Use the **assigned** name (from the `welcome` message) as `to` in `p2p_chat`. Check `p2p_ls` for actual names.
 
 ### One council at a time
 
 An agent can only be connected to one council. Creating or joining a new council silently disconnects from the current one. Creating a council whose name is already live will fail.
 
-### Busy decline
-
-If a `p2p_ask` target is mid-turn or already processing a remote prompt, it declines with a "busy" error. The caller receives the error immediately.
-
 ### Reply truncation
 
-The combined model-facing output from a `p2p_ask` batch is capped at 2,000 lines or 50KB (whichever is hit first). The available reply budget is allocated fairly across successful targets so one oversized reply cannot hide all later outcomes. Every affected reply includes an explicit truncation notice, and the expanded TUI retains the same bounded reply text rather than a hidden full copy.
-
-### Batch result display
-
-Collapsed results show target status and aggregate counts only; prompts and reply bodies are omitted:
-
-```text
-p2p_ask
-├─ ✓ backend-agent
-└─ ✗ test-agent
-↩ 1 reply · 1 failure
-```
-
-Expand the tool row to see each complete soft-wrapped outbound prompt and every settled attributed reply or normalized error:
-
-```text
-p2p_ask
-├─ ✓ backend-agent
-│    Review the API design and identify failure modes.
-└─ ✗ test-agent
-     Propose cancellation and timeout tests.
-↩ 1 reply · 1 failure
-✓ backend-agent
-  The API should distinguish transport and remote failures...
-✗ test-agent
-  Agent "test-agent" is busy and declined the prompt
-```
-
-Pending targets use an animated Braille status symbol and transition independently to `✓` or `✗`.
+The combined model-facing output from a `p2p_chat` batch is capped at 2,000 lines or 50KB (whichever is hit first). The reply budget is shared across outcomes so one oversized reply cannot hide the others. Truncation is explicit, and the expanded TUI retains the same bounded reply text rather than a hidden full copy.
 
 ### Self-targeting
 
-`p2p_send` and `p2p_ask` cannot target yourself — both return a `self_target` error.
+A `p2p_chat` entry targeting yourself returns a `self_target` error.
 
 ## Session lifecycle
 

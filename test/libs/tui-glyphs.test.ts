@@ -1,16 +1,20 @@
 import { describe, expect, it } from 'bun:test';
-import type { Theme } from '@earendil-works/pi-coding-agent';
 import { buildSpawnRows, SpawnResultComponent } from '../../src/extensions/multiverse/tools/spawn/spawn-result.component.ts';
-import { P2pAskBatchResultComponent } from '../../src/extensions/p2p-council/tools/p2p-ask.tool.ts';
-import { childInteraction } from '../extensions/multiverse/interaction-fixture.ts';
+import { ChatResultComponent } from '../../src/extensions/p2p-council/tools/p2p-chat.tool.ts';
 import { SPINNER_FRAMES, SPINNER_INTERVAL_MS, spinnerFrame, STATUS_SYMBOLS, treeConnector, treeContinuation } from '../../src/libs/tui-glyphs.ts';
+import { childInteraction } from '../extensions/multiverse/interaction-fixture.ts';
 
 const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text };
 
 describe('shared TUI glyphs', () => {
   it('is the one source both tools render their symbols from', () => {
-    const ask = new P2pAskBatchResultComponent(theme as unknown as Theme, () => {});
-    ask.update({ kind: 'batch', entries: [{ to: 'alpha', state: 'success', from: 'alpha', reply: 'ok' }] }, [{ to: 'alpha', prompt: 'x' }], false);
+    const chat = new ChatResultComponent(theme, () => {});
+    chat.update(
+      { kind: 'batch', entries: [{ to: 'alpha', wait: true, harness: 'pi', state: 'success', reply: 'ok' }], omitted: 0 },
+      [{ to: 'alpha', message: 'x', wait: true }],
+      false,
+      false,
+    );
     const spawn = new SpawnResultComponent(theme, () => {});
     spawn.update({
       rows: buildSpawnRows({
@@ -26,14 +30,15 @@ describe('shared TUI glyphs', () => {
       expanded: false,
     });
 
-    const askOutput = ask.render(80).join('\n');
+    const chatOutput = chat.render(80).join('\n');
     const spawnOutput = spawn.render(80).join('\n');
+    chat.dispose();
     spawn.dispose();
 
-    expect(askOutput).toContain(treeConnector(true));
+    expect(chatOutput).toContain(treeConnector(true));
     expect(spawnOutput).toContain(treeConnector(true));
-    expect(askOutput).toContain(STATUS_SYMBOLS.success);
-    expect(askOutput).toContain(STATUS_SYMBOLS.replied);
+    expect(chatOutput).toContain(STATUS_SYMBOLS.success);
+    expect(chatOutput).toContain(STATUS_SYMBOLS.replied);
     expect(spawnOutput).toContain(STATUS_SYMBOLS.replied);
     expect(spawnOutput).toContain(STATUS_SYMBOLS.pending);
     // Neither tool declares its own frames or cadence any more.

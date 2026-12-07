@@ -1,0 +1,208 @@
+# Spec Delta
+
+## ADDED Requirements
+
+### Requirement: p2p_chat unified batched peer messaging
+
+The system SHALL provide a `p2p_chat` tool accepting a non-empty ordered `requests` array of `{ to, message, wait: boolean }` entries with unique case-sensitive `to` targets, rejecting duplicates atomically before dispatch. `wait: false` entries SHALL perform fire-and-forget delivery (idle-batched turns for Pi; pane submission for Claude). `wait: true` entries SHALL run concurrent synchronous prompt RPCs against idle Pi peers, reject external harnesses per-entry, and preserve input order.
+
+#### Scenario: Mixed batch with wait and fire-and-forget requests
+- **WHEN** `p2p_chat` is called with `{ to: "agent1", message: "Summarize auth", wait: true }` and `{ to: "agent2", message: "Run tests", wait: false }`
+- **THEN** `agent2` settles immediately upon transport acceptance or pane submission while `agent1` remains pending until its reply arrives, and final results preserve request order
+
+#### Scenario: Duplicate target rejection is atomic
+- **WHEN** two or more entries in one `p2p_chat` batch name the same case-sensitive target
+- **THEN** the tool returns a non-throwing validation error naming the duplicate target and dispatches none of the requests
+
+#### Scenario: Fire-and-forget to a busy Pi peer batches until idle
+- **WHEN** `p2p_chat` sends a `wait: false` entry to a Pi peer that is mid-turn
+- **THEN** the message is queued and delivered as a new turn once the peer becomes idle, batched with any other queued messages and textually attributed to its sender
+
+#### Scenario: Fire-and-forget to an external Claude pane
+- **WHEN** `p2p_chat` sends a `wait: false` entry targeting an external Claude member
+- **THEN** the host submits the attributed message to the Claude pane and reports confirmed pane delivery or a delivery error without claiming Claude read or processed it
+
+#### Scenario: Synchronous wait rejects external harnesses per entry
+- **WHEN** a `p2p_chat` batch includes a `wait: true` entry for an external harness member such as `"claude"` alongside a valid Pi entry
+- **THEN** the external-harness entry fails with a clear error directing the caller to use `wait: false`, while sibling Pi entries complete normally
+
+#### Scenario: Busy, missing, timed-out, or aborted wait entries
+- **WHEN** a `wait: true` entry targets a busy, missing, or disconnected peer, hits inactivity or ceiling timeout, or is aborted
+- **THEN** that entry settles with an attributed normalized error without preventing sibling entries from completing
+
+### Requirement: Unified p2p TUI tool rendering and harness badges
+
+All p2p tools (`p2p_chat`, `p2p_ls`, `p2p_council`) SHALL render in TUI mode using a unified `spawn`-style tree layout with colored harness badges (`[pi]` with `[` `#4D9ABF`, `p` `#F09082`, `i` `#F1BE58`, `]` `#4D9ABF`; `[claude]` with `#D97757`) and status symbols (`✓`, `✗`, or animated spinner) colored separately from the agent name.
+
+#### Scenario: p2p_chat live and completed rendering
+- **WHEN** `p2p_chat` executes in TUI mode with mixed `wait: true` and `wait: false` entries
+- **THEN** collapsed rendering shows `p2p_chat (<N>)`, one tree row per target with its harness badge, live or final elapsed time and `↩ replied` for `wait: true` rows, ` sent` for `wait: false` rows, and separate footer lines for reply/pending/failure (`↩`) and sent (``) counts
+- **AND** expanded rendering additionally shows each wrapped outbound message under its tree row and each settled reply or error below the footer
+
+#### Scenario: p2p_ls unified rendering
+- **WHEN** `p2p_ls` renders in TUI mode
+- **THEN** collapsed mode displays `p2p_ls · <council>`, variant header lines (`│ pi_variants: [...]` and `│ claude_variants: [...]` when Claude is enabled), and tree rows showing `<name> [<harness>] (you) · <variant> · <status>`, while expanded mode also shows the full structured text output
+
+#### Scenario: p2p_council unified add and kick rendering
+- **WHEN** `p2p_council(action: "add", ...)` or `p2p_council(action: "kick", ...)` completes in TUI mode
+- **THEN** the heading renders `p2p_council · <action>` with `<action>` in `syntaxString` color, `add` displays variant header lines, `(<variant>)` per member, and a ` <N> successful · <M> failed` footer, `kick` displays each member's `[<harness>]` badge and a ` <N> successful · <M> failed` footer, and expanded mode shows full per-member metadata or errors
+
+### Requirement: p2p_chat inbound message presentation
+
+The system SHALL represent inbound `p2p_chat` batch messages and remote prompts with structured metadata for user rendering while keeping provenance in model-facing text. The TUI SHALL render inbound `p2p_chat` messages inside a rounded border box (`╭─ p2p-council · <N> message(s) ─╮` ... `╰──╯`) with `⎸@<sender>` lines (appending `[awaiting]` for `wait: true` remote prompts) and `⎸<message>` lines without adding decorative formatting to model-facing text.
+
+#### Scenario: Triggering batch presentation
+- **WHEN** one or more queued `p2p_chat(wait: false)` peer messages trigger a turn after the recipient becomes idle
+- **THEN** the TUI renders a rounded `p2p-council` box showing the message count and each `⎸@<sender>` with its message preview (full text when expanded), and the model-facing text identifies the sender of every item
+
+#### Scenario: Remote prompt presentation
+- **WHEN** an idle member accepts a `p2p_chat(wait: true)` request
+- **THEN** the TUI renders a rounded `p2p-council` box with `⎸@<sender> [awaiting]` and the prompt content, and the model-facing text identifies the requester and notes that the final reply is returned automatically without calling `p2p_chat`
+
+## MODIFIED Requirements
+
+### Requirement: p2p_ls member listing
+
+`p2p_ls` SHALL list the connected council's name, caller role, allowed harnesses, allowed Pi/Claude variants (always including `default`), and per-member `name`, `isSelf`, `role`, `harness`, `variant`, `cwd`, `status`, and `can_kick`. Output SHALL omit model, context usage, context bars, and connection type. Its TUI renderer SHALL show a compact `spawn`-style tree with variant headers and colored harness badges when collapsed and full structured output when expanded.
+
+#### Scenario: Listing members
+- **WHEN** `p2p_ls` is called while connected to a council with `claude` enabled, configured Pi/Claude variants, and members `agent1` (self), `agent2` (added by `agent1`), and `claude-rev` (added by `agent2`)
+- **THEN** the result includes `Your Role`, `allowed harnesses: pi, claude`, `allowed_pi_variants`, `allowed_claude_variants`, and each member's `name`, `role`, `harness`, `variant`, `cwd`, and `can_kick` (`true` for `agent2` and `claude-rev`, `false` for `agent1`)
+
+#### Scenario: Listing as a client
+- **WHEN** `p2p_ls` is called by a client in a council with one host and two clients
+- **THEN** all members are listed without network connection classifications, and only the calling client is marked as the local member
+
+#### Scenario: Listing as the host
+- **WHEN** `p2p_ls` is called by the council host with connected clients
+- **THEN** all members are listed without network connection classifications, and only the calling host is marked as the local member
+
+#### Scenario: Structured member connection type
+- **WHEN** `p2p_ls` returns structured member details
+- **THEN** every member omits `connectionType`
+
+#### Scenario: Listing structured member details
+- **WHEN** `p2p_ls` returns structured member details
+- **THEN** each member exposes `name`, `isSelf`, `harness`, `canKick`, and available `variant`, `status`, `role`, and `cwd` fields, and omits `model`, `context`, and `connectionType`
+
+#### Scenario: Listing omits diagnostics
+- **WHEN** roster identities contain model and context data and network connection classifications
+- **THEN** the `p2p_ls` human-readable output contains none of those diagnostics or context progress bars
+
+#### Scenario: Collapsed and expanded tree rendering
+- **WHEN** a `p2p_ls` result is rendered in TUI mode
+- **THEN** collapsed mode displays `p2p_ls · <council>`, variant header lines, and tree rows for each member with colored harness badges, variant, and status, and expanded mode additionally displays the full structured text output
+
+### Requirement: p2p output bounds
+
+The system SHALL keep collapsed `p2p_chat` batch displays and collapsed inbound message previews bounded and SHALL bound the combined model-facing output of a `p2p_chat` batch to Pi's standard tool-output line and byte limits. Reply text retained for user-facing expanded rendering SHALL use the same bounded representation rather than preserving hidden unbounded copies. Truncation SHALL remain explicit and SHALL allocate bounded space across batch outcomes so one oversized reply does not consume the entire reply budget without representing other outcomes.
+
+#### Scenario: Long call argument in collapsed view
+- **WHEN** a `p2p_chat` request contains a long outbound message
+- **THEN** the collapsed `p2p_chat` result omits message and reply bodies entirely, and expanded mode provides the complete soft-wrapped outbound message
+
+#### Scenario: Expanded batch prompt wrapping
+- **WHEN** an expanded `p2p_chat` batch contains a message wider than the available terminal width
+- **THEN** the complete message is soft-wrapped within the available width without exceeding it
+
+#### Scenario: Oversized remote reply
+- **WHEN** one or more `wait: true` replies cause the batch's combined output to exceed Pi's standard line or byte limit
+- **THEN** the caller receives an attributed bounded representation of the batch with explicit truncation notices, other outcomes remain represented within the available budget, and no unbounded full reply is retained only in result details
+
+### Requirement: Tool activation gated on council connection
+
+`p2p_chat` and `p2p_ls` SHALL be active only while the extension is enabled and connected to a council. `p2p_council` SHALL additionally require `rex` (`$REX_BLOCK`) or `tmux` (`$TMUX`). Inactive tools SHALL be absent from the model's tool list and system prompt while remaining registered so restored history still renders them.
+
+#### Scenario: Fresh session with no council connection
+- **WHEN** a session starts with `p2p_council.enabled: true` and the process holds no council connection
+- **THEN** `p2p_chat`, `p2p_ls`, and `p2p_council` are not offered to the model and no p2p tool text appears in the system prompt
+
+#### Scenario: Connected without tmux or rex
+- **WHEN** a session is connected to a council outside both `tmux` and `rex`
+- **THEN** `p2p_chat` and `p2p_ls` are active, while `p2p_council` remains inactive and absent from the model's tool list
+
+#### Scenario: Connected inside tmux or rex
+- **WHEN** a session is connected to a council inside `tmux` or `rex`
+- **THEN** `p2p_chat`, `p2p_ls`, and `p2p_council` are all active
+
+#### Scenario: Restored history renders while tools are inactive
+- **WHEN** a session restores history containing prior `p2p_chat`, `p2p_ls`, or `p2p_council` tool calls and no council connection exists
+- **THEN** those tool calls render with their own renderers rather than Pi's fallback rendering, while the tools stay inactive
+
+#### Scenario: Disabled feature
+- **WHEN** a session starts with `p2p_council.enabled: false`
+- **THEN** all p2p tools are inactive regardless of any connection state
+
+### Requirement: Tool activation follows user connection actions
+
+Joining or creating a council (including via CLI auto-join flags) SHALL activate the eligible p2p tools (`p2p_chat`, `p2p_ls`, and `p2p_council` when in `rex`/`tmux`), and manually disconnecting from a council SHALL deactivate them. Automatic connection churn such as host-loss promotion SHALL NOT deactivate them.
+
+#### Scenario: User creates a council
+- **WHEN** the user creates a council from the `/p2p-council` modal and hosting starts successfully
+- **THEN** the eligible p2p tools become available to the model without requiring a new session
+
+#### Scenario: User joins a council
+- **WHEN** the user joins an existing council from the `/p2p-council` modal and the join succeeds
+- **THEN** the eligible p2p tools become available to the model without requiring a new session
+
+#### Scenario: User disconnects
+- **WHEN** the user disconnects from the connected council in the `/p2p-council` modal
+- **THEN** all p2p tools are withdrawn from the model and their prompt text is removed
+
+#### Scenario: Failed join leaves tools inactive
+- **WHEN** the user attempts to join a council and the connection fails
+- **THEN** the tools remain inactive
+
+#### Scenario: Host loss during promotion
+- **WHEN** a connected client loses its host and the extension is retrying the connection or promoting itself to host
+- **THEN** the tools remain active throughout, because the user did not disconnect
+
+### Requirement: Tool behavior while disconnected
+
+While the extension is active, all three tools (`p2p_chat`, `p2p_ls`, `p2p_council`) SHALL remain registered. An invocation without a connection SHALL return a non-throwing error directing the caller to `/p2p-council`, including during reconnection or promotion. Outside `rex` and `tmux`, `p2p_council` SHALL stay inactive; a restored-history invocation while connected SHALL return a non-throwing error explaining the multiplexer requirement.
+
+#### Scenario: Tool called while disconnected
+- **WHEN** `p2p_chat`, `p2p_ls`, or `p2p_council` is invoked and the session is not connected to any council
+- **THEN** the tool returns an error result indicating no council connection and referencing `/p2p-council`
+
+#### Scenario: Restored management call outside a supported multiplexer
+- **WHEN** a connected session invokes `p2p_council` from restored history outside both `rex` and `tmux`
+- **THEN** the tool returns an error explaining the multiplexer requirement without throwing or becoming active
+
+#### Scenario: Connection ends while a call is in flight
+- **WHEN** the user disconnects while a p2p tool call issued earlier in the same turn is still executing
+- **THEN** the call resolves with the no-connection error result instead of failing the turn
+
+### Requirement: p2p_council tool schema and rendering
+
+The system SHALL provide a `p2p_council` tool accepting `action: "add" | "kick"` and a non-empty `members` array, with a unified `spawn`-style TUI renderer displaying `p2p_council · <action>` (`<action>` in `syntaxString`), colored harness badges, variant headers on `add`, separate tick/name coloring, action-specific summary footers (`` for `add`, `` for `kick`), and full details when expanded.
+
+#### Scenario: Rendering add and kick results
+- **WHEN** `p2p_council(action: "add", ...)` or `p2p_council(action: "kick", ...)` completes in TUI mode
+- **THEN** the collapsed result shows `p2p_council · <action>`, variant headers for `add`, per-member tree rows with `✓` or `✗` and colored harness badges, and the action-specific footer, while expanded mode shows full per-member details or error reasons
+
+### Requirement: Concise p2p tool prompt guidelines
+
+Every p2p tool (`p2p_ls`, `p2p_chat`, `p2p_council`) SHALL define a concise single-line `promptSnippet` and short, action-oriented `promptGuidelines` (modeled on `multiverse` `spawn` tool guidelines) that state when to use each tool, key constraints (e.g., unique batch targets and `wait: true` vs `wait: false` semantics for `p2p_chat`, `wait: false`-only for external harnesses, `p2p_ls` for checking members/variants/kick permissions), and avoid redundant prose.
+
+#### Scenario: Guidelines stay concise and non-overlapping
+- **WHEN** a connected Pi session builds its system prompt with active p2p tools
+- **THEN** each active p2p tool contributes a concise `promptSnippet` and brief bulleted `promptGuidelines` consistent with `multiverse` tool conventions
+
+## REMOVED Requirements
+
+### Requirement: p2p_send fire-and-forget messaging
+**Reason**: Replaced by the unified batched `p2p_chat` tool (`wait: false`) and simplified to remove non-triggering steer sends.
+**Migration**: Use `p2p_chat({ requests: [{ to, message, wait: false }] })`.
+
+### Requirement: p2p_ask synchronous prompt RPC
+**Reason**: Replaced by the unified batched `p2p_chat` tool (`wait: true`).
+**Migration**: Use `p2p_chat({ requests: [{ to, message, wait: true }] })`.
+
+### Requirement: p2p_ask rejects external harnesses
+**Reason**: Folded into the `p2p_chat unified batched peer messaging` requirement where `wait: true` rejects external harnesses per entry and directs callers to `wait: false`.
+**Migration**: Use `p2p_chat({ requests: [{ to, message, wait: false }] })` for external harness members.
+
+### Requirement: p2p inbound message presentation
+**Reason**: Replaced by `p2p_chat inbound message presentation` after removing steer sends, `p2p_send`/`p2p_ask`, and join/kick membership notices.
+**Migration**: Inbound `p2p_chat` batch messages and remote prompts render inside the rounded `p2p-council` box without steer or membership notice blocks.

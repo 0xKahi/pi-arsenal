@@ -142,7 +142,7 @@ The process-scoped connection SHALL allow at most one current extension runtime 
 
 #### Scenario: Replacement runtime binds
 - **WHEN** a replacement enabled runtime starts while the process-scoped service is connected
-- **THEN** it becomes the sole active binding, receives queued chat messages according to their requested turn behavior, and publishes status using the replacement session's current model and context
+- **THEN** it becomes the sole active binding, receives queued chat messages via idle-batched delivery, and publishes status using the replacement session's current model and context
 
 #### Scenario: Chat arrives during runtime handoff
 - **WHEN** a council member sends chat while the connected process has no attached extension runtime during replacement
@@ -155,22 +155,6 @@ The process-scoped connection SHALL allow at most one current extension runtime 
 #### Scenario: Replacement runtime never attaches
 - **WHEN** an extension runtime shuts down for replacement but no enabled replacement binds within the handoff interval
 - **THEN** the process-scoped connection closes cleanly and does not remain as a ghost host or client
-
-### Requirement: Council join and kick membership notices
-
-When any member joins a council (whether added by an agent or joined manually by a user), the council SHALL deliver a `triggerTurn: false` steer notice to all other connected members excluding the newly joined member, identifying who added it (when agent-added), its name, role, and cwd. When a member is kicked, the council SHALL deliver a `triggerTurn: false` steer notice to all remaining members excluding the kicking agent, identifying the removed member and who kicked it.
-
-#### Scenario: Agent-added member triggers join notice to other members
-- **WHEN** `agent1` adds `agent2` (role `frontend`, cwd `/app`) to a council that also contains `agent0`
-- **THEN** `agent0` and `agent1` receive a `triggerTurn: false` join notice containing `agent2`, its role, and its cwd, and `agent2` does not receive that notice
-
-#### Scenario: Manual join triggers join notice to existing members
-- **WHEN** a user manually joins a council as `helper` while `host` is connected
-- **THEN** `host` receives a `triggerTurn: false` join notice for `helper` without duplicate notifications, and `helper` does not receive it
-
-#### Scenario: Kick triggers leave notice to remaining non-kicker members
-- **WHEN** `agent1` kicks `agent2` in a council that also contains `agent0`
-- **THEN** `agent0` receives a `triggerTurn: false` kick notice stating `agent2` left and was kicked by `agent1`, while `agent1` does not receive it
 
 ### Requirement: Host-routed council management RPC
 

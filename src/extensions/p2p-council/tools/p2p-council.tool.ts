@@ -4,6 +4,7 @@ import { type Component, Container, truncateToWidth, wrapTextWithAnsi } from '@e
 import { Type } from 'typebox';
 import { STATUS_SYMBOLS, treeConnector, treeContinuation } from '../../../libs/tui-glyphs.ts';
 import type { P2pCouncilConfig } from '../../../schemas/p2p-council.config.schema.ts';
+import { formatHarnessBadge } from '../format.util.ts';
 import type { ManageMembersRequest } from '../p2p-council-state.ts';
 import type { ManageMemberResult } from '../protocol.types.ts';
 import { type DetectedMux, detectTerminalMux } from '../terminal-mux.ts';
@@ -25,7 +26,12 @@ export const p2pCouncilSchema = Type.Object({
   ),
 });
 
-type P2pCouncilDetails = { action: ManageMembersRequest['action']; results: ManageMemberResult[] };
+type P2pCouncilDetails = {
+  action: ManageMembersRequest['action'];
+  results: ManageMemberResult[];
+  allowedPiVariants?: string[];
+  allowedClaudeVariants?: string[];
+};
 type P2pCouncilTheme = { fg: (color: ThemeColor, text: string) => string; bold: (text: string) => string };
 
 export function createP2pCouncilTool(
@@ -36,11 +42,11 @@ export function createP2pCouncilTool(
     name: P2pCouncilToolName,
     label: 'P2P Council',
     description: 'Add or kick council members in terminal panes.',
-    promptSnippet: 'p2p_council({action, members}): add or kick Pi or external-harness council members in terminal panes',
+    promptSnippet: 'p2p_council({action, members[]}): add or kick council members in a batch',
     promptGuidelines: [
-      'use p2p_council(action: "add", members: []) to add council members and set their roles, cwd, harness, and variants, batch multiple members in 1 call',
-      'use p2p_council(action: "kick", members: []) to kick council members, batch multiple members in 1 call',
-      'p2p_council members default to caller cwd, harness "pi", and variant "default" unless specified',
+      'Use p2p_council(action: "add", members: [...]) to add council members with optional role, cwd, harness, and variant; batch multiple members in one call.',
+      'Use p2p_council(action: "kick", members: [...]) to remove members where `can_kick` is true (see p2p_ls); batch multiple members in one call.',
+      'Added members default to caller cwd, harness "pi", and variant "default" unless specified.',
     ],
     parameters: p2pCouncilSchema,
     async execute(_toolCallId, { action, members }) {
@@ -51,8 +57,13 @@ export function createP2pCouncilTool(
       if (!detectedMux) return textResult('Managing council members requires a tmux or rex terminal.', { error: 'mux_required' });
 
       const request: ManageMembersRequest = action === 'add' ? { action, members } : { action, members: members.map(({ name }) => ({ name })) };
-      const { results } = await state.manageMembers(request, { config: getConfig?.(), detectedMux });
-      const details = { action, results };
+      const config = getConfig?.();
+      const { results } = await state.manageMembers(request, { config, detectedMux });
+      const details: P2pCouncilDetails = { action, results };
+      if (action === 'add') {
+        details.allowedPiVariants = variantNames(config?.variants.pi);
+        if (config?.externalHarnesses.includes('claude')) details.allowedClaudeVariants = variantNames(config.variants.claude);
+      }
       return textResult([summarize(details), ...results.map(memberSummary)].join('\n'), details);
     },
     renderCall() {
@@ -68,6 +79,10 @@ export function createP2pCouncilTool(
 function summarize({ action, results }: P2pCouncilDetails): string {
   const succeeded = results.filter(result => result.ok).length;
   return `${action} · ${succeeded} succeeded / ${results.length - succeeded} failed`;
+}
+
+function variantNames(variants: Record<string, unknown> = {}): string[] {
+  return [...new Set(['default', ...Object.keys(variants)])];
 }
 
 function singleLine(value: string): string {
@@ -88,6 +103,9 @@ function memberSummary(member: ManageMemberResult): string {
 function readDetails(details: Record<string, unknown> | undefined): P2pCouncilDetails | undefined {
   if (
     (details?.action !== 'add' && details?.action !== 'kick') ||
+    ![details.allowedPiVariants, details.allowedClaudeVariants].every(
+      variants => variants === undefined || (Array.isArray(variants) && variants.every(variant => typeof variant === 'string')),
+    ) ||
     !Array.isArray(details.results) ||
     !details.results.every(
       member =>
@@ -117,13 +135,22 @@ export class P2pCouncilResultComponent implements Component {
     const title = this.theme.fg('toolTitle', this.theme.bold(P2pCouncilToolName));
     if (!this.details) return [truncateToWidth(title, safeWidth, ''), ...this.wrapDetail(this.output, '', safeWidth)];
 
-    const header = title + this.theme.fg('muted', ` · ${summarize(this.details)}`);
+    const { action, results, allowedPiVariants = ['default'], allowedClaudeVariants } = this.details;
+    const header = title + this.theme.fg('muted', ' · ') + this.theme.fg('syntaxString', action);
     const lines = [truncateToWidth(header, safeWidth, '')];
-    const { results } = this.details;
+    if (action === 'add') {
+      const variantLine = (label: string, variants: string[]) =>
+        truncateToWidth(this.theme.fg('dim', `│ ${label}: [${variants.map(singleLine).join(', ')}]`), safeWidth, '');
+      lines.push(variantLine('pi_variants', allowedPiVariants));
+      if (allowedClaudeVariants) lines.push(variantLine('claude_variants', allowedClaudeVariants));
+    }
     results.forEach((member, index) => {
       const isLast = index === results.length - 1;
-      const row = this.expanded ? `${member.ok ? STATUS_SYMBOLS.success : STATUS_SYMBOLS.failure} ${singleLine(member.name)}` : memberSummary(member);
-      lines.push(truncateToWidth(this.theme.fg('dim', treeConnector(isLast)) + this.theme.fg(member.ok ? 'success' : 'error', row), safeWidth, ''));
+      const icon = this.theme.fg(member.ok ? 'success' : 'error', member.ok ? STATUS_SYMBOLS.success : STATUS_SYMBOLS.failure);
+      const name = this.theme.fg('text', singleLine(member.name));
+      const badge = formatHarnessBadge(singleLine(member.harness ?? 'pi'));
+      const variant = action === 'add' ? ` ${this.theme.fg('muted', `(${singleLine(member.variant ?? 'default')})`)}` : '';
+      lines.push(truncateToWidth(`${this.theme.fg('dim', treeConnector(isLast))}${icon} ${name} ${badge}${variant}`, safeWidth, ''));
       if (!this.expanded) return;
 
       const fields = member.ok
@@ -139,6 +166,9 @@ export class P2pCouncilResultComponent implements Component {
         if (value !== undefined) lines.push(...this.wrapDetail(`${key}: ${value}`, treeContinuation(isLast), safeWidth));
       }
     });
+    const succeeded = results.filter(result => result.ok).length;
+    const footer = `${action === 'add' ? '' : ''} ${succeeded} successful · ${results.length - succeeded} failed`;
+    lines.push(truncateToWidth(this.theme.fg('muted', footer), safeWidth, ''));
     return lines;
   }
 

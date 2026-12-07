@@ -2,7 +2,32 @@ import { dye } from '@0xkahi/cli-dye';
 import { COMMON_COLORS } from '../../constants';
 import type { P2pContextSnapshot, P2pStatus } from './protocol.types';
 
+export function formatHarnessBadge(harness = 'pi'): string {
+  if (harness === 'pi') {
+    return (
+      dye.colorize('[', { fg: dye.hex('#4D9ABF') }) +
+      dye.colorize('p', { fg: dye.hex('#F09082') }) +
+      dye.colorize('i', { fg: dye.hex('#F1BE58') }) +
+      dye.colorize(']', { fg: dye.hex('#4D9ABF') })
+    );
+  }
+  if (harness === 'claude') return dye.colorize('[claude]', { fg: dye.hex('#D97757') });
+  return `[${harness}]`;
+}
+
+/** Match the elapsed-time display used by Multiverse spawn. */
+export function formatElapsed(ms: number): string {
+  const seconds = Math.max(0, ms) / 1000;
+  if (seconds < 59.95) return `${seconds.toFixed(1)}s`;
+  const totalSeconds = seconds < 60 ? 60 : Math.floor(seconds);
+  const minutes = Math.floor(totalSeconds / 60);
+  return `${minutes}m${String(totalSeconds % 60).padStart(2, '0')}s`;
+}
+
 export class FormatUtil {
+  static formatHarnessBadge = formatHarnessBadge;
+  static formatElapsed = formatElapsed;
+
   static formatDuration(since: number, now: number = Date.now()): string {
     const sec = Math.floor((now - since) / 1000);
     if (sec < 60) return `${sec}s`;

@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { join } from 'node:path';
+import { dye } from '@0xkahi/cli-dye';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import type { ConfigProvider } from '../../../src/config/config-loader.ts';
 import { activateP2pCouncil, registerP2pCouncil } from '../../../src/extensions/p2p-council/p2p-council.extension.ts';
 import { resetP2pCouncilService, resolveP2pCouncilService } from '../../../src/extensions/p2p-council/p2p-council-service.ts';
 import { P2pCouncilState, type P2pCouncilStateDeps } from '../../../src/extensions/p2p-council/p2p-council-state.ts';
 import { CouncilRegistry } from '../../../src/extensions/p2p-council/registry.util.ts';
+import type { createP2pChatTool } from '../../../src/extensions/p2p-council/tools/p2p-chat.tool.ts';
 import type { createP2pCouncilTool } from '../../../src/extensions/p2p-council/tools/p2p-council.tool.ts';
 import type { createP2pLsTool } from '../../../src/extensions/p2p-council/tools/p2p-ls.tool.ts';
 import { createFakeVimTui, miniVimTestTheme, withIsolatedVimConfig } from '../../libs/mini-vim-test-support.ts';
@@ -122,7 +124,6 @@ function makeStateDeps(name: string, registry: CouncilRegistry): P2pCouncilState
     getContextSnapshot: () => undefined,
     isIdle: () => true,
     deliverBatch: () => {},
-    deliverSteer: () => {},
     runRemotePrompt: () => {},
     notify: () => {},
     onChange: () => {},
@@ -210,7 +211,7 @@ describe('registerP2pCouncil lazy activation', () => {
         mux: 'tmux',
         variant: 'fast',
       });
-      expect(runtime.getActiveTools()).toEqual(['read', 'bash', 'p2p_send', 'p2p_ask', 'p2p_ls', 'p2p_council']);
+      expect(runtime.getActiveTools()).toEqual(['read', 'bash', 'p2p_chat', 'p2p_ls', 'p2p_council']);
     } finally {
       host.dispose();
       for (const [name, value] of previousEnv) {
@@ -245,7 +246,7 @@ describe('registerP2pCouncil lazy activation', () => {
 
   it('warns for a missing auto-join council and does not retry after reload', async () => {
     mockConfig(true);
-    const runtime = makePi(['read', 'bash', 'p2p_send'], { council: 'missing-council' });
+    const runtime = makePi(['read', 'bash', 'p2p_chat'], { council: 'missing-council' });
     const notifyCalls: { message: string; type?: string }[] = [];
     const ctx = makeCtx(cwd, { notifyCalls });
     registerP2pCouncil(runtime.pi, { config });
@@ -273,15 +274,30 @@ describe('registerP2pCouncil lazy activation', () => {
 
     sessionStartHandlers[0]?.({ type: 'session_start', reason: 'startup' }, makeCtx(cwd));
     // Definitions and renderers stay registered so restored history renders correctly...
-    expect(registerToolCalls).toHaveLength(4);
-    const tool = (registerToolCalls as ReturnType<typeof createP2pCouncilTool>[]).find(tool => tool.name === 'p2p_council');
-    const restored = tool?.renderResult?.(
+    expect(registerToolCalls.map(tool => (tool as { name: string }).name)).toEqual(['p2p_chat', 'p2p_ls', 'p2p_council']);
+    const council = (registerToolCalls as ReturnType<typeof createP2pCouncilTool>[]).find(tool => tool.name === 'p2p_council');
+    const restoredCouncil = council?.renderResult?.(
       { content: [{ type: 'text', text: 'saved output' }], details: { action: 'kick', results: [{ name: 'former-peer', ok: true }] } },
       { expanded: false, isPartial: false },
       miniVimTestTheme,
       undefined as never,
     );
-    expect(restored?.render(80)).toEqual(['p2p_council · kick · 1 succeeded / 0 failed', '└─ ✓ former-peer']);
+    expect(restoredCouncil?.render(80).map(line => dye.strip(line))).toEqual([
+      'p2p_council · kick',
+      '└─ ✓ former-peer [pi]',
+      ' 1 successful · 0 failed',
+    ]);
+    const chat = (registerToolCalls as ReturnType<typeof createP2pChatTool>[]).find(tool => tool.name === 'p2p_chat');
+    const restoredChat = chat?.renderResult?.(
+      {
+        content: [{ type: 'text', text: 'saved output' }],
+        details: { kind: 'batch', entries: [{ to: 'former-peer', state: 'success', wait: false, harness: 'pi', delivery: 'sent' }], omitted: 0 },
+      },
+      { expanded: false, isPartial: false },
+      miniVimTestTheme,
+      undefined as never,
+    );
+    expect(restoredChat?.render(80).map(line => dye.strip(line))).toEqual(['p2p_chat (1)', '└─ ✓ former-peer [pi] ·  sent', ' 1 sent']);
     expect(registerMessageRendererCalls).toHaveLength(1);
     // ...but the model never sees the tools, and nothing is activated.
     expect(getActiveTools()).toEqual(['read', 'bash']);
@@ -293,7 +309,7 @@ describe('registerP2pCouncil lazy activation', () => {
   it('removes Pi-preactivated p2p tools inside rex without a connection', async () => {
     mockConfig(true);
     process.env.REX_BLOCK = 'block-1';
-    const runtime = makePi(['read', 'bash', 'p2p_send', 'p2p_ask', 'p2p_ls', 'p2p_council']);
+    const runtime = makePi(['read', 'bash', 'p2p_chat', 'p2p_ls', 'p2p_council']);
     registerP2pCouncil(runtime.pi, { config });
 
     await runtime.emitSessionStart(makeCtx(cwd));
@@ -311,11 +327,11 @@ describe('registerP2pCouncil lazy activation', () => {
     oldRuntime.sessionShutdownHandlers[0]?.({ type: 'session_shutdown', reason: 'reload' }, oldCtx);
 
     // Reconcile a same-size swap: discard management outside a mux and add missing p2p_ls.
-    const replacement = makePi(['read', 'bash', 'p2p_send', 'p2p_ask', 'p2p_council']);
+    const replacement = makePi(['read', 'bash', 'p2p_chat', 'p2p_council']);
     registerP2pCouncil(replacement.pi, { config });
     await replacement.emitSessionStart(makeCtx(cwd), 'reload');
 
-    expect(replacement.getActiveTools()).toEqual(['read', 'bash', 'p2p_send', 'p2p_ask', 'p2p_ls']);
+    expect(replacement.getActiveTools()).toEqual(['read', 'bash', 'p2p_chat', 'p2p_ls']);
   });
 
   it.each(['rex', 'tmux'] as const)('activates management while connected inside %s', async mux => {
@@ -331,11 +347,11 @@ describe('registerP2pCouncil lazy activation', () => {
     if (mux === 'rex') process.env.REX_BLOCK = 'block-1';
     else Object.assign(process.env, { TMUX: 'mux-server', TMUX_PANE: '%42' });
     await runtime.emitSessionStart(ctx, 'resume');
-    expect(runtime.getActiveTools()).toEqual(['read', 'bash', 'p2p_send', 'p2p_ask', 'p2p_ls', 'p2p_council']);
+    expect(runtime.getActiveTools()).toEqual(['read', 'bash', 'p2p_chat', 'p2p_ls', 'p2p_council']);
 
     for (const key of muxEnvKeys) delete process.env[key];
     await runtime.emitSessionStart(ctx, 'resume');
-    expect(runtime.getActiveTools()).toEqual(['read', 'bash', 'p2p_send', 'p2p_ask', 'p2p_ls']);
+    expect(runtime.getActiveTools()).toEqual(['read', 'bash', 'p2p_chat', 'p2p_ls']);
   });
 
   it('uses the replacement config for p2p_ls and client-routed management on a preserved host', async () => {
@@ -374,7 +390,7 @@ describe('registerP2pCouncil lazy activation', () => {
 
   it('reconciles the connection gate on subsequent session_start events', async () => {
     mockConfig(true);
-    const runtime = makePi(['read', 'bash', 'p2p_send', 'p2p_ask', 'p2p_ls']);
+    const runtime = makePi(['read', 'bash', 'p2p_chat', 'p2p_ls']);
     registerP2pCouncil(runtime.pi, { config });
 
     // First startup is disconnected: the immediate reconcile strips Pi's preactivated tools.
@@ -387,7 +403,7 @@ describe('registerP2pCouncil lazy activation', () => {
     if (!state) throw new Error('missing p2p service');
     await state.createCouncil('subsequent-startup-council');
     await runtime.emitSessionStart(makeCtx(cwd));
-    expect(runtime.getActiveTools()).toEqual(['read', 'bash', 'p2p_send', 'p2p_ask', 'p2p_ls']);
+    expect(runtime.getActiveTools()).toEqual(['read', 'bash', 'p2p_chat', 'p2p_ls']);
   });
 
   it('deactivates Pi-preactivated tools while disabled even if a connected service exists', async () => {
@@ -398,7 +414,7 @@ describe('registerP2pCouncil lazy activation', () => {
 
     mockConfig(false);
     process.env.REX_BLOCK = 'block-1';
-    const replacement = makePi(['read', 'bash', 'p2p_send', 'p2p_ask', 'p2p_ls', 'p2p_council']);
+    const replacement = makePi(['read', 'bash', 'p2p_chat', 'p2p_ls', 'p2p_council']);
     registerP2pCouncil(replacement.pi, { config });
     await replacement.emitSessionStart(makeCtx(cwd));
 
@@ -420,7 +436,7 @@ describe('registerP2pCouncil lazy activation', () => {
 
     registerP2pCouncil(pi, { config: countingConfig });
     expect(configReads).toBe(0);
-    expect(registerToolCalls).toHaveLength(4);
+    expect(registerToolCalls).toHaveLength(3);
     expect(registerMessageRendererCalls).toHaveLength(1);
   });
 
@@ -431,7 +447,7 @@ describe('registerP2pCouncil lazy activation', () => {
     // Pi captures renderers per component when it replays history, so tools and the
     // message renderer must already exist once registerP2pCouncil returns.
     registerP2pCouncil(pi, { config });
-    expect(registerToolCalls).toHaveLength(4); // p2p_send, p2p_ask, p2p_ls, p2p_council
+    expect(registerToolCalls.map(tool => (tool as { name: string }).name)).toEqual(['p2p_chat', 'p2p_ls', 'p2p_council']);
     expect(registerMessageRendererCalls).toEqual([expect.objectContaining({ customType: 'p2p_council' })]);
 
     sessionStartHandlers[0]?.({ type: 'session_start', reason: 'resume' }, makeCtx(cwd));
@@ -442,7 +458,7 @@ describe('registerP2pCouncil lazy activation', () => {
 
     // A later session must not re-activate state or re-register surfaces.
     sessionStartHandlers[0]?.({ type: 'session_start', reason: 'startup' }, makeCtx(cwd));
-    expect(registerToolCalls).toHaveLength(4);
+    expect(registerToolCalls).toHaveLength(3);
     expect(registerCommandCalls).toHaveLength(1);
   });
 
@@ -485,7 +501,7 @@ describe('registerP2pCouncil lazy activation', () => {
     await Bun.sleep(20);
     dialog.handleInput('\r');
     await Bun.sleep(30);
-    expect(runtime.getActiveTools()).toEqual(['read', 'bash', 'p2p_send', 'p2p_ask', 'p2p_ls', 'p2p_council']);
+    expect(runtime.getActiveTools()).toEqual(['read', 'bash', 'p2p_chat', 'p2p_ls', 'p2p_council']);
     await commandPromise;
 
     // A successful create closes the modal. Reopen it before navigating into the
@@ -542,7 +558,7 @@ describe('registerP2pCouncil lazy activation', () => {
         await Bun.sleep(20);
         dialog.handleInput('\r');
         await joinPromise;
-        expect(runtime.getActiveTools()).toEqual(['read', 'bash', 'p2p_send', 'p2p_ask', 'p2p_ls']);
+        expect(runtime.getActiveTools()).toEqual(['read', 'bash', 'p2p_chat', 'p2p_ls']);
 
         const disconnectPromise = command.options.handler('', ctx);
         await Bun.sleep(20);
@@ -569,15 +585,15 @@ describe('registerP2pCouncil lazy activation', () => {
     const activation = activateP2pCouncil(runtime.pi, makeCtx(cwd), { config });
     await activation.state.joinCouncil(entry);
     await runtime.emitSessionStart(makeCtx(cwd));
-    expect(runtime.getActiveTools()).toContain('p2p_send');
+    expect(runtime.getActiveTools()).toContain('p2p_chat');
 
     host.dispose();
     for (let i = 0; i < 20 && activation.state.getConnectionType() !== 'disconnected'; i++) await Bun.sleep(10);
     expect(activation.state.getConnectionType()).toBe('disconnected');
-    expect(runtime.getActiveTools()).toEqual(['read', 'bash', 'p2p_send', 'p2p_ask', 'p2p_ls']);
+    expect(runtime.getActiveTools()).toEqual(['read', 'bash', 'p2p_chat', 'p2p_ls']);
   });
 
-  it('delivers attributed custom steers, triggering batches, and remote prompts with correct turn behavior', async () => {
+  it('delivers attributed triggering batches and remote prompts without membership notices', async () => {
     mockConfig(true);
     const runtime = makePi();
     let idle = true;
@@ -593,33 +609,9 @@ describe('registerP2pCouncil lazy activation', () => {
       await client.joinCouncil(entry);
       await Bun.sleep(20);
 
-      activation.state.broadcastMembershipNotice({ event: 'joined', member: 'remote-peer', role: 'Researcher' });
-      expect(runtime.sendMessageCalls.at(-1)).toMatchObject({
-        message: {
-          customType: 'p2p_council',
-          content: '[Council notice] Member "remote-peer" joined (role: "Researcher")',
-          details: { kind: 'membership_notice', delivery: 'steer', event: 'joined', member: 'remote-peer', role: 'Researcher' },
-        },
-        options: { triggerTurn: false, deliverAs: 'steer' },
-      });
+      expect(runtime.sendMessageCalls).toHaveLength(0);
 
-      client.sendChat(activation.state.getSelfName(), 'steer content', false);
-      await Bun.sleep(20);
-      expect(runtime.sendMessageCalls.at(-1)).toEqual({
-        message: {
-          customType: 'p2p_council',
-          content: '[Peer message from "remote-peer"]\n\nsteer content',
-          display: true,
-          details: {
-            kind: 'steer',
-            delivery: 'steer',
-            items: [{ from: 'remote-peer', content: 'steer content' }],
-          },
-        },
-        options: { triggerTurn: false, deliverAs: 'steer' },
-      });
-
-      client.sendChat(activation.state.getSelfName(), 'turn content', true);
+      client.sendChat(activation.state.getSelfName(), 'turn content');
       await Bun.sleep(300);
       expect(runtime.sendMessageCalls.at(-1)).toEqual({
         message: {
@@ -640,7 +632,7 @@ describe('registerP2pCouncil lazy activation', () => {
       expect(runtime.sendMessageCalls.at(-1)).toEqual({
         message: {
           customType: 'p2p_council',
-          content: '[Remote prompt from "remote-peer" — your final reply is returned automatically; do not use p2p_send to answer]\n\nremote work',
+          content: '[Remote prompt from "remote-peer" — your final reply is returned automatically; do not use p2p_chat to answer]\n\nremote work',
           display: true,
           details: {
             kind: 'remote_prompt',
