@@ -9,33 +9,38 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
-    name: 'p2p_send',
-    description: 'Send a message to another connected council member.',
+    name: 'p2p_chat',
+    description: 'Send messages to connected council members without waiting for replies.',
     inputSchema: {
       type: 'object',
       properties: {
-        to: { type: 'string', description: 'Recipient name from p2p_ls.' },
-        message: { type: 'string', description: 'Message to deliver.' },
-        triggerTurn: {
-          type: 'boolean',
-          default: true,
-          description: 'Whether to start an agent turn on the receiver once it is idle (default: true). Set false to notify without starting a turn.',
+        requests: {
+          type: 'array',
+          minItems: 1,
+          items: {
+            type: 'object',
+            properties: {
+              to: { type: 'string', minLength: 1, description: 'Unique recipient name from p2p_ls.' },
+              message: { type: 'string', minLength: 1, description: 'Message to deliver.' },
+            },
+            required: ['to', 'message'],
+            additionalProperties: false,
+          },
         },
       },
-      required: ['to', 'message'],
+      required: ['requests'],
       additionalProperties: false,
     },
   },
 ];
 
+type ChatRequest = { to: string; message: string };
+
 export interface CouncilMcpHandlers {
   authenticateMember: (bearerToken: string) => string | undefined;
   onMemberReady?: (memberName: string, method: string) => void;
   onListMembers: (callerName: string) => string | Promise<string>;
-  onSendMessage: (
-    callerName: string,
-    args: { to: string; message: string; triggerTurn?: boolean },
-  ) => { text: string; isError?: boolean } | Promise<{ text: string; isError?: boolean }>;
+  onSendMessage: (callerName: string, args: ChatRequest) => { text: string; isError?: boolean } | Promise<{ text: string; isError?: boolean }>;
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
@@ -147,22 +152,56 @@ export async function handleCouncilMcpRequest(req: IncomingMessage, res: ServerR
           result({ content: textContent(await handlers.onListMembers(caller)) });
           break;
         }
-        if (params.name !== 'p2p_send') {
+        if (params.name !== 'p2p_chat') {
           error(-32601, 'Unknown tool');
           break;
         }
         const args = params.arguments;
-        if (
-          !isRecord(args) ||
-          typeof args.to !== 'string' ||
-          typeof args.message !== 'string' ||
-          (args.triggerTurn !== undefined && typeof args.triggerTurn !== 'boolean')
-        ) {
-          error(-32602, 'Expected to and message strings and an optional triggerTurn boolean');
+        const invalidChat = (message: string) => result({ content: textContent(message), isError: true });
+        if (!isRecord(args) || !Array.isArray(args.requests) || args.requests.length === 0) {
+          invalidChat('Expected a non-empty requests array');
           break;
         }
-        const { text, isError } = await handlers.onSendMessage(caller, { to: args.to, message: args.message, triggerTurn: args.triggerTurn });
-        result({ content: textContent(text), isError });
+        if (Object.keys(args).length !== 1) {
+          invalidChat('Expected only the requests field');
+          break;
+        }
+
+        const requests: ChatRequest[] = [];
+        const targets = new Set<string>();
+        for (const [index, entry] of args.requests.entries()) {
+          if (
+            !isRecord(entry) ||
+            typeof entry.to !== 'string' ||
+            !entry.to.trim() ||
+            typeof entry.message !== 'string' ||
+            !entry.message.trim() ||
+            Object.keys(entry).length !== 2
+          ) {
+            invalidChat(`requests[${index}] must contain only non-empty to and message strings`);
+            return;
+          }
+          const { to, message } = entry;
+          if (targets.has(to)) {
+            invalidChat(`Duplicate target ${JSON.stringify(to)}`);
+            return;
+          }
+          targets.add(to);
+          requests.push({ to, message });
+        }
+
+        const outcomes = await Promise.all(
+          requests.map(async request => {
+            try {
+              const outcome = await handlers.onSendMessage(caller, request);
+              return { ...outcome, to: request.to };
+            } catch {
+              return { to: request.to, text: 'Internal error', isError: true };
+            }
+          }),
+        );
+        const summary = outcomes.map(({ to, text, isError }) => `${JSON.stringify(to)}: ${isError ? 'Failed: ' : ''}${text}`);
+        result({ content: textContent(summary.join('\n')), isError: outcomes.every(outcome => outcome.isError === true) });
         break;
       }
       default:

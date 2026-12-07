@@ -5,7 +5,7 @@ import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { WebSocket, WebSocketServer } from 'ws';
 import { type ClaudeVariant, type P2pCouncilConfig, P2pCouncilConfigSchema, type PiVariant } from '../../schemas/p2p-council.config.schema.ts';
 import { ensureClaudeWorkspaceTrusted } from './claude-trust.util.ts';
-import { formatMembershipNotice, type P2pInboundItem, type P2pMembershipNoticeDetails } from './communication-presentation.ts';
+import type { P2pInboundItem } from './communication-presentation.ts';
 import {
   BATCH_MAX_CHARS,
   BATCH_MAX_ITEMS,
@@ -37,7 +37,6 @@ import {
   type ManageResponseMsg,
   type MemberJoinedMsg,
   type MemberLeftMsg,
-  type MembershipNoticeMsg,
   type P2pContextSnapshot,
   type P2pIdentity,
   P2pIdentitySchema,
@@ -68,12 +67,8 @@ export interface P2pCouncilRuntimeBinding {
   getModelId: () => string | undefined;
   getContextSnapshot: () => P2pContextSnapshot | undefined;
   isIdle: () => boolean;
-  /** Deliver an ordered batch of triggerTurn:true messages once idle. */
+  /** Start a turn with an ordered batch of chat messages once idle. */
   deliverBatch: (items: P2pInboundItem[]) => void;
-  /** Deliver a single triggerTurn:false message as a steer/non-turn message. */
-  deliverSteer: (content: string, from: string) => void;
-  /** Deliver a structured membership notice as a steer without starting a turn. */
-  deliverMembershipNotice?: (notice: P2pMembershipNoticeDetails) => void;
   /** Start a local agent turn for a remote prompt request. */
   runRemotePrompt: (from: string, prompt: string) => void;
   notify: (message: string, level: 'info' | 'warning' | 'error') => void;
@@ -182,10 +177,6 @@ export type P2pConnectionOptions = Pick<P2pIdentity, 'lineage' | 'paneId' | 'mux
 
 const registrationIdentitySchema = P2pIdentitySchema.extend({ lineage: P2pIdentitySchema.shape.name.array().optional() });
 
-function receivesMembershipNotice(name: string, notice: MembershipNoticeMsg): boolean {
-  return name !== notice.member && name !== notice.excludeMember && (notice.event !== 'kicked' || name !== notice.actor);
-}
-
 function closeHostTransport(httpServer: HttpServer | null, server: WebSocketServer | null, abruptly = false): void {
   for (const socket of server?.clients ?? []) {
     if (abruptly) socket.terminate();
@@ -253,7 +244,7 @@ export class P2pCouncilState {
   private pendingRemotePrompt: { id: string; from: string } | null = null;
   private keepaliveTimer: ReturnType<typeof setInterval> | null = null;
 
-  // Inbox for triggerTurn deliveries
+  // Inbox for idle-batched chat
   private readonly inbox: { from: string; content: string }[] = [];
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -263,7 +254,7 @@ export class P2pCouncilState {
   private disposed = false;
   private binding: { token: P2pCouncilBindingToken; runtime: P2pCouncilRuntimeBinding } | null = null;
   private handoffTimer: ReturnType<typeof setTimeout> | null = null;
-  private readonly detachedMessages: (ChatMsg | MembershipNoticeMsg)[] = [];
+  private readonly detachedMessages: ChatMsg[] = [];
   private readonly changeListeners = new Set<() => void>();
   private readonly disposeListeners = new Set<() => void>();
   private readonly registry: CouncilRegistry;
@@ -632,7 +623,7 @@ export class P2pCouncilState {
           },
           onMemberReady: caller => this.pendingClaudeReady.get(caller)?.(),
           onListMembers: caller => this.listMcpMembers(caller),
-          onSendMessage: (caller, args) => this.sendMcpChat(caller, args.to, args.message, args.triggerTurn ?? true),
+          onSendMessage: (caller, { to, message }) => this.sendMcpChat(caller, to, message),
         });
       });
       const server = new WebSocketServer({
@@ -753,9 +744,9 @@ export class P2pCouncilState {
     return `Members of council "${this.councilName}":\n${members.join('\n')}`;
   }
 
-  private async sendMcpChat(from: string, to: string, content: string, triggerTurn: boolean): Promise<{ text: string; isError?: boolean }> {
+  private async sendMcpChat(from: string, to: string, content: string): Promise<{ text: string; isError?: boolean }> {
     if (to === from) return { text: 'Cannot send to yourself', isError: true };
-    const msg: ChatMsg = { type: 'chat', from, to, content, triggerTurn };
+    const msg: ChatMsg = { type: 'chat', from, to, content };
     const external = this.externalMembers.get(to);
     if (external) {
       const delivered = await this.deliverExternalChat(external, msg);
@@ -1139,6 +1130,7 @@ export class P2pCouncilState {
     if (!target) return manageFailure(name, `Member "${name}" not found in council`);
     if (!target.lineage?.includes(caller)) return manageFailure(name, 'Permission denied: you can only kick members in your lineage');
     if (this.kickingMembers.has(target)) return manageFailure(name, `Member "${name}" is already being removed`);
+    const result: ManageMemberResult = { name, ok: true, harness: target.harness ?? 'pi', paneId: target.paneId };
     this.kickingMembers.set(target, caller);
     const host = this.httpServer;
     try {
@@ -1162,8 +1154,7 @@ export class P2pCouncilState {
           this.announceRemovedMember(name, caller);
         }
       }
-      this.broadcastMembershipNotice({ event: 'kicked', member: name, actor: caller });
-      return { name, ok: true, harness: target.harness ?? 'pi', paneId: target.paneId };
+      return result;
     } finally {
       this.kickingMembers.delete(target);
     }
@@ -1212,7 +1203,7 @@ export class P2pCouncilState {
       const prompt = [
         `You are member ${JSON.stringify(name)} of the council ${JSON.stringify(councilName)}.`,
         role ? `Your role: ${role}` : 'No specific role was assigned.',
-        'Use mcp__p2p-council__p2p_ls to list council members and mcp__p2p-council__p2p_send to message or reply to them.',
+        'Use mcp__p2p-council__p2p_ls to list council members and mcp__p2p-council__p2p_chat({ requests: [{ to, message }] }) to message or reply to them.',
       ].join('\n');
       const command = ['claude', '--name', name];
       if (options.variantConfig?.model) command.push('--model', options.variantConfig.model);
@@ -1348,7 +1339,7 @@ export class P2pCouncilState {
       await this.terminalMux.sendText({
         paneId,
         mux,
-        text: `[Council message from ${JSON.stringify(msg.from)}]: ${msg.content} (Reply using the mcp__p2p-council__p2p_send tool.)`,
+        text: `[Council message from ${JSON.stringify(msg.from)}]: ${msg.content} (Reply using the mcp__p2p-council__p2p_chat tool.)`,
         onSpillFile: filePath => {
           if (this.externalMembers.get(name) === member) member.spillFiles.push(filePath);
           else removeMemberFile(filePath);
@@ -1371,14 +1362,6 @@ export class P2pCouncilState {
     if (status) this.councilBroadcast({ type: 'status_update', name: member, status }, member);
     this.runtimeFor()?.notify(`member has joined: "${member}" -> "${this.councilName}"`, 'info');
     this.emitChange();
-    this.broadcastMembershipNotice({
-      event: 'joined',
-      member,
-      actor: identity.lineage?.at(-1),
-      role: identity.role,
-      cwd: identity.cwd,
-      harness: identity.harness,
-    });
   }
 
   private announceRemovedMember(name: string, excludeName?: string): void {
@@ -1412,22 +1395,8 @@ export class P2pCouncilState {
   private councilBroadcast(msg: P2pMessage, excludeName?: string): void {
     const json = JSON.stringify(msg);
     for (const [clientWs, name] of this.councilClients) {
-      if (
-        name !== excludeName &&
-        clientWs.readyState === WebSocket.OPEN &&
-        (msg.type !== 'membership_notice' || receivesMembershipNotice(name, msg))
-      ) {
-        clientWs.send(json);
-      }
+      if (name !== excludeName && clientWs.readyState === WebSocket.OPEN) clientWs.send(json);
     }
-  }
-
-  /** Host-only, after registering or removing a member. This does not modify the roster. */
-  public broadcastMembershipNotice(notice: Omit<MembershipNoticeMsg, 'type'>): void {
-    if (this.connectionType !== 'host') return;
-    const msg: MembershipNoticeMsg = { ...notice, type: 'membership_notice' };
-    this.councilBroadcast(msg);
-    this.handleIncoming(msg);
   }
 
   private councilClientByName(name: string): WebSocket | undefined {
@@ -1460,7 +1429,7 @@ export class P2pCouncilState {
       return;
     }
     // Target not found: bounce an error back to the sender.
-    const errText = external ? `Member "${msg.to}" does not support p2p_ask` : `Terminal "${msg.to}" not found`;
+    const errText = external ? `Member "${msg.to}" does not support wait: true; use p2p_chat with wait: false` : `Terminal "${msg.to}" not found`;
     if (msg.type === 'prompt_request') {
       const errorMsg: PromptResponseMsg = { type: 'prompt_response', id: msg.id, from: this.selfName, to: msg.from, response: '', error: errText };
       this.deliverToSenderOrClient(msg.from, errorMsg);
@@ -1720,28 +1689,12 @@ export class P2pCouncilState {
         this.emitChange();
         break;
       }
-      case 'membership_notice': {
-        if (!receivesMembershipNotice(this.selfName, msg)) break;
-        const runtime = this.runtimeFor();
-        if (!runtime) {
-          this.detachedMessages.push(msg);
-          break;
-        }
-        const { event, member, actor, role, cwd, harness } = msg;
-        const notice: P2pMembershipNoticeDetails = { kind: 'membership_notice', delivery: 'steer', event, member, actor, role, cwd, harness };
-        if (runtime.deliverMembershipNotice) runtime.deliverMembershipNotice(notice);
-        else runtime.deliverSteer(formatMembershipNotice(notice), actor ?? member);
-        break;
-      }
       case 'chat': {
-        const runtime = this.runtimeFor();
-        if (!runtime) {
+        if (!this.runtimeFor()) {
           this.detachedMessages.push(msg);
-        } else if (msg.triggerTurn) {
+        } else {
           this.inbox.push({ from: msg.from, content: msg.content });
           this.scheduleFlush(FLUSH_DELAY_MS);
-        } else {
-          runtime.deliverSteer(msg.content, msg.from);
         }
         break;
       }
@@ -1890,11 +1843,11 @@ export class P2pCouncilState {
 
   // ── Outbound tool operations ─────────────────────────────────────────────
 
-  public sendChat(to: string, content: string, triggerTurn: boolean): SendChatResult {
+  public sendChat(to: string, content: string): SendChatResult {
     if (!this.isConnected()) return { success: false, error: 'not_connected' };
     if (to === this.selfName) return { success: false, error: 'self_target' };
     if (!this.hasMember(to)) return { success: false, error: 'not_found' };
-    const msg: ChatMsg = { type: 'chat', from: this.selfName, to, content, triggerTurn };
+    const msg: ChatMsg = { type: 'chat', from: this.selfName, to, content };
     const external = this.externalMembers.get(to);
     if (external) {
       const host = this.httpServer;
@@ -1913,7 +1866,7 @@ export class P2pCouncilState {
     if (to === this.selfName) return Promise.resolve({ error: 'self_target' });
     const target = this.getRoster().find(member => member.identity.name === to)?.identity;
     if (!target) return Promise.resolve({ error: 'not_found' });
-    if (isExternalIdentity(target)) return Promise.resolve({ error: `Member "${to}" does not support p2p_ask` });
+    if (isExternalIdentity(target)) return Promise.resolve({ error: `Member "${to}" does not support wait: true; use p2p_chat with wait: false` });
 
     const requestId = randomUUID();
     return new Promise(resolve => {

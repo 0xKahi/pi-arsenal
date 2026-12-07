@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  type ChatMsg,
   type P2pIdentity,
   P2pIdentitySchema,
   type P2pMessage,
@@ -28,13 +29,15 @@ const welcome: WelcomeMsg = {
   },
 };
 
+const chat: ChatMsg = { type: 'chat', from: 'client-a', to: 'host-a', content: 'hello' };
+
 const validMessages: P2pMessage[] = [
   { type: 'register', name: 'client-a', context: { tokens: null, contextWindow: 10 } },
   welcome,
   { type: 'member_joined', identity: { name: 'client-a', description: 'description', cwd: '/tmp' } },
   { type: 'member_joined', identity: managedIdentity, role: 'reviews PRs' },
   { type: 'member_left', name: 'client-a' },
-  { type: 'chat', from: 'client-a', to: 'host-a', content: 'hello', triggerTurn: false },
+  chat,
   { type: 'prompt_request', id: 'id', from: 'client-a', to: 'host-a', prompt: 'question' },
   { type: 'prompt_response', id: 'id', from: 'host-a', to: 'client-a', response: 'answer', error: 'optional' },
   { type: 'status_update', name: 'client-a', status: { kind: 'tool', toolName: 'bash', since: 2 }, context: null },
@@ -62,17 +65,6 @@ const validMessages: P2pMessage[] = [
     ],
   },
   { type: 'manage_response', id: 'kick-1', action: 'kick', results: [{ name: 'writer', ok: true }] },
-  {
-    type: 'membership_notice',
-    event: 'joined',
-    member: 'reviewer',
-    actor: 'host-a',
-    role: 'reviews PRs',
-    cwd: '/tmp/reviewer',
-    harness: 'claude',
-    excludeMember: 'reviewer',
-  },
-  { type: 'membership_notice', event: 'kicked', member: 'writer' },
 ];
 
 describe('p2p wire protocol', () => {
@@ -88,7 +80,7 @@ describe('p2p wire protocol', () => {
       { type: 'register', name: 'two words' },
       { type: 'member_left', name: 'two\twords' },
       { ...welcome, statuses: { 'host-a': { kind: 'bogus', since: 1 } } },
-      { type: 'chat', from: 'a', to: 'b', content: 4, triggerTurn: false },
+      { ...chat, content: 4 },
       { type: 'prompt_request', id: 'id', from: 'a', to: 'b', prompt: 42 },
       { type: 'status_update', name: 'a', status: { kind: 'idle', since: 'now' } },
       { type: 'unknown', value: true },
@@ -105,7 +97,7 @@ describe('p2p wire protocol', () => {
     }
   });
 
-  test('rejects malformed management RPCs and membership notices', () => {
+  test('rejects malformed management RPCs and member events', () => {
     const invalidMessages = [
       { type: 'manage_request', id: 'id', action: 'remove', members: [{ name: 'reviewer' }] },
       { type: 'manage_request', action: 'add', members: [{ name: 'reviewer' }] },
@@ -115,12 +107,19 @@ describe('p2p wire protocol', () => {
       { type: 'manage_response', id: 'id', action: 'remove', results: [] },
       { type: 'manage_response', id: 'id', action: 'kick', results: [{ name: 'reviewer', ok: 'true' }] },
       { type: 'manage_response', id: 'id', action: 'add', results: [{ name: 'reviewer', ok: true, paneId: 2 }] },
-      { type: 'membership_notice', event: 'left', member: 'reviewer' },
-      { type: 'membership_notice', event: 'kicked', actor: 'host-a' },
-      { type: 'membership_notice', event: 'joined', member: 'reviewer', excludeMember: 2 },
       { type: 'member_joined', identity: managedIdentity, role: false },
     ];
     for (const message of invalidMessages) expect(safeParseP2pMessage(JSON.stringify(message))).toBeUndefined();
+  });
+
+  test('rejects retired membership notices', () => {
+    for (const event of ['joined', 'kicked']) {
+      expect(safeParseP2pMessage(JSON.stringify({ type: 'membership_notice', event, member: 'reviewer' }))).toBeUndefined();
+    }
+  });
+
+  test('strips the retired chat delivery flag', () => {
+    expect(safeParseP2pMessage(JSON.stringify({ ...chat, triggerTurn: false }))).toEqual(chat);
   });
 
   test('accepts peek responses for council names containing spaces', () => {

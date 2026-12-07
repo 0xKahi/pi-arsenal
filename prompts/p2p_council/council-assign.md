@@ -7,30 +7,22 @@ run `p2p_ls` to view all available council members.
 **NOTE:** Each member is an independent agent: they share no memory or conversation history — p2p_council only passes messages and prompts between them.
 Anything a remote agent needs — file paths, task state, expected output, where to send its callback — must be in the message itself.
 
-## Quick Tool Reference 
+## Quick Tool Reference
 
-| tools    | summary                                                                                |
-|----------|----------------------------------------------------------------------------------------|
-| p2p_ls   | returns connected terminals/agents with names, live status, cwd, description(optional) |
-| p2p_ask  | run synchronous question/task to one or multiple agents and wait for their response    |
-| p2p_send | fire-and-forget message to another connected p2p-council agent                         |
-
+| Tool | Use |
+|------|-----|
+| `p2p_ls` | Find members' assigned names, harnesses, live status, working directories, and roles. |
+| `p2p_chat({ requests: [{ to, message, wait }] })` | Message one or more members in a single call. Use each case-sensitive target name only once per batch. |
+| `p2p_council` | Add or kick members when connected in rex or tmux. |
 
 **Selection Guide:**
-- Need the answer back now? → `p2p_ask`
-- Need to batch synchronous tasks across multiple agents? -> `p2p_ask`
-- Need autonomous work done? → `p2p_send(triggerTurn: true)`
-- Need to notify/reply only? → `p2p_send(triggerTurn: false)`
+- Need answers back now? Use `wait: true` for idle Pi peers. Batch independent requests to run them concurrently.
+- Need to delegate work or send a follow-up? Use `wait: false`. It starts a turn on a Pi recipient once idle or submits the message to a Claude pane. Claude only supports `wait: false` from Pi, and there is no silent notification mode.
 
 **Guardrails:**
-- callback convention for `p2p_send(triggerTurn: true)` you do not get an automatic response, so ask the receiver to report back when done.
-- after `p2p_send(triggerTurn: true)` to agent X, do not `p2p_ask` X until X sends a completion callback. or until `p2p_ls` shows X is idle again 
-- when assigning tasks to agents be specific about the task, do not assign the same task to multiple agents in the same `cwd` 
-  to avoid duplicate work, file edits, etc. 
-
-**Tips:**
-- you can parallelize synchronous tasks by using `p2p_ask` with multiple agents at once, allowing for faster execution.
-- for members with the same domain and role, you can split tasks between them to increase efficiency and reduce workload on a single agent. example fix 4 files -> agent1 fixes 2 files, agent2 fixes 2 files.
+- With `wait: false`, there is no automatic reply. Ask the recipient to report back if you need a result.
+- After delegating with `wait: false`, wait for the recipient's callback or for `p2p_ls` to show the Pi peer idle again before sending a `wait: true` request to that peer.
+- Give each agent a specific task. When agents share a working directory, split work by file or responsibility to avoid duplicate work and conflicting edits.
 
 ## Defining Agent Identity 
 
@@ -39,8 +31,8 @@ each agent should have a unique identity and purpose, shown by the `p2p_ls` tool
 - **name**: the unique identifier of the agent
 - **cwd**: the current working directory of the agent. This marks the agent's domain and the files it can access.
 Agents with the same cwd as you share the same domain and can execute tasks within that domain.
-- **description**: this optional field can be included in `p2p_ls`; it provides the description
-of the agent's domain and what they have access to. Some agents might have the same description but different cwd. 
+- **role**: this optional field in `p2p_ls` describes the agent's responsibilities.
+Some agents might have the same role but different working directories.
 This could mean that they are in different worktrees/workspaces
 
 
@@ -61,7 +53,7 @@ What roles would you like to assign to the following council members?
 
 **note:** user does not have to assign every agent a role
 
-the `roles` assigned to each agent along with their `cwd` and `description` should determine how you will use each agent 
+the roles assigned to each agent along with their `cwd` and roster role should determine how you will use each agent 
 for now and all future tasks until the user reassign their roles or the agent leaves the council.
 
 **Example:**

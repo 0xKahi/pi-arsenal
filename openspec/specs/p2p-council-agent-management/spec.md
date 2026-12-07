@@ -58,17 +58,45 @@ The extension SHALL register Pi CLI flags for council auto-join (`--council`, `-
 - **WHEN** a Pi process starts with `--council nonexistent`
 - **THEN** the session reports a non-fatal notice that the council was not found and remains usable without crashing
 
-### Requirement: External Claude harness via host Streamable HTTP MCP
+### Requirement: Scoped Claude workspace auto-trust
 
-The council host SHALL expose stateless Streamable HTTP MCP (`POST /mcp`) on localhost, reject requests with an `Origin` header, and authenticate callers by per-member Bearer token. A mismatched `?member=` SHALL return HTTP `403`. The host SHALL store tokens in additive `0600` member MCP configs, recover them on promotion, and pass each config to the corresponding Claude process.
+The host SHALL update `~/.claude.json` to auto-trust a spawned Claude workspace only when the resolved target cwd is equal to or inside the caller's workspace.
+
+#### Scenario: Claude target is inside the caller workspace
+- **WHEN** a caller spawns Claude in its own workspace or a directory contained within it
+- **THEN** the host may pre-accept the trust prompt for that target in `~/.claude.json`
+
+#### Scenario: Claude target is outside the caller workspace
+- **WHEN** the resolved Claude target cwd is outside the caller's workspace
+- **THEN** the host does not modify `~/.claude.json` for the spawn and leaves trust prompting to Claude
+
+### Requirement: Agent kick member and lineage hierarchy
+
+Connected agents in a supported terminal multiplexer SHALL be able to kick one or more members via `p2p_council(action: "kick", members: [{ name }])`. Each spawned member SHALL record its full `lineage` of ancestor agent names. An agent SHALL be permitted to kick a target if and only if the caller's name appears in the target's `lineage`. Kicking a member SHALL close its pane, clean up any temp MCP config, remove it from the council, and report the kicked member's harness in the per-member result without broadcasting a kick steer notice.
+
+#### Scenario: Transitive lineage kick succeeds
+- **WHEN** `agent1` adds `agent2` and `agent2` adds `agent3`, and `agent1` kicks `agent3`
+- **THEN** `agent3`'s pane is closed, `agent3` is removed from the council, the kick result includes `agent3`'s harness, and no kick steer notice is sent to remaining members
+
+#### Scenario: Ancestor kick survives intermediate departure
+- **WHEN** `agent1` adds `agent2`, `agent2` adds `agent3`, `agent2` leaves the council, and `agent1` kicks `agent3`
+- **THEN** `agent1` is still permitted to kick `agent3` because `agent1` remains in `agent3`'s lineage
+
+#### Scenario: Unauthorized kick is rejected
+- **WHEN** `agent3` attempts to kick `agent1`, `agent2`, or a manually joined member
+- **THEN** the kick is rejected with a permission error and no pane is closed
+
+### Requirement: External Claude harness via host Streamable HTTP MCP with p2p_chat
+
+The council host SHALL expose stateless Streamable HTTP MCP (`POST /mcp`) on localhost, reject requests with an `Origin` header, authenticate callers by per-member Bearer token, return HTTP `403` for a mismatched `?member=`, store tokens in additive `0600` member MCP configs recovered on promotion, and expose `p2p_ls` and batched `p2p_chat({ requests: [{ to, message }] })` to Claude members.
 
 #### Scenario: Launching Claude with council configuration
 - **WHEN** the host launches a Claude member
-- **THEN** it passes the additive `--mcp-config`, `--allowedTools "mcp__p2p-council__*"`, `--append-system-prompt`, `--name`, and the configured variant's `--model` and `--effort` flags
+- **THEN** it passes the additive `--mcp-config`, `--allowedTools "mcp__p2p-council__*"`, `--append-system-prompt` (referencing `mcp__p2p-council__p2p_ls` and `mcp__p2p-council__p2p_chat`), `--name`, and the configured variant's `--model` and `--effort` flags
 
-#### Scenario: Claude member receives native p2p_ls and p2p_send MCP tools
+#### Scenario: Claude member receives native p2p_ls and p2p_chat MCP tools
 - **WHEN** a Claude member is added to a council
-- **THEN** the host MCP endpoint exposes `p2p_ls` and `p2p_send` (and does not expose `p2p_council`), and Claude's existing user and project MCP servers remain enabled
+- **THEN** the host MCP endpoint exposes `p2p_ls` and batched `p2p_chat({ requests: [{ to, message }] })` (without `wait` and without exposing `p2p_council`), and Claude's existing user and project MCP servers remain enabled
 
 #### Scenario: Claude member registers and becomes ready
 - **WHEN** the host spawns the Claude pane and receives authenticated MCP startup activity within the readiness window
@@ -90,25 +118,13 @@ The council host SHALL expose stateless Streamable HTTP MCP (`POST /mcp`) on loc
 - **WHEN** a Claude member sends a request with its valid Bearer token but selects another member's name with `?member=`
 - **THEN** the host returns HTTP `403` without acting as the selected member
 
-### Requirement: Scoped Claude workspace auto-trust
+### Requirement: Outbound p2p_chat delivery and liveness for external members
 
-The host SHALL update `~/.claude.json` to auto-trust a spawned Claude workspace only when the resolved target cwd is equal to or inside the caller's workspace.
+The host SHALL inject attributed `p2p_chat` messages into the Claude member's pane with a reply reminder referencing `mcp__p2p-council__p2p_chat`. It SHALL verify liveness after delivery errors and periodically; a dead pane SHALL cause roster removal, MCP config deletion, and departure propagation. The host SHALL track spill files as soon as written and delete them on member removal or host disconnect.
 
-#### Scenario: Claude target is inside the caller workspace
-- **WHEN** a caller spawns Claude in its own workspace or a directory contained within it
-- **THEN** the host may pre-accept the trust prompt for that target in `~/.claude.json`
-
-#### Scenario: Claude target is outside the caller workspace
-- **WHEN** the resolved Claude target cwd is outside the caller's workspace
-- **THEN** the host does not modify `~/.claude.json` for the spawn and leaves trust prompting to Claude
-
-### Requirement: Outbound delivery and liveness for external members
-
-The host SHALL inject attributed `p2p_send` messages into the Claude member's pane with an MCP reply reminder. It SHALL verify liveness after delivery errors and periodically; a dead pane SHALL cause roster removal, MCP config deletion, and departure propagation. The host SHALL track spill files as soon as they are written and delete them on member removal or host disconnect.
-
-#### Scenario: Delivering p2p_send to Claude pane
-- **WHEN** a Pi agent calls `p2p_send(to: "claude-rev", message: "Review auth.ts")`
-- **THEN** the host injects the attributed message into `claude-rev`'s multiplexer pane
+#### Scenario: Delivering p2p_chat to Claude pane
+- **WHEN** a Pi agent calls `p2p_chat({ requests: [{ to: "claude-rev", message: "Review auth.ts", wait: false }] })`
+- **THEN** the host injects the attributed message into `claude-rev`'s multiplexer pane with a reminder to reply via `mcp__p2p-council__p2p_chat`
 
 #### Scenario: Transient delivery failure leaves a live member registered
 - **WHEN** pane injection fails but a liveness check confirms the Claude pane is still live
@@ -121,19 +137,3 @@ The host SHALL inject attributed `p2p_send` messages into the Claude member's pa
 #### Scenario: Manually closed Claude pane is cleaned up
 - **WHEN** a user manually closes a Claude member's pane and another agent sends it a message (or a liveness check detects the dead pane)
 - **THEN** the host removes the Claude member from the roster, removes its temp MCP config file, and broadcasts that the member left
-
-### Requirement: Agent kick member and lineage hierarchy
-
-Connected agents in a supported terminal multiplexer SHALL be able to kick one or more members via `p2p_council(action: "kick", members: [{ name }])`. Each spawned member SHALL record its full `lineage` of ancestor agent names. An agent SHALL be permitted to kick a target if and only if the caller's name appears in the target's `lineage`. Kicking a member SHALL close its pane, clean up any temp MCP config, remove it from the council, and broadcast a kick notice.
-
-#### Scenario: Transitive lineage kick succeeds
-- **WHEN** `agent1` adds `agent2` and `agent2` adds `agent3`, and `agent1` kicks `agent3`
-- **THEN** `agent3`'s pane is closed, `agent3` is removed from the council, and other members receive the kick notice
-
-#### Scenario: Ancestor kick survives intermediate departure
-- **WHEN** `agent1` adds `agent2`, `agent2` adds `agent3`, `agent2` leaves the council, and `agent1` kicks `agent3`
-- **THEN** `agent1` is still permitted to kick `agent3` because `agent1` remains in `agent3`'s lineage
-
-#### Scenario: Unauthorized kick is rejected
-- **WHEN** `agent3` attempts to kick `agent1`, `agent2`, or a manually joined member
-- **THEN** the kick is rejected with a permission error and no pane is closed

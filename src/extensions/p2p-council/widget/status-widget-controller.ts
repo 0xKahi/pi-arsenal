@@ -3,7 +3,7 @@ import type { ExtensionUIContext, Theme } from '@earendil-works/pi-coding-agent'
 import { truncateToWidth, visibleWidth } from '@earendil-works/pi-tui';
 import { COMMON_COLORS } from '../../../constants';
 import { STATUS_WIDGET_KEY } from '../constants';
-import { FormatUtil } from '../format.util';
+import { FormatUtil, formatHarnessBadge } from '../format.util';
 import type { P2pCouncilState, P2pRosterEntry } from '../p2p-council-state';
 
 export const P2P_WIDGET_LAYOUT = {
@@ -19,13 +19,14 @@ export const P2P_WIDGET_LAYOUT = {
 interface ResolvedLayout {
   inset: number;
   gap: number;
+  harnessWidth: number;
   nameWidth: number;
   modelWidth: number;
   contextBarWidth: number;
   showContext: boolean;
 }
 
-function borderChar(type: 'topRight' | 'topLeft' | 'bottomRight' | 'bottomLeft' | 'horizontal' | 'vertical'): string {
+function borderChar(type: 'topRight' | 'topLeft' | 'bottomRight' | 'bottomLeft' | 'horizontal'): string {
   let char = '';
   switch (type) {
     case 'topRight':
@@ -42,9 +43,6 @@ function borderChar(type: 'topRight' | 'topLeft' | 'bottomRight' | 'bottomLeft' 
       break;
     case 'horizontal':
       char = '━';
-      break;
-    case 'vertical':
-      char = '┃';
       break;
   }
   return dye.colorize(char, { fg: 'brightCyan' });
@@ -80,15 +78,16 @@ function contextText(entry: P2pRosterEntry, barWidth: number): string {
 }
 
 function activeFieldCount(layout: ResolvedLayout): number {
-  return 1 + Number(layout.nameWidth > 0) + Number(layout.modelWidth > 0) + Number(layout.showContext);
+  return 1 + Number(layout.harnessWidth > 0) + Number(layout.nameWidth > 0) + Number(layout.modelWidth > 0) + Number(layout.showContext);
 }
 
 function layoutWidth(layout: ResolvedLayout, contextPercentWidth: number): number {
   const contextWidth = layout.showContext ? contextPercentWidth + (layout.contextBarWidth > 0 ? layout.contextBarWidth + 3 : 0) : 0;
-  return layout.inset + 1 + layout.nameWidth + layout.modelWidth + contextWidth + Math.max(0, activeFieldCount(layout) - 1) * layout.gap;
+  const gapsWidth = (activeFieldCount(layout) - 1) * layout.gap;
+  return layout.inset + 1 + layout.harnessWidth + layout.nameWidth + layout.modelWidth + contextWidth + gapsWidth;
 }
 
-function resolveLayout(roster: P2pRosterEntry[], width: number): ResolvedLayout {
+function resolveLayout(roster: P2pRosterEntry[], badges: string[], width: number): ResolvedLayout {
   const available = safeWidth(width);
   const hasContext = roster.some(entry => entry.identity.context !== undefined);
   const hasModel = roster.some(entry => Boolean(entry.identity.model));
@@ -98,6 +97,7 @@ function resolveLayout(roster: P2pRosterEntry[], width: number): ResolvedLayout 
   const layout: ResolvedLayout = {
     inset: Math.min(P2P_WIDGET_LAYOUT.rowInset, available),
     gap: P2P_WIDGET_LAYOUT.preferredGap,
+    harnessWidth: Math.max(0, ...badges.map(badge => visibleWidth(badge))),
     nameWidth: Math.min(P2P_WIDGET_LAYOUT.maximumNameWidth, Math.max(0, ...roster.map(entry => visibleWidth(entry.identity.name)))),
     modelWidth: hasModel
       ? Math.min(P2P_WIDGET_LAYOUT.maximumModelWidth, Math.max(0, ...roster.map(entry => visibleWidth(entry.identity.model ?? ''))))
@@ -110,12 +110,14 @@ function resolveLayout(roster: P2pRosterEntry[], width: number): ResolvedLayout 
   while (overflows() && layout.gap > P2P_WIDGET_LAYOUT.minimumGap) layout.gap--;
   while (overflows() && layout.contextBarWidth > P2P_WIDGET_LAYOUT.compactContextBarWidth) layout.contextBarWidth--;
   while (overflows() && layout.modelWidth > 1) layout.modelWidth--;
-  while (overflows() && layout.nameWidth > 1) layout.nameWidth--;
   while (overflows() && layout.contextBarWidth > 0) layout.contextBarWidth--;
-  if (overflows() && layout.modelWidth > 0) layout.modelWidth = 0;
-  if (overflows() && layout.nameWidth > 0) layout.nameWidth = 0;
-  if (overflows() && layout.showContext) layout.showContext = false;
+  if (overflows()) layout.modelWidth = 0;
   if (overflows()) layout.inset = 0;
+  while (overflows() && layout.nameWidth > 1) layout.nameWidth--;
+  if (overflows()) layout.showContext = false;
+  if (overflows()) layout.nameWidth = 0;
+  if (overflows()) layout.gap = 0;
+  if (overflows()) layout.harnessWidth = 0;
 
   return layout;
 }
@@ -165,9 +167,11 @@ export class P2PWidgetController {
 
   private static renderRows(roster: P2pRosterEntry[], width: number, theme: Theme): string[] {
     const bounded = safeWidth(width);
-    const layout = resolveLayout(roster, bounded);
-    return roster.map(entry => {
+    const badges = roster.map(({ identity: member }) => formatHarnessBadge(member.harness ?? 'pi'));
+    const layout = resolveLayout(roster, badges, bounded);
+    return roster.map((entry, index) => {
       const fields: string[] = [P2PWidgetController.statusDot(entry, theme)];
+      if (layout.harnessWidth > 0) fields.push(pad(badges[index] ?? '', layout.harnessWidth));
       if (layout.nameWidth > 0) fields.push(pad(dye.colorize(entry.identity.name, { fg: dye.hex(COMMON_COLORS.shinyCyan) }), layout.nameWidth));
       if (layout.modelWidth > 0) fields.push(pad(entry.identity.model ?? '', layout.modelWidth));
       if (layout.showContext) fields.push(contextText(entry, layout.contextBarWidth));

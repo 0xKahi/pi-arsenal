@@ -4,7 +4,7 @@ import { type Component, Container, truncateToWidth, wrapTextWithAnsi } from '@e
 import { Type } from 'typebox';
 import { treeConnector, treeContinuation } from '../../../libs/tui-glyphs.ts';
 import type { P2pCouncilConfig } from '../../../schemas/p2p-council.config.schema.ts';
-import { FormatUtil } from '../format.util.ts';
+import { FormatUtil, formatHarnessBadge } from '../format.util.ts';
 import type { P2pRosterEntry } from '../p2p-council-state.ts';
 import type { P2pHarness } from '../protocol.types.ts';
 import { notConnectedResult, type P2pStateSource, resolveState, textResult } from './tool-helpers.ts';
@@ -17,6 +17,7 @@ export interface P2pLsMember {
   name: string;
   isSelf: boolean;
   harness: P2pHarness;
+  variant?: string;
   canKick: boolean;
   status?: string;
   role?: string;
@@ -47,10 +48,10 @@ export function createP2pLsTool(
     name: P2pLsToolName,
     label: 'p2p ls',
     description: 'List connected council members, their roles and kick eligibility, and the allowed harnesses and variants.',
-    promptSnippet: 'p2p_ls(): inspect council members, your role, allowed harnesses/variants, and can_kick permissions',
+    promptSnippet: 'p2p_ls(): check council members, available variants, and can_kick permissions',
     promptGuidelines: [
-      'use p2p_ls() to inspect all available council members, their roles, allowed harnesses and variants, and whether you can kick them (lineage includes you)',
-      'p2p_ls should be used before deciding how to add or kick council members',
+      'Use p2p_ls() to inspect council members, their roles, statuses, allowed harnesses and variants, and `can_kick` permissions (lineage includes you).',
+      'Call p2p_ls() before messaging, adding, or kicking council members when you need current names, variants, or `can_kick` eligibility.',
     ],
     parameters: p2pLsSchema,
     async execute(): Promise<AgentToolResult<Record<string, unknown>>> {
@@ -93,13 +94,7 @@ export class P2pLsResultComponent implements Component {
   public render(width: number): string[] {
     const safeWidth = Math.max(1, width);
     let header = this.theme.fg('toolTitle', this.theme.bold(P2pLsToolName));
-    if (this.details) {
-      const { councilName, members, allowedHarnesses, allowedPiVariants, allowedClaudeVariants } = this.details;
-      const summary = allowedHarnesses
-        .map(harness => `${harness}[${(harness === 'pi' ? allowedPiVariants : allowedClaudeVariants).join(', ')}]`)
-        .join(' · ');
-      header += ` ${this.theme.fg('text', councilName)} ${this.theme.fg('syntaxNumber', `(${members.length})`)} ${this.theme.fg('muted', summary)}`;
-    }
+    if (this.details) header += ` · ${this.theme.fg('text', this.details.councilName)}`;
     const lines = [truncateToWidth(header, safeWidth, '')];
 
     if (!this.details) {
@@ -108,14 +103,19 @@ export class P2pLsResultComponent implements Component {
       return lines;
     }
 
-    const { members } = this.details;
+    const { members, allowedHarnesses, allowedPiVariants, allowedClaudeVariants } = this.details;
+    const addVariants = (harness: P2pHarness, variants: string[]) => {
+      const line = this.theme.fg('dim', '│ ') + this.theme.fg('muted', `${harness}_variants: [${variants.join(', ')}]`);
+      lines.push(truncateToWidth(line, safeWidth, ''));
+    };
+    addVariants('pi', allowedPiVariants);
+    if (allowedHarnesses.includes('claude')) addVariants('claude', allowedClaudeVariants);
+
     members.forEach((member, index) => {
       const connector = treeConnector(index === members.length - 1);
-      let line = this.theme.fg('dim', connector) + this.theme.fg('text', member.name);
+      let line = `${this.theme.fg('dim', connector)}${this.theme.fg('text', member.name)} ${formatHarnessBadge(member.harness ?? 'pi')}`;
       if (member.isSelf) line += ` ${this.theme.fg('accent', '(you)')}`;
-      line += ` · ${this.theme.fg('muted', member.harness)} · ${this.theme.fg('warning', member.status ?? 'unknown')}`;
-      if (member.canKick) line += ` ${this.theme.fg('accent', '[can_kick]')}`;
-      if (member.role) line += ` · ${this.theme.fg('dim', member.role.replace(/[\r\n\t]/g, ' '))}`;
+      line += ` · ${this.theme.fg('muted', member.variant ?? 'default')} · ${this.theme.fg('warning', member.status ?? 'unknown')}`;
       lines.push(truncateToWidth(line, safeWidth, ''));
     });
 
@@ -159,6 +159,7 @@ function toMember(entry: P2pRosterEntry, selfName: string): P2pLsMember {
     name: identity.name,
     isSelf,
     harness: identity.harness ?? 'pi',
+    variant: identity.variant,
     canKick: Boolean(identity.lineage?.includes(selfName)),
     status: status ? FormatUtil.formatStatus(status) : undefined,
     role: identity.role,
@@ -180,6 +181,7 @@ function formatOutput(details: P2pLsDetails): string {
     if (member.role) lines.push(`    role: ${member.role}`);
     lines.push(
       `    harness: ${member.harness}`,
+      `    variant: ${member.variant ?? 'default'}`,
       `    cwd: ${member.cwd ?? '(unknown)'}`,
       `    status: ${member.status ?? '(unknown)'}`,
       `    can_kick: ${member.canKick}`,

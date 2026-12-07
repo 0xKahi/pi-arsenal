@@ -1,13 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import type { ConfigProvider } from '../../config/config-loader.ts';
 import { PathUtil } from '../../utils/path.util.ts';
-import {
-  formatMembershipNotice,
-  formatPeerBatch,
-  formatPeerMessage,
-  formatRemotePrompt,
-  renderP2pCouncilMessage,
-} from './communication-presentation.ts';
+import { formatPeerBatch, formatRemotePrompt, renderP2pCouncilMessage } from './communication-presentation.ts';
 import { COMMAND_NAME, PI_VIM_KEY_EVENT_ID } from './constants.ts';
 import { resolveP2pIdentity } from './identity.util.ts';
 import { openP2pCouncilModal } from './modal/open-p2p-council-modal.ts';
@@ -15,13 +9,12 @@ import { clearP2pCouncilService, installP2pCouncilService, resolveP2pCouncilServ
 import { type P2pCouncilBindingToken, type P2pCouncilRuntimeBinding, P2pCouncilState } from './p2p-council-state.ts';
 import { CouncilRegistry } from './registry.util.ts';
 import { detectTerminalMux } from './terminal-mux.ts';
-import { createP2pAskTool, P2pAskToolName } from './tools/p2p-ask.tool.ts';
+import { P2pChatToolName, registerP2pChatTool } from './tools/p2p-chat.tool.ts';
 import { createP2pCouncilTool, P2pCouncilToolName } from './tools/p2p-council.tool.ts';
 import { createP2pLsTool, P2pLsToolName } from './tools/p2p-ls.tool.ts';
-import { createP2pSendTool, P2pSendToolName } from './tools/p2p-send.tool.ts';
 import { P2PWidgetController } from './widget/status-widget-controller.ts';
 
-const P2P_CORE_TOOL_NAMES: readonly string[] = [P2pSendToolName, P2pAskToolName, P2pLsToolName];
+const P2P_CORE_TOOL_NAMES: readonly string[] = [P2pChatToolName, P2pLsToolName];
 const P2P_TOOL_NAMES = [...P2P_CORE_TOOL_NAMES, P2pCouncilToolName];
 const AUTO_JOIN_FLAGS = {
   council: 'Council name to auto-join on startup',
@@ -153,24 +146,6 @@ export function activateP2pCouncil(
           details: { kind: 'batch', delivery: 'trigger_when_idle', items },
         },
         { triggerTurn: true },
-      );
-    },
-    deliverSteer: (content, from) => {
-      const item = { from, content };
-      pi.sendMessage(
-        {
-          customType: 'p2p_council',
-          content: formatPeerMessage(item),
-          display: true,
-          details: { kind: 'steer', delivery: 'steer', items: [item] },
-        },
-        { triggerTurn: false, deliverAs: 'steer' },
-      );
-    },
-    deliverMembershipNotice: notice => {
-      pi.sendMessage(
-        { customType: 'p2p_council', content: formatMembershipNotice(notice), display: true, details: notice },
-        { triggerTurn: false, deliverAs: 'steer' },
       );
     },
     runRemotePrompt: (from, prompt) => {
@@ -343,8 +318,7 @@ export function registerP2pCouncil(pi: ExtensionAPI, deps: { config: ConfigProvi
     pi.registerFlag?.(name, { type: 'string', description });
   }
   pi.registerMessageRenderer('p2p_council', renderP2pCouncilMessage);
-  pi.registerTool(createP2pSendTool(currentState));
-  pi.registerTool(createP2pAskTool(currentState));
+  registerP2pChatTool(pi, currentState);
   const getConfig = () => deps.config.getP2pCouncil();
   pi.registerTool(createP2pLsTool(currentState, getConfig));
   pi.registerTool(createP2pCouncilTool(() => resolveP2pCouncilService(), { getConfig, detectMux: detectTerminalMux }));

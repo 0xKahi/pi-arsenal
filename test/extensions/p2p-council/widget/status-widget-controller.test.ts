@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -23,7 +23,6 @@ function makeDeps(overrides: Partial<P2pCouncilStateDeps> & { name: string; regi
     getContextSnapshot: () => ({ tokens: 17_000, contextWindow: 100_000 }),
     isIdle: () => true,
     deliverBatch: () => {},
-    deliverSteer: () => {},
     runRemotePrompt: () => {},
     notify: () => {},
     onChange: () => {},
@@ -114,7 +113,69 @@ describe('status widget controller', () => {
 
     const rows = lines.slice(1, -1).map(plain);
     expect(rows[0]?.indexOf('gpt-5.6-sol')).toBe(rows[1]?.indexOf('gpt-5.6-sol'));
-    expect(rows[0]?.indexOf('[')).toBe(rows[1]?.indexOf('['));
+    expect(rows[0]).toContain('[pi]');
+    expect(rows[1]).toContain('[pi]');
+  });
+
+  test('renders colored mixed harness badges and aligns columns by display width', () => {
+    const state = spawn('local');
+    const roster = spyOn(state, 'getRoster').mockReturnValue([
+      {
+        identity: { name: '界界', model: 'model-a', context: { tokens: 17, contextWindow: 100 } },
+        connectionType: 'host',
+        isSelf: true,
+        status: { kind: 'idle', since: 0 },
+      },
+      {
+        identity: { name: 'peer', harness: 'claude', model: 'model-b', context: { tokens: 100, contextWindow: 100 } },
+        connectionType: 'client',
+        isSelf: false,
+        status: { kind: 'idle', since: 0 },
+      },
+    ]);
+    dye.setEnabled(true);
+    try {
+      const [, pi = '', claude = ''] = P2PWidgetController.renderLines(state, theme, 80);
+      expect(pi).toContain('\x1b[38;2;77;154;191m[');
+      expect(pi).toContain('\x1b[38;2;240;144;130mp');
+      expect(pi).toContain('\x1b[38;2;241;190;88mi');
+      expect(pi).toContain('\x1b[38;2;77;154;191m]');
+      expect(claude).toContain('\x1b[38;2;217;119;87m[claude]');
+      const piRow = plain(pi);
+      const claudeRow = plain(claude);
+      expect(piRow).toStartWith(' ●  [pi]      界界');
+      expect(claudeRow).toStartWith(' ●  [claude]  peer');
+      const column = (row: string, field: string) => visibleWidth(row.slice(0, row.indexOf(field)));
+      expect(column(piRow, 'model-a')).toBe(column(claudeRow, 'model-b'));
+      expect(column(piRow, '[#')).toBe(column(claudeRow, '[#'));
+      expect(column(piRow, '17%')).toBe(column(claudeRow, '100%'));
+
+      const narrow = P2PWidgetController.renderLines(state, theme, 17);
+      expect(narrow.every(line => visibleWidth(line) <= 17)).toBe(true);
+      expect(plain(narrow[1] ?? '')).toBe('● [pi]     … 17%');
+      expect(plain(narrow[2] ?? '')).toBe('● [claude] … 100%');
+    } finally {
+      dye.setEnabled(undefined);
+      roster.mockRestore();
+    }
+  });
+
+  test('keeps the Claude badge and name when narrow layouts drop context', () => {
+    const state = spawn('c');
+    const roster = spyOn(state, 'getRoster').mockReturnValue([
+      {
+        identity: { name: 'c', harness: 'claude', context: { tokens: 100, contextWindow: 100 } },
+        connectionType: 'host',
+        isSelf: true,
+        status: { kind: 'idle', since: 0 },
+      },
+    ]);
+    try {
+      const [, row = ''] = P2PWidgetController.renderLines(state, theme, 14);
+      expect(plain(row)).toBe('● [claude] c');
+    } finally {
+      roster.mockRestore();
+    }
   });
 
   test('expands only borders on a wide terminal and uses a singular member label', async () => {
@@ -128,7 +189,8 @@ describe('status widget controller', () => {
     expect(visibleWidth(wide[0] ?? '')).toBe(180);
     expect(visibleWidth(wide.at(-1) ?? '')).toBe(180);
     expect(wide.at(-1)).toContain('1 member ');
-    expect(plain(wide[1] ?? '').trimEnd()).toBe(plain(normal[1] ?? '').trimEnd());
+    expect(plain(wide[1] ?? '')).toBe(plain(normal[1] ?? ''));
+    expect(plain(wide[1] ?? '')).toStartWith(' ●  [pi]  solo  gpt-5.6-sol  [');
   });
 
   test('degrades narrow layouts without overflow or negative-width errors', async () => {
@@ -144,8 +206,11 @@ describe('status widget controller', () => {
       expect(lines.every(line => visibleWidth(line) <= Math.max(0, width))).toBe(true);
     }
     const narrow = plain(renderCall(calls[0]!, 24)[1] ?? '');
-    expect(narrow).toContain('●');
-    expect(narrow).toContain('17%');
+    expect(narrow).toStartWith('● [pi] agent-');
+    expect(narrow).toEndWith('… 17%');
+    expect(plain(renderCall(calls[0]!, 12)[1] ?? '')).toBe('● [pi] … 17%');
+    expect(plain(renderCall(calls[0]!, 5)[1] ?? '')).toBe('●[pi]');
+    expect(plain(renderCall(calls[0]!, 1)[1] ?? '')).toBe('●');
   });
 
   test('handles Unicode names, ANSI styling, absent values, and factory replacement after roster changes', async () => {
@@ -167,8 +232,9 @@ describe('status widget controller', () => {
     expect(calls.at(-1)?.content).not.toBe(firstFactory);
     const lines = renderCall(calls.at(-1)!, 36);
     expect(lines.every(line => visibleWidth(line) <= 36)).toBe(true);
-    if (dye.enabled) expect(lines.join('\n')).toContain('\x1b[');
-    else expect(lines.join('\n')).not.toContain('\x1b[');
+    // Truncation can emit ANSI resets even with color disabled.
+    const badgeColor = '\x1b[38;2;77;154;191m[';
+    expect(lines.join('\n').includes(badgeColor)).toBe(dye.enabled);
 
     host.disconnect('manual');
     expect(calls.at(-1)).toEqual({ key: STATUS_WIDGET_KEY, content: undefined, options: { placement: 'belowEditor' } });

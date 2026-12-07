@@ -1,8 +1,38 @@
 import { describe, expect, test } from 'bun:test';
 import { dye } from '@0xkahi/cli-dye';
-import { FormatUtil } from '../../../src/extensions/p2p-council/format.util';
+import { FormatUtil, formatElapsed, formatHarnessBadge } from '../../../src/extensions/p2p-council/format.util';
 
 describe('FormatUtil', () => {
+  test('formatHarnessBadge renders known harnesses in their truecolor palette', () => {
+    dye.setEnabled(true);
+    try {
+      const pi = FormatUtil.formatHarnessBadge('pi');
+      expect(dye.strip(pi)).toBe('[pi]');
+      expect(pi).toContain('\x1b[38;2;77;154;191m[');
+      expect(pi).toContain('\x1b[38;2;240;144;130mp');
+      expect(pi).toContain('\x1b[38;2;241;190;88mi');
+      expect(pi).toContain('\x1b[38;2;77;154;191m]');
+      expect(formatHarnessBadge()).toBe(pi);
+
+      const claude = formatHarnessBadge('claude');
+      expect(dye.strip(claude)).toBe('[claude]');
+      expect(claude).toContain('\x1b[38;2;217;119;87m[claude]');
+      expect(formatHarnessBadge('other')).toBe('[other]');
+    } finally {
+      dye.setEnabled(undefined);
+    }
+  });
+
+  test('formatElapsed matches the spawn display for seconds and minutes', () => {
+    expect(FormatUtil.formatElapsed(-1)).toBe('0.0s');
+    expect(formatElapsed(400)).toBe('0.4s');
+    expect(formatElapsed(1_200)).toBe('1.2s');
+    expect(formatElapsed(12_000)).toBe('12.0s');
+    expect(formatElapsed(59_960)).toBe('1m00s');
+    expect(formatElapsed(60_000)).toBe('1m00s');
+    expect(formatElapsed(65_900)).toBe('1m05s');
+  });
+
   test('formatDuration renders seconds, minutes, and hours', () => {
     const now = 1_000_000;
     expect(FormatUtil.formatDuration(now - 5_000, now)).toBe('5s');

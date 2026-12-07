@@ -1,40 +1,37 @@
 import { dye } from '@0xkahi/cli-dye';
 import type { Theme } from '@earendil-works/pi-coding-agent';
-import { Box, type Component, Text, wrapTextWithAnsi } from '@earendil-works/pi-tui';
+import { type Component, Text, truncateToWidth, visibleWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui';
 
 export interface P2pInboundItem {
   from: string;
   content: string;
 }
 
-export interface P2pMembershipNoticeDetails {
-  kind: 'membership_notice';
-  delivery: 'steer';
-  event: 'joined' | 'kicked';
-  member: string;
-  actor?: string;
-  role?: string;
-  cwd?: string;
-  harness?: string;
-}
-
 export type P2pInboundDetails =
-  | P2pMembershipNoticeDetails
-  | { kind: 'steer'; delivery: 'steer'; items: P2pInboundItem[] }
   | { kind: 'batch'; delivery: 'trigger_when_idle'; items: P2pInboundItem[] }
   | { kind: 'remote_prompt'; delivery: 'remote_prompt'; items: P2pInboundItem[] };
 
 export const COLLAPSED_PREVIEW_LINES = 5;
 
-export function formatPreview(text: string, maxLines = COLLAPSED_PREVIEW_LINES): string {
-  const normalized = dye
+function normalizePreview(text: string): string {
+  return dye
     .strip(text)
     .replace(/\r\n?/g, '\n')
     .replace(/[ \t]+/g, ' ')
     .trim();
-  const lines = normalized.split('\n').map(line => line.trimEnd());
-  if (lines.length <= maxLines) return lines.join('\n');
-  return `${lines.slice(0, maxLines).join('\n')}\n…`;
+}
+
+function boundPreview(lines: string[], maxLines: number): string[] {
+  return lines.length <= maxLines ? lines : [...lines.slice(0, maxLines), '…'];
+}
+
+export function formatPreview(text: string, maxLines = COLLAPSED_PREVIEW_LINES): string {
+  return boundPreview(
+    normalizePreview(text)
+      .split('\n')
+      .map(line => line.trimEnd()),
+    maxLines,
+  ).join('\n');
 }
 
 export function formatPeerMessage(item: P2pInboundItem): string {
@@ -48,44 +45,17 @@ export function formatPeerBatch(items: readonly P2pInboundItem[]): string {
 
 /**
  * Only the final assistant message is shipped back (see `resolveRemotePrompt`), so the envelope
- * says "final reply" and rules out answering with `p2p_send`, which would double-send.
+ * says "final reply" and rules out answering with `p2p_chat`, which would double-send.
  */
 export function formatRemotePrompt(item: P2pInboundItem): string {
-  return `[Remote prompt from "${item.from}" — your final reply is returned automatically; do not use p2p_send to answer]\n\n${item.content}`;
-}
-
-function membershipNoticeBody(notice: P2pMembershipNoticeDetails): string {
-  const member = JSON.stringify(notice.member);
-  const actor = notice.actor === undefined ? undefined : JSON.stringify(notice.actor);
-  if (notice.event === 'kicked') {
-    return `Member ${member} left the council (${actor === undefined ? 'kicked' : `kicked by ${actor}`})`;
-  }
-  const metadata = [
-    actor === undefined ? undefined : `added by ${actor}`,
-    notice.role === undefined ? undefined : `role: ${JSON.stringify(notice.role)}`,
-    notice.cwd === undefined ? undefined : `cwd: ${JSON.stringify(notice.cwd)}`,
-    notice.harness === undefined ? undefined : `harness: ${JSON.stringify(notice.harness)}`,
-  ].filter(part => part !== undefined);
-  return `Member ${member} joined${metadata.length ? ` (${metadata.join(', ')})` : ''}`;
-}
-
-export function formatMembershipNotice(notice: P2pMembershipNoticeDetails): string {
-  return `[Council notice] ${membershipNoticeBody(notice)}`;
+  return `[Remote prompt from "${item.from}" — your final reply is returned automatically; do not use p2p_chat to answer]\n\n${item.content}`;
 }
 
 function isInboundDetails(value: unknown): value is P2pInboundDetails {
   if (!value || typeof value !== 'object') return false;
   const details = value as Partial<P2pInboundDetails>;
-  if (details.kind === 'membership_notice') {
-    return (
-      details.delivery === 'steer' &&
-      (details.event === 'joined' || details.event === 'kicked') &&
-      typeof details.member === 'string' &&
-      [details.actor, details.role, details.cwd, details.harness].every(field => field === undefined || typeof field === 'string')
-    );
-  }
   return (
-    (details.kind === 'steer' || details.kind === 'batch' || details.kind === 'remote_prompt') &&
+    (details.kind === 'batch' || details.kind === 'remote_prompt') &&
     Array.isArray(details.items) &&
     details.items.every(item => item && typeof item.from === 'string' && typeof item.content === 'string')
   );
@@ -93,41 +63,54 @@ function isInboundDetails(value: unknown): value is P2pInboundDetails {
 
 const QUOTE_GUTTER = '⎸';
 
-function headingFor(details: P2pInboundDetails): string {
-  if (details.kind === 'membership_notice') return 'council notice · steer';
-  if (details.kind === 'batch') {
-    const noun = details.items.length === 1 ? 'message' : 'messages';
-    return `${details.items.length} council ${noun} · p2p_send · triggered when idle`;
-  }
-  if (details.kind === 'steer') return 'council message · p2p_send · steer';
-  return 'council request · p2p_ask';
-}
-
-/** Build the un-gutted lines for one peer message; the gutter is applied at render time. */
-function chatMessageLines({ data, expanded, theme }: { data: P2pInboundItem; expanded: boolean; theme: Theme }): string[] {
-  const sender = theme.fg('mdQuoteBorder', theme.bold(`@${data.from}`));
-  const content = expanded ? dye.strip(data.content) : formatPreview(data.content);
-  return [sender, ...content.split('\n').map(line => theme.fg('customMessageText', line))];
-}
-
-/**
- * Renders quoted lines with a left gutter that survives soft wrapping: wrapping happens
- * here, against the real render width, so every visual row keeps its gutter.
- */
-class P2pQuoteBlock implements Component {
+class P2pInboundBox implements Component {
   constructor(
-    private readonly lines: readonly string[],
+    private readonly details: P2pInboundDetails,
+    private readonly options: { expanded: boolean; outputPad: number },
     private readonly theme: Theme,
   ) {}
 
   invalidate(): void {
-    // Stateless: lines and theme are fixed at construction, so there is nothing to reset.
+    // Rows are rebuilt at the current width on every render.
   }
 
   render(width: number): string[] {
-    const gutter = this.theme.fg('mdQuoteBorder', QUOTE_GUTTER);
-    const inner = Math.max(1, width - 1);
-    return this.lines.flatMap(line => (line === '' ? [gutter] : wrapTextWithAnsi(line, inner).map(w => `${gutter}${w}`)));
+    if (width < 2) return [];
+    const padding = Math.min(this.options.outputPad, Math.max(0, Math.floor((width - 7) / 2)));
+    const boxWidth = width - 2 * padding;
+    const { kind, items } = this.details;
+    const noun = items.length === 1 ? 'message' : 'messages';
+    const border = (text: string) => this.theme.fg('mdQuoteBorder', text);
+    const title = truncateToWidth(` p2p-council · ${items.length} ${noun} `, boxWidth - 4, '…');
+    const top =
+      border(`╭${'─'.repeat(Math.min(1, boxWidth - 2))}`) +
+      (title ? this.theme.fg('customMessageLabel', this.theme.bold(title)) : '') +
+      border(`${'─'.repeat(Math.max(0, boxWidth - 3 - visibleWidth(title)))}╮`);
+    const lines = [top];
+
+    const inset = boxWidth >= 7 ? ' ' : '';
+    const gutter = boxWidth >= 4 ? QUOTE_GUTTER : '';
+    const innerWidth = boxWidth - 2 - 2 * inset.length - gutter.length;
+    const wrap = (text: string) => wrapTextWithAnsi(text, innerWidth).map(line => truncateToWidth(line, innerWidth, '…'));
+    const row = (text: string, prefix = '') =>
+      `${border('│')}${prefix}${text}${' '.repeat(boxWidth - 2 - visibleWidth(prefix + text))}${border('│')}`;
+
+    if (innerWidth > 0) {
+      items.forEach((item, index) => {
+        if (index > 0) lines.push(row(''));
+        const prefix = inset + border(gutter);
+        const sender = `@${dye.strip(item.from)}${kind === 'remote_prompt' ? ' [awaiting]' : ''}`;
+        for (const line of wrap(sender)) lines.push(row(border(this.theme.bold(line)), prefix));
+        const content = this.options.expanded ? dye.strip(item.content).replace(/\t/g, '    ') : normalizePreview(item.content);
+        const wrapped = wrap(content);
+        const preview = this.options.expanded ? wrapped : boundPreview(wrapped, COLLAPSED_PREVIEW_LINES);
+        for (const line of preview) lines.push(row(this.theme.fg('customMessageText', line), prefix));
+      });
+    }
+
+    lines.push(border(`╰${'─'.repeat(boxWidth - 2)}╯`));
+    const margin = ' '.repeat(padding);
+    return lines.map(line => this.theme.bg('customMessageBg', `${margin}${line}${margin}`));
   }
 }
 
@@ -136,7 +119,8 @@ export function renderP2pCouncilMessage(
   options: { expanded: boolean; outputPad: number },
   theme: Theme,
 ): Component {
-  const details = isInboundDetails(message.details) ? message.details : undefined;
+  if (isInboundDetails(message.details)) return new P2pInboundBox(message.details, options, theme);
+
   const textualContent =
     typeof message.content === 'string'
       ? message.content
@@ -144,17 +128,5 @@ export function renderP2pCouncilMessage(
           .filter(part => part.type === 'text')
           .map(part => part.text ?? '')
           .join('\n');
-  if (!details) return new Text(dye.strip(textualContent), options.outputPad, 0);
-
-  const quoted =
-    details.kind === 'membership_notice'
-      ? [theme.fg('customMessageText', membershipNoticeBody(details))]
-      : details.items
-          .map(item => chatMessageLines({ data: item, expanded: options.expanded, theme }))
-          .flatMap((block, index) => (index === 0 ? block : ['', ...block]));
-
-  const box = new Box(options.outputPad, 0, value => theme.bg('customMessageBg', value));
-  box.addChild(new Text(theme.fg('customMessageLabel', theme.bold(headingFor(details))), 0, 1));
-  box.addChild(new P2pQuoteBlock(quoted, theme));
-  return box;
+  return new Text(dye.strip(textualContent), options.outputPad, 0);
 }

@@ -19,7 +19,6 @@ function makeDeps(overrides: Partial<P2pCouncilStateDeps> & { name: string; regi
     getContextSnapshot: () => ({ tokens: 45_000, contextWindow: 272_000 }),
     isIdle: () => true,
     deliverBatch: () => {},
-    deliverSteer: () => {},
     runRemotePrompt: () => {},
     notify: () => {},
     onChange: () => {},

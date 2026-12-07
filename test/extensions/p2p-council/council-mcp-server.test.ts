@@ -17,7 +17,8 @@ describe('council Streamable HTTP MCP', () => {
   let otherToken: string;
   let host: P2pCouncilState;
   const states: P2pCouncilState[] = [];
-  const hostSteer = jest.fn();
+  const hostBatch = jest.fn();
+  const sendText = jest.fn(async () => {});
 
   function spawn(name: string, overrides: Partial<P2pCouncilStateDeps> = {}): P2pCouncilState {
     const state = new P2pCouncilState({
@@ -27,7 +28,6 @@ describe('council Streamable HTTP MCP', () => {
       getContextSnapshot: () => undefined,
       isIdle: () => true,
       deliverBatch: () => {},
-      deliverSteer: () => {},
       runRemotePrompt: () => {},
       notify: () => {},
       onChange: () => {},
@@ -40,14 +40,15 @@ describe('council Streamable HTTP MCP', () => {
   beforeEach(async () => {
     dir = mkdtempSync(join(tmpdir(), 'council-mcp-'));
     registry = new CouncilRegistry(PathUtil.findFile(dir));
-    hostSteer.mockClear();
+    hostBatch.mockClear();
+    sendText.mockReset();
     let pane = 0;
     host = spawn('host', {
-      deliverSteer: hostSteer,
+      deliverBatch: hostBatch,
       terminalMux: {
         computeSplitTarget: new TerminalMux().computeSplitTarget,
         splitPane: async () => ({ paneId: `%${++pane}` }),
-        sendText: async () => {},
+        sendText,
         closePane: async () => {},
         isPaneAlive: async () => true,
       },
@@ -87,6 +88,10 @@ describe('council Streamable HTTP MCP', () => {
 
   function rpc(method: string, params?: unknown, path?: string): Promise<Response> {
     return post(JSON.stringify({ jsonrpc: '2.0', id: 'req-1', method, params }), path);
+  }
+
+  function chat(args?: unknown): Promise<Response> {
+    return rpc('tools/call', { name: 'p2p_chat', arguments: args });
   }
 
   test('rejects missing and wrong Bearer tokens and any Origin header', async () => {
@@ -154,47 +159,106 @@ describe('council Streamable HTTP MCP', () => {
         tools: [
           { name: 'p2p_ls', inputSchema: { type: 'object', properties: {} } },
           {
-            name: 'p2p_send',
+            name: 'p2p_chat',
             inputSchema: {
               type: 'object',
-              required: ['to', 'message'],
-              properties: { to: { type: 'string' }, message: { type: 'string' }, triggerTurn: { type: 'boolean', default: true } },
+              required: ['requests'],
+              additionalProperties: false,
+              properties: {
+                requests: {
+                  type: 'array',
+                  minItems: 1,
+                  items: {
+                    type: 'object',
+                    required: ['to', 'message'],
+                    additionalProperties: false,
+                    properties: { to: { type: 'string', minLength: 1 }, message: { type: 'string', minLength: 1 } },
+                  },
+                },
+              },
             },
           },
         ],
       },
     });
-    for (const name of ['p2p_council', 'p2p_ask']) {
+    for (const name of ['p2p_council', 'p2p_ask', 'p2p_send']) {
       expect(await (await rpc('tools/call', { name })).json()).toMatchObject({ error: { code: -32601 } });
     }
   });
 
-  test('shares the WebSocket port and routes MCP calls as the registered caller', async () => {
+  test('rejects invalid batches atomically before sending to any target', async () => {
+    const valid = { to: 'other', message: 'deliver this' };
+    const invalidBatches = [
+      undefined,
+      {},
+      { requests: {} },
+      { requests: [] },
+      ...[null, { to: '', message: 'hi' }, { to: 'host', message: '' }, { to: 'host', message: 42 }, { to: 'host', message: 'hi', wait: false }]
+        .map(entry => ({ requests: [valid, entry] })),
+    ];
+    for (const args of invalidBatches) {
+      const response = await chat(args);
+      expect(await response.json()).toMatchObject({ result: { isError: true, content: [{ type: 'text', text: expect.any(String) }] } });
+    }
+    const duplicate = await chat({ requests: [valid, { to: 'other', message: 'different message' }] });
+    expect(await duplicate.json()).toMatchObject({
+      result: { isError: true, content: [{ type: 'text', text: 'Duplicate target "other"' }] },
+    });
+    expect(sendText).not.toHaveBeenCalled();
+  });
+
+  test('reports a tool error when every delivery fails', async () => {
+    const response = await chat({ requests: [{ to: 'worker', message: 'self' }, { to: 'missing', message: 'missing' }] });
+    expect(await response.json()).toMatchObject({
+      result: {
+        isError: true,
+        content: [{ type: 'text', text: '"worker": Failed: Cannot send to yourself\n"missing": Failed: Member "missing" not found' }],
+      },
+    });
+  });
+
+  test('shares the WebSocket port and delivers concurrently in input order as the registered caller', async () => {
     const reply = Promise.withResolvers<{ content: string; from: string }[]>();
     const client = spawn('client', { deliverBatch: items => reply.resolve(items) });
     expect((await client.joinCouncil(entry, { memberRole: 'reviewer' })).success).toBe(true);
     expect(client.getRoster().map(member => member.identity.name)).toEqual(['client', 'host', 'worker', 'other']);
-    hostSteer.mockClear();
 
     const roster = await rpc('tools/call', { name: 'p2p_ls' });
     expect(await roster.json()).toMatchObject({
       result: { content: [{ type: 'text', text: expect.stringContaining('worker (you)') }] },
     });
-    const invalid = await rpc('tools/call', { name: 'p2p_send', arguments: { to: 'host', message: 42, triggerTurn: false } });
-    expect(await invalid.json()).toMatchObject({ error: { code: -32602 } });
-    const self = await rpc('tools/call', { name: 'p2p_send', arguments: { to: 'worker', message: 'self' } });
-    expect(await self.json()).toMatchObject({ result: { isError: true } });
-    expect(hostSteer).not.toHaveBeenCalled();
 
-    const send = await rpc('tools/call', { name: 'p2p_send', arguments: { to: 'host', message: 'from MCP', triggerTurn: false } });
-    expect(await send.json()).toMatchObject({
-      result: { content: [{ type: 'text', text: 'Accepted message for transport to "host"' }] },
+    const paneDelivery = Promise.withResolvers<void>();
+    sendText.mockImplementationOnce(() => paneDelivery.promise);
+    const response = chat({ requests: [
+      { to: 'other', message: 'Claude pane' },
+      { to: 'client', message: 'MCP to WebSocket' },
+      { to: 'Client', message: 'case-sensitive name' },
+      { to: 'host', message: 'from MCP' },
+    ] });
+    try {
+      // The later WebSocket delivery must arrive even while the first pane delivery is pending.
+      expect(await reply.promise).toEqual([{ content: 'MCP to WebSocket', from: 'worker' }]);
+    } finally {
+      paneDelivery.resolve();
+    }
+    expect(await (await response).json()).toMatchObject({
+      result: {
+        isError: false,
+        content: [{
+          type: 'text',
+          text: [
+            '"other": Accepted message for transport to "other"',
+            '"client": Accepted message for transport to "client"',
+            '"Client": Failed: Member "Client" not found',
+            '"host": Accepted message for transport to "host"',
+          ].join('\n'),
+        }],
+      },
     });
-    expect(hostSteer.mock.calls).toEqual([['from MCP', 'worker']]);
-
-    const replySend = await rpc('tools/call', { name: 'p2p_send', arguments: { to: 'client', message: 'MCP to WebSocket' } });
-    expect(await replySend.json()).toHaveProperty('result');
-    expect(await reply.promise).toEqual([{ content: 'MCP to WebSocket', from: 'worker' }]);
+    expect(sendText).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 100 && hostBatch.mock.calls.length === 0; i++) await Bun.sleep(10);
+    expect(hostBatch).toHaveBeenCalledWith([{ content: 'from MCP', from: 'worker' }]);
 
     host.dispose();
     await expect(rpc('ping')).rejects.toThrow();
