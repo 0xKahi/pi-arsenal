@@ -74,19 +74,19 @@ An agent's identity SHALL consist of a name, an optional description, its canoni
 
 ### Requirement: Membership and status propagation
 
-The roster SHALL identify exactly one host and classify all other members as clients, independently of local identity. WebSocket clients SHALL complete a welcome handshake with their final name and the complete roster before reporting join success, and SHALL receive subsequent membership and status updates. External Claude members SHALL appear in that roster without a WebSocket handshake, query it via MCP, and not participate in host election.
+The roster SHALL identify exactly one host and classify all other members as clients, independently of local identity. WebSocket clients SHALL complete a welcome handshake with their final name and the complete roster before reporting join success, and SHALL receive subsequent membership and status updates. External harness members (`claude` and `gemini`) SHALL appear in that roster without a WebSocket handshake, query it via MCP, and not participate in host election.
 
 #### Scenario: Status fields are sufficient to render usage
 - **WHEN** a Pi member publishes a status update
 - **THEN** it carries activity state (idle, thinking, or the active tool), canonical model ID, and context usage (tokens and context window) without requiring additional queries
 
 #### Scenario: Join visibility
-- **WHEN** a new WebSocket client joins a council with an existing host, WebSocket clients, and external Claude members
+- **WHEN** a new WebSocket client joins a council with an existing host, WebSocket clients, and external Claude or Gemini members
 - **THEN** existing WebSocket members are notified of the new client's full identity, and the join completes only after the joiner knows the actual host, all existing members and their roster statuses, and its final assigned name
 
 #### Scenario: External member becomes visible without a WebSocket handshake
-- **WHEN** the host spawns and registers a Claude member
-- **THEN** existing WebSocket members receive its identity and roster status, and the Claude member can query the roster through its authenticated MCP endpoint
+- **WHEN** the host spawns and registers a Claude or Gemini member
+- **THEN** existing WebSocket members receive its identity and roster status, and the external member can query the roster through its authenticated MCP endpoint
 
 #### Scenario: Joining session retains client role
 - **WHEN** an agent connects as a client and receives its welcome handshake
@@ -166,4 +166,4 @@ The council protocol SHALL support id-correlated `manage_request` and `manage_re
 
 #### Scenario: Host failover preserves member metadata
 - **WHEN** the host terminates and a client Pi promotes to host on the same port and token
-- **THEN** the promoted host restores external Claude members from synced metadata (`harness`, `variant`, `lineage`, `paneId`, `mux`) and continues serving their `/mcp` endpoint using credentials recovered from their MCP configs. It also restores Pi-spawned pane tracking (`paneId`, `mux`) in `spawnedPanes` so those panes remain available for layout and kick operations
+- **THEN** the promoted host restores external Claude and Gemini members from synced metadata (`harness`, `variant`, `lineage`, `paneId`, `mux`) and continues serving their `/mcp` endpoint using credentials recovered from their MCP configs. It also restores Pi-spawned pane tracking (`paneId`, `mux`) in `spawnedPanes` so those panes remain available for layout and kick operations

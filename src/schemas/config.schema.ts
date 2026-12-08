@@ -17,7 +17,7 @@ export const ConfigSchema = z.object({
     enabled: false,
     layout: 'inline',
     externalHarnesses: [],
-    variants: { pi: {}, claude: {} },
+    variants: { pi: {}, claude: {}, gemini: {} },
   }),
   multiverse: MultiverseConfigSchema.default({
     enabled: false,

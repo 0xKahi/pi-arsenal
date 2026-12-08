@@ -11,7 +11,7 @@ export type P2pStatus = { kind: 'idle'; since: number } | { kind: 'thinking'; si
 
 export type P2pContextSnapshot = { tokens: number | null; contextWindow: number };
 
-export const P2pHarnessSchema = z.enum(['pi', 'claude']);
+export const P2pHarnessSchema = z.enum(['pi', 'claude', 'gemini']);
 export type P2pHarness = z.infer<typeof P2pHarnessSchema>;
 
 export const P2pMuxSchema = z.enum(['rex', 'tmux']);

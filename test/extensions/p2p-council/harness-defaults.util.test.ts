@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { resolveClaudeDefaultModel, resolvePiDefaultModel } from '../../../src/extensions/p2p-council/harness-defaults.util.ts';
+import { resolveClaudeDefaultModel, resolveGeminiDefaultModel, resolvePiDefaultModel } from '../../../src/extensions/p2p-council/harness-defaults.util.ts';
 
 describe('harness model defaults', () => {
   let root: string;
@@ -64,6 +64,27 @@ describe('harness model defaults', () => {
       effort: 'max',
     });
     expect(resolveClaudeDefaultModel({ homeDir, env: { CLAUDE_CONFIG_DIR: ' ' } })).toEqual({ model: 'home-model' });
+  });
+
+  test('Gemini reads and trims model and effort from Antigravity CLI home settings', () => {
+    const settings = join(homeDir, '.gemini', 'antigravity-cli', 'settings.json');
+    writeSettings(settings, '{"model":" gemini-3-pro ","effort":" high "}');
+    expect(resolveGeminiDefaultModel({ homeDir })).toEqual({ model: 'gemini-3-pro', effort: 'high' });
+
+    writeSettings(settings, '{"model":" ","effort":" low "}');
+    expect(resolveGeminiDefaultModel({ homeDir })).toEqual({ effort: 'low' });
+
+    writeSettings(settings, '{"model":"gemini-3-pro","effort":42}');
+    expect(resolveGeminiDefaultModel({ homeDir })).toEqual({ model: 'gemini-3-pro' });
+  });
+
+  test('Gemini ignores missing, malformed, and non-object settings', () => {
+    const settings = join(homeDir, '.gemini', 'antigravity-cli', 'settings.json');
+    expect(resolveGeminiDefaultModel({ homeDir })).toEqual({});
+    for (const contents of ['{', 'null', '[]']) {
+      writeSettings(settings, contents);
+      expect(resolveGeminiDefaultModel({ homeDir })).toEqual({});
+    }
   });
 
   test('ignores missing, malformed, and non-object settings', () => {

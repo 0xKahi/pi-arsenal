@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -123,7 +123,32 @@ describe('p2p-council tools', () => {
     }
     expect(ls.promptSnippet).toMatch(/members.*variants.*can_kick/);
     expect(ls.promptGuidelines?.join(' ')).toMatch(/council members.*variants.*can_kick/);
-    expect(chat.promptGuidelines?.join(' ')).toMatch(/distinct targets.*wait=false.*wait=true.*idle Pi peer.*external harnesses/);
+    expect(chat.promptGuidelines?.join(' ')).toMatch(/distinct targets.*wait=false.*wait=true.*idle Pi peer.*external harnesses.*claude, gemini.*wait=false/);
+  });
+
+  test('p2p_chat renders a colored Gemini badge for external sends', async () => {
+    const state = spawn('agent');
+    const roster = spyOn(state, 'getRoster').mockReturnValue([
+      { identity: { name: 'advisor', harness: 'gemini' }, status: undefined, connectionType: 'client', isSelf: false },
+    ]);
+    const send = spyOn(state, 'sendChat').mockReturnValue({ success: true, delivery: Promise.resolve({ success: true }) });
+    const connected = spyOn(state, 'isConnected').mockReturnValue(true);
+    const tool = createP2pChatTool(state);
+    const params = { requests: [{ to: 'advisor', message: 'Review this', wait: false }] };
+    const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text };
+    dye.setEnabled(true);
+    try {
+      const result = await tool.execute('id', params, undefined, undefined, undefined as never);
+      const row = tool.renderResult?.(result, { expanded: false, isPartial: false }, theme as never, undefined as never).render(80)[1] ?? '';
+      expect(send).toHaveBeenCalledWith('advisor', 'Review this');
+      expect(dye.strip(row)).toContain('advisor [gemini]');
+      expect(row).toContain('\x1b[38;2;103;185;244m[');
+    } finally {
+      dye.setEnabled(undefined);
+      connected.mockRestore();
+      send.mockRestore();
+      roster.mockRestore();
+    }
   });
 
   test('p2p_ls defaults to Pi and reports when the caller has no role', async () => {
@@ -135,6 +160,7 @@ describe('p2p-council tools', () => {
     expect(text).toContain('Allowed Harnesses: pi\n');
     expect(text).toContain('allowed_pi_variants: default\n');
     expect(text).not.toContain('allowed_claude_variants');
+    expect(text).not.toContain('allowed_gemini_variants');
     expect(text).toContain('client-a (you)');
     expect(text).toContain('variant: default');
     expect(result.details).toMatchObject({
@@ -143,6 +169,7 @@ describe('p2p-council tools', () => {
       allowedHarnesses: ['pi'],
       allowedPiVariants: ['default'],
       allowedClaudeVariants: [],
+      allowedGeminiVariants: [],
     });
   });
 
@@ -182,16 +209,18 @@ describe('p2p-council tools', () => {
       variants: {
         pi: { fast: { provider: 'openai', modelId: 'private-model' } },
         claude: { careful: { effort: 'high' } },
+        gemini: { quick: { effort: 'low' } },
       },
     };
     const tool = createP2pLsTool(host, () => config);
-    config.externalHarnesses = ['claude']; // Read the current policy at execution, not at registration.
+    config.externalHarnesses = ['claude', 'gemini']; // Read the current policy at execution, not at registration.
     const result = await tool.execute('id', {}, undefined, undefined, undefined as never);
     const text = result.content[0]?.type === 'text' ? result.content[0].text : '';
     expect(text).toContain('Your Role: coordinator');
-    expect(text).toContain('Allowed Harnesses: pi, claude');
+    expect(text).toContain('Allowed Harnesses: pi, claude, gemini');
     expect(text).toContain('allowed_pi_variants: default, fast');
     expect(text).toContain('allowed_claude_variants: default, careful');
+    expect(text).toContain('allowed_gemini_variants: default, quick');
     expect(text).toMatch(
       /host-a \(you\)\n    role: coordinator\n    harness: pi\n    variant: default\n    cwd: \/tmp\/host-a\n    status: idle [^\n]+\n    can_kick: false/,
     );
@@ -204,9 +233,10 @@ describe('p2p-council tools', () => {
     expect(result.details).toMatchObject({
       councilName: 'ls-council',
       selfRole: 'coordinator',
-      allowedHarnesses: ['pi', 'claude'],
+      allowedHarnesses: ['pi', 'claude', 'gemini'],
       allowedPiVariants: ['default', 'fast'],
       allowedClaudeVariants: ['default', 'careful'],
+      allowedGeminiVariants: ['default', 'quick'],
     });
     const members = (result.details as P2pLsDetails).members;
     expect(members).toEqual(
@@ -242,7 +272,8 @@ describe('p2p-council tools', () => {
     const piOnly = await tool.execute('id', {}, undefined, undefined, undefined as never);
     expect(piOnly.details.allowedHarnesses).toEqual(['pi']);
     expect(piOnly.details.allowedClaudeVariants).toEqual([]);
-    expect(piOnly.content[0]?.type === 'text' ? piOnly.content[0].text : '').not.toContain('allowed_claude_variants');
+    expect(piOnly.details.allowedGeminiVariants).toEqual([]);
+    expect(piOnly.content[0]?.type === 'text' ? piOnly.content[0].text : '').not.toMatch(/allowed_(claude|gemini)_variants/);
   });
 
   test('p2p_ls renders a compact member tree and reveals full output when expanded', () => {
@@ -254,9 +285,10 @@ describe('p2p-council tools', () => {
     const details: P2pLsDetails = {
       councilName: 'example',
       selfRole: 'lead',
-      allowedHarnesses: ['pi', 'claude'],
+      allowedHarnesses: ['pi', 'claude', 'gemini'],
       allowedPiVariants: ['default', 'fast'],
       allowedClaudeVariants: ['default', 'careful'],
+      allowedGeminiVariants: ['default', 'quick'],
       members: [
         { name: 'agent', status: 'idle', isSelf: true, harness: 'pi', canKick: false, role: 'lead' },
         { name: 'peer', status: 'thinking', isSelf: false, harness: 'claude', variant: 'careful', canKick: true, role: 'reviewer' },
@@ -267,18 +299,27 @@ describe('p2p-council tools', () => {
     const collapsed = component.render(120);
     expect(collapsed.map(line => dye.strip(line))).toEqual([
       'p2p_ls · example',
-      '│ pi_variants: [default, fast]',
-      '│ claude_variants: [default, careful]',
+      '│ variants:',
+      '│ [pi]: [default, fast]',
+      '│ [claude]: [default, careful]',
+      '│ [gemini]: [default, quick]',
+      '│',
       '├─ agent [pi] (you) · default · idle',
       '└─ peer [claude] · careful · thinking',
     ]);
     const narrow = component.render(28);
-    expect(narrow).toHaveLength(5);
+    expect(narrow).toHaveLength(8);
     expect(narrow.every(line => visibleWidth(line) <= 28)).toBe(true);
-    expect(dye.strip(narrow[4] ?? '')).not.toContain('thinking');
+    expect(dye.strip(narrow[7] ?? '')).not.toContain('thinking');
 
     const piOnly = new P2pLsResultComponent(theme, { ...details, allowedHarnesses: ['pi'] }, output, false).render(120);
-    expect(piOnly.some(line => line.includes('claude_variants:'))).toBe(false);
+    expect(piOnly.slice(1, 6).map(line => dye.strip(line))).toEqual([
+      '│ variants:',
+      '│ [pi]: [default, fast]',
+      '│ [claude]: none',
+      '│ [gemini]: none',
+      '│',
+    ]);
 
     const expanded = new P2pLsResultComponent(theme, details, output, true).render(120);
     expect(expanded.slice(0, collapsed.length)).toEqual(collapsed);

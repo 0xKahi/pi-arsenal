@@ -13,58 +13,70 @@ const theme = {
 describe('SetupTab', () => {
   const config = P2pCouncilConfigSchema.parse({});
 
-  for (const mux of ['rex', 'tmux'] as const) {
-    test(`shows availability under ${mux}`, () => {
-      const tab = new SetupTab(theme, { config, detectedMux: { mux, paneId: 'test-pane' }, defaults: {} });
-      expect(tab.render(100)).toContain(`  [success]p2p_council: enabled (${mux})`);
-    });
-  }
-
   test('shows the terminal requirement, Pi-only harnesses, and default variants without a mux or config overrides', () => {
     const tab = new SetupTab(theme, { config, detectedMux: undefined, defaults: {} });
     const lines = tab.render(100);
     expect(lines).toContain('  [warning]p2p_council: disabled (requires tmux or rex terminal)');
     expect(lines).toContain('  Allowed harnesses: pi');
-    expect(lines.slice(lines.indexOf('  [accent]Pi variants') + 1)).toEqual(['  default', '', '  [accent]Claude variants', '  default']);
-  });
-
-  test('shows configured harnesses and Pi and Claude variants with optional fields', () => {
-    const tab = new SetupTab(miniVimTestTheme, {
-      config: P2pCouncilConfigSchema.parse({
-        externalHarnesses: ['claude'],
-        variants: {
-          pi: {
-            fast: { provider: 'openai', modelId: 'gpt-fast', reasoning: 'low' },
-            review: { provider: 'anthropic', modelId: 'claude-sonnet' },
-          },
-          claude: { deep: { model: 'opus', effort: 'high' }, lite: { effort: 'low' }, quick: { model: 'haiku' }, inherited: {} },
-        },
-      }),
-      detectedMux: undefined,
-      defaults: {
-        pi: { provider: 'openai', modelId: 'gpt-default', reasoning: 'medium' },
-        claude: { model: 'sonnet', effort: 'medium' },
-      },
-    });
-
-    expect(tab.render(100)).toEqual([
-      '  Agent-managed council setup',
-      '  p2p_council: disabled (requires tmux or rex terminal)',
-      '  Allowed harnesses: pi, claude',
+    expect(lines.slice(lines.indexOf('  [accent]Pi variants') + 1)).toEqual([
+      '  default',
       '',
-      '  Pi variants',
-      '  default: openai/gpt-default (reasoning: medium)',
-      '  fast: openai/gpt-fast (reasoning: low)',
-      '  review: anthropic/claude-sonnet',
+      '  [accent]Claude variants',
+      '  default',
       '',
-      '  Claude variants',
-      '  default · model: sonnet · effort: medium',
-      '  deep · model: opus · effort: high',
-      '  lite · effort: low',
-      '  quick · model: haiku',
-      '  inherited',
+      '  [accent]Gemini variants',
+      '  default',
     ]);
   });
+
+  for (const mux of ['rex', 'tmux', undefined] as const) {
+    test(`shows configured harnesses and variants ${mux ? `under ${mux}` : 'without a mux'}`, () => {
+      const tab = new SetupTab(theme, {
+        config: P2pCouncilConfigSchema.parse({
+          externalHarnesses: ['claude', 'gemini'],
+          variants: {
+            pi: {
+              fast: { provider: 'openai', modelId: 'gpt-fast', reasoning: 'low' },
+              review: { provider: 'anthropic', modelId: 'claude-sonnet' },
+            },
+            claude: { deep: { model: 'opus', effort: 'high' }, lite: { effort: 'low' }, quick: { model: 'haiku' }, inherited: {} },
+            gemini: { deep: { model: 'gemini-pro', effort: 'high' }, lite: { effort: 'low' }, quick: { model: 'gemini-flash' }, inherited: {} },
+          },
+        }),
+        detectedMux: mux ? { mux, paneId: 'test-pane' } : undefined,
+        defaults: {
+          pi: { provider: 'openai', modelId: 'gpt-default', reasoning: 'medium' },
+          claude: { model: 'sonnet', effort: 'medium' },
+          gemini: { model: 'gemini-default', effort: 'medium' },
+        },
+      });
+
+      expect(tab.render(100)).toEqual([
+        '  [accent]Agent-managed council setup',
+        mux ? `  [success]p2p_council: enabled (${mux})` : '  [warning]p2p_council: disabled (requires tmux or rex terminal)',
+        '  Allowed harnesses: pi, claude, gemini',
+        '',
+        '  [accent]Pi variants',
+        '  default: openai/gpt-default (reasoning: medium)',
+        '  fast: openai/gpt-fast (reasoning: low)',
+        '  review: anthropic/claude-sonnet',
+        '',
+        '  [accent]Claude variants',
+        '  default · model: sonnet · effort: medium',
+        '  deep · model: opus · effort: high',
+        '  lite · effort: low',
+        '  quick · model: haiku',
+        '  inherited',
+        '',
+        '  [accent]Gemini variants',
+        '  default · model: gemini-default · effort: medium',
+        '  deep · model: gemini-pro · effort: high',
+        '  lite · effort: low',
+        '  quick · model: gemini-flash',
+        '  inherited',
+      ]);
+    });
+  }
 
   test('shows partial defaults without adding missing fields', () => {
     const tab = new SetupTab(miniVimTestTheme, {

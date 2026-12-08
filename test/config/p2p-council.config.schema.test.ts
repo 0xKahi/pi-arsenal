@@ -7,9 +7,9 @@ describe('P2P Council configuration schema', () => {
       enabled: false,
       layout: 'inline',
       externalHarnesses: [],
-      variants: { pi: {}, claude: {} },
+      variants: { pi: {}, claude: {}, gemini: {} },
     });
-    expect(P2pCouncilConfigSchema.parse({ variants: {} }).variants).toEqual({ pi: {}, claude: {} });
+    expect(P2pCouncilConfigSchema.parse({ variants: {} }).variants).toEqual({ pi: {}, claude: {}, gemini: {} });
   });
 
   it('keeps omitted fields and variant maps absent in overrides', () => {
@@ -17,9 +17,15 @@ describe('P2P Council configuration schema', () => {
     expect(P2pCouncilConfigPartialSchema.parse({ variants: { claude: {} } })).toEqual({ variants: { claude: {} } });
   });
 
+  it('accepts Gemini as the only external harness', () => {
+    const input = { externalHarnesses: ['gemini'] } satisfies P2pCouncilConfigPartial;
+    expect(P2pCouncilConfigSchema.parse(input).externalHarnesses).toEqual(['gemini']);
+    expect(P2pCouncilConfigPartialSchema.parse(input)).toEqual(input);
+  });
+
   it('accepts named variants with and without optional settings', () => {
     const input = {
-      externalHarnesses: ['claude'],
+      externalHarnesses: ['claude', 'gemini'],
       variants: {
         pi: {
           fast: { provider: 'openai', modelId: 'fast-model' },
@@ -28,6 +34,10 @@ describe('P2P Council configuration schema', () => {
         claude: {
           inherited: {},
           deep: { model: 'opus', effort: 'max' },
+        },
+        gemini: {
+          inherited: {},
+          deep: { model: 'gemini-pro', effort: 'high' },
         },
       },
     } satisfies P2pCouncilConfigPartial;
@@ -38,6 +48,7 @@ describe('P2P Council configuration schema', () => {
 
   it.each([
     [{ externalHarnesses: ['pi'] }, ['externalHarnesses', 0]],
+    [{ externalHarnesses: ['gemini', 'unknown'] }, ['externalHarnesses', 1]],
     [{ variants: { pi: { fast: { modelId: 'fast-model' } } } }, ['variants', 'pi', 'fast', 'provider']],
     [{ variants: { pi: { fast: { provider: 'openai' } } } }, ['variants', 'pi', 'fast', 'modelId']],
     [{ variants: { pi: { fast: { provider: '', modelId: 'fast-model' } } } }, ['variants', 'pi', 'fast', 'provider']],
@@ -45,6 +56,9 @@ describe('P2P Council configuration schema', () => {
     [{ variants: { pi: { fast: { provider: 'openai', modelId: 'fast-model', reasoning: 'max' } } } }, ['variants', 'pi', 'fast', 'reasoning']],
     [{ variants: { claude: { fast: { effort: 'minimal' } } } }, ['variants', 'claude', 'fast', 'effort']],
     [{ variants: { claude: { fast: { model: '' } } } }, ['variants', 'claude', 'fast', 'model']],
+    [{ variants: { gemini: { fast: { model: '' } } } }, ['variants', 'gemini', 'fast', 'model']],
+    [{ variants: { gemini: { fast: { effort: 1 } } } }, ['variants', 'gemini', 'fast', 'effort']],
+    [{ variants: { gemini: { fast: { effort: 'minimal' } } } }, ['variants', 'gemini', 'fast', 'effort']],
   ])('rejects invalid council settings: %p', (input, path) => {
     for (const schema of [P2pCouncilConfigSchema, P2pCouncilConfigPartialSchema]) {
       const result = schema.safeParse(input);

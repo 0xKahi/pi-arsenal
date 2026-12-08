@@ -13,6 +13,11 @@ export interface ClaudeDefaultModel {
   effort?: string;
 }
 
+export interface GeminiDefaultModel {
+  model?: string;
+  effort?: string;
+}
+
 export interface HarnessDefaultOptions {
   cwd?: string;
   env?: Record<string, string | undefined>;
@@ -58,5 +63,12 @@ export function resolveClaudeDefaultModel({ cwd, env = process.env, homeDir = ho
     nonEmptyString(local.effortLevel) ??
     nonEmptyString(project.effortLevel) ??
     nonEmptyString(global.effortLevel);
+  return { ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) };
+}
+
+export function resolveGeminiDefaultModel({ homeDir = homedir() }: HarnessDefaultOptions = {}): GeminiDefaultModel {
+  const global = readSettings(join(homeDir, '.gemini', 'antigravity-cli', 'settings.json'));
+  const model = nonEmptyString(global.model);
+  const effort = nonEmptyString(global.effort);
   return { ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) };
 }

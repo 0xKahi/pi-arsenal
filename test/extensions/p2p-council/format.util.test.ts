@@ -17,6 +17,9 @@ describe('FormatUtil', () => {
       const claude = formatHarnessBadge('claude');
       expect(dye.strip(claude)).toBe('[claude]');
       expect(claude).toContain('\x1b[38;2;217;119;87m[claude]');
+      const gemini = formatHarnessBadge('gemini');
+      expect(dye.strip(gemini)).toBe('[gemini]');
+      expect(gemini).not.toBe('[gemini]');
       expect(formatHarnessBadge('other')).toBe('[other]');
     } finally {
       dye.setEnabled(undefined);

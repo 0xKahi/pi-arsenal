@@ -132,10 +132,16 @@ describe('status widget controller', () => {
         isSelf: false,
         status: { kind: 'idle', since: 0 },
       },
+      {
+        identity: { name: 'advisor', harness: 'gemini', model: 'model-c', context: { tokens: 50, contextWindow: 100 } },
+        connectionType: 'client',
+        isSelf: false,
+        status: { kind: 'idle', since: 0 },
+      },
     ]);
     dye.setEnabled(true);
     try {
-      const [, pi = '', claude = ''] = P2PWidgetController.renderLines(state, theme, 80);
+      const [, pi = '', claude = '', gemini = ''] = P2PWidgetController.renderLines(state, theme, 80);
       expect(pi).toContain('\x1b[38;2;77;154;191m[');
       expect(pi).toContain('\x1b[38;2;240;144;130mp');
       expect(pi).toContain('\x1b[38;2;241;190;88mi');
@@ -143,10 +149,14 @@ describe('status widget controller', () => {
       expect(claude).toContain('\x1b[38;2;217;119;87m[claude]');
       const piRow = plain(pi);
       const claudeRow = plain(claude);
+      const geminiRow = plain(gemini);
+      expect(gemini).not.toBe(geminiRow);
       expect(piRow).toStartWith(' ●  [pi]      界界');
       expect(claudeRow).toStartWith(' ●  [claude]  peer');
+      expect(geminiRow).toStartWith(' ●  [gemini]  advisor');
       const column = (row: string, field: string) => visibleWidth(row.slice(0, row.indexOf(field)));
       expect(column(piRow, 'model-a')).toBe(column(claudeRow, 'model-b'));
+      expect(column(piRow, 'model-a')).toBe(column(geminiRow, 'model-c'));
       expect(column(piRow, '[#')).toBe(column(claudeRow, '[#'));
       expect(column(piRow, '17%')).toBe(column(claudeRow, '100%'));
 

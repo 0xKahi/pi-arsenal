@@ -18,6 +18,8 @@ const managedIdentity: P2pIdentity = {
   mux: 'tmux',
 };
 
+const geminiIdentity: P2pIdentity = { name: 'advisor', harness: 'gemini', model: 'gemini-3-pro' };
+
 const welcome: WelcomeMsg = {
   type: 'welcome',
   assignedName: 'client-a-2',
@@ -36,6 +38,7 @@ const validMessages: P2pMessage[] = [
   welcome,
   { type: 'member_joined', identity: { name: 'client-a', description: 'description', cwd: '/tmp' } },
   { type: 'member_joined', identity: managedIdentity, role: 'reviews PRs' },
+  { type: 'member_joined', identity: geminiIdentity },
   { type: 'member_left', name: 'client-a' },
   chat,
   { type: 'prompt_request', id: 'id', from: 'client-a', to: 'host-a', prompt: 'question' },
@@ -54,6 +57,7 @@ const validMessages: P2pMessage[] = [
     callerCwd: '/tmp',
   },
   { type: 'manage_request', id: 'add-2', action: 'add', members: [{ name: 'writer', harness: 'pi' }] },
+  { type: 'manage_request', id: 'add-3', action: 'add', members: [{ name: 'advisor', harness: 'gemini' }] },
   { type: 'manage_request', id: 'kick-1', action: 'kick', members: [{ name: 'writer' }] },
   {
     type: 'manage_response',
@@ -90,6 +94,7 @@ describe('p2p wire protocol', () => {
 
   test('validates identity metadata and allows legacy identities without a harness', () => {
     expect(P2pIdentitySchema.parse(managedIdentity)).toEqual(managedIdentity);
+    expect(P2pIdentitySchema.parse(geminiIdentity)).toEqual(geminiIdentity);
     expect(P2pIdentitySchema.parse({ name: 'legacy', description: 'reviews PRs' })).toEqual({ name: 'legacy', description: 'reviews PRs' });
 
     for (const fields of [{ role: 1 }, { harness: 'unknown' }, { mux: 'screen' }, { lineage: [123] }, { variant: false }, { paneId: 2 }]) {

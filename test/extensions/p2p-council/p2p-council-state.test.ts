@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { WebSocket, WebSocketServer } from 'ws';
+import { getGeminiMcpBridgePath } from '../../../src/extensions/p2p-council/gemini-agy.util.ts';
 import { P2pCouncilState, type P2pCouncilStateDeps } from '../../../src/extensions/p2p-council/p2p-council-state.ts';
 import { CouncilRegistry, type CouncilRegistryEntry, councilUrl, listLiveCouncils } from '../../../src/extensions/p2p-council/registry.util.ts';
 import { type DetectedMux, TerminalMux } from '../../../src/extensions/p2p-council/terminal-mux.ts';
+import { createP2pChatTool } from '../../../src/extensions/p2p-council/tools/p2p-chat.tool.ts';
 import { P2pCouncilConfigSchema } from '../../../src/schemas/p2p-council.config.schema.ts';
 import { PathUtil } from '../../../src/utils/path.util.ts';
 
@@ -920,7 +922,10 @@ describe('P2pCouncilState', () => {
     await waitFor(() => host.getRoster().some(member => member.identity.name === 'worker'));
     if (action === 'remove') host.removeExternalMember('worker');
     else host.dispose();
-    expect(await spawning).toEqual({ success: false, error: 'not_host' });
+    expect(await spawning).toEqual({
+      success: false,
+      error: action === 'remove' ? 'Claude member was removed before becoming ready' : 'not_host',
+    });
     expect(mux.isPaneAlive).not.toHaveBeenCalled();
     expect(registry.findMcpConfig('claude-cancel', 'worker')).toBeUndefined();
   });
@@ -1195,4 +1200,362 @@ describe('P2pCouncilState', () => {
     expect(client.removeExternalMember('claude-peer')).toBe(true);
     expect(existsSync(configPath)).toBe(false);
   }, 10000);
+
+  describe('Gemini external members', () => {
+    const council = 'aa';
+    const member = 'gem-rev';
+    const serverKey = 'p2p-council';
+    const config = P2pCouncilConfigSchema.parse({
+      externalHarnesses: ['gemini'],
+      variants: { gemini: { review: { model: 'gemini-pro', effort: 'high' } } },
+    });
+    const unrelatedConfig = { theme: 'dark', mcpServers: { other: { command: 'unrelated' } } };
+    const permissions = { allow: ['mcp(p2p-council/p2p_ls)', 'mcp(p2p-council/p2p_chat)'] };
+    let homeDir: string;
+    let mcpConfigPath: string;
+    let workspace: string;
+    let mux: ReturnType<typeof mockMux>;
+
+    beforeEach(() => {
+      homeDir = join(dir, 'home');
+      const configDir = join(homeDir, '.gemini', 'config');
+      mcpConfigPath = join(configDir, 'mcp_config.json');
+      mkdirSync(configDir, { recursive: true });
+      writeFileSync(mcpConfigPath, JSON.stringify(unrelatedConfig));
+      workspace = join(dir, 'workspace');
+      mkdirSync(workspace);
+      mux = mockMux();
+    });
+
+    function geminiState(name: string, overrides: Partial<P2pCouncilStateDeps> = {}) {
+      return spawn(name, {
+        getConfig: () => config,
+        terminalMux: mux,
+        detectMux: () => ({ mux: 'tmux', paneId: '%0' }),
+        geminiHomeDir: homeDir,
+        identity: { name, cwd: workspace, description: undefined },
+        ...overrides,
+      });
+    }
+
+    async function start(overrides?: Partial<P2pCouncilStateDeps>) {
+      const host = geminiState('host', overrides);
+      expect(await host.createCouncil(council)).toEqual({ success: true });
+      const entry = registry.read(council);
+      if (!entry) throw new Error('missing council entry');
+      return { host, entry };
+    }
+
+    function addGemini(caller: P2pCouncilState, options: { name?: string; cwd?: string; role?: string; variant?: string } = {}) {
+      return caller.manageMembers({ action: 'add', members: [{ name: member, harness: 'gemini', ...options }] });
+    }
+
+    function configPathForSplit(index = 0): string {
+      const [env, assignment, launcher] = mux.splitPane.mock.calls[index]?.[0].command ?? [];
+      const prefix = 'P2P_COUNCIL_MCP_CONFIG=';
+      if (env !== 'env' || launcher !== 'agy' || !assignment?.startsWith(prefix) || assignment.length === prefix.length) {
+        throw new Error('missing agy MCP config environment assignment');
+      }
+      return assignment.slice(prefix.length);
+    }
+
+    function expectRegistryConfig(entry: CouncilRegistryEntry, name: string, index = 0): string {
+      const configPath = configPathForSplit(index);
+      expect(registry.findMcpConfig(council, name)).toBe(configPath);
+      expect(statSync(configPath).mode & 0o777).toBe(0o600);
+      const token = getMemberToken(registry, council, name);
+      expect(token).not.toBe(entry.token);
+      expect(JSON.parse(readFileSync(configPath, 'utf8'))).toEqual({
+        mcpServers: {
+          [serverKey]: {
+            type: 'http',
+            url: `http://127.0.0.1:${entry.port}/mcp?member=${encodeURIComponent(name)}`,
+            headers: { Authorization: `Bearer ${token}` },
+          },
+        },
+      });
+      return token;
+    }
+
+    function settingsPathForSplit(index = 0): string {
+      const command = mux.splitPane.mock.calls[index]?.[0].command;
+      const flagIndex = command?.indexOf('--settings') ?? -1;
+      const path = flagIndex < 0 ? undefined : command?.[flagIndex + 1];
+      if (!path) throw new Error('missing agy --settings path');
+      return path;
+    }
+
+    function expectBridgeRegistered() {
+      expect(JSON.parse(readFileSync(mcpConfigPath, 'utf8'))).toEqual({
+        ...unrelatedConfig,
+        mcpServers: { ...unrelatedConfig.mcpServers, [serverKey]: { command: 'bun', args: [getGeminiMcpBridgePath(homeDir)] } },
+      });
+    }
+
+    function expectGeminiFilesRemoved(settingsPath: string) {
+      expect(registry.findMcpConfig(council, member)).toBeUndefined();
+      expect(existsSync(configPathForSplit())).toBe(false);
+      expect(existsSync(settingsPath)).toBe(false);
+      expectBridgeRegistered();
+    }
+
+    test('spawns agy with the variant, scoped private MCP settings, and an interactive prompt, then waits for MCP', async () => {
+      const { host, entry } = await start({ externalReadyTimeoutMs: 2_000 });
+      const cwd = join(workspace, 'review');
+      mkdirSync(cwd);
+      const globalSettingsDir = join(homeDir, '.gemini', 'antigravity-cli');
+      const globalSettingsPath = join(globalSettingsDir, 'settings.json');
+      mkdirSync(globalSettingsDir);
+      const globalSettings = '{"model":"user-default","trustedWorkspaces":["/unrelated"]}';
+      writeFileSync(globalSettingsPath, globalSettings);
+      let settled = false;
+      const adding = addGemini(host, { cwd, role: 'review patches', variant: 'review' }).then(response => {
+        settled = true;
+        return response;
+      });
+      await waitFor(() => host.getRoster().some(({ identity }) => identity.name === member));
+      expect(settled).toBe(false);
+
+      const configPath = configPathForSplit();
+      const token = expectRegistryConfig(entry, member);
+      expectBridgeRegistered();
+      const settingsPath = settingsPathForSplit();
+      expect(dirname(settingsPath)).toBe(dir);
+      expect(statSync(settingsPath).mode & 0o777).toBe(0o600);
+      expect(JSON.parse(readFileSync(settingsPath, 'utf8'))).toEqual({
+        permissions,
+        trustedWorkspaces: [realpathSync(cwd)],
+      });
+      expect(registry.list().map(council => council.name)).toEqual([council]);
+      expect(existsSync(settingsPath)).toBe(true);
+      expect(readFileSync(globalSettingsPath, 'utf8')).toBe(globalSettings);
+
+      const split = mux.splitPane.mock.calls[0]?.[0];
+      expect(split).toMatchObject({ cwd, targetPaneId: '%0', mux: 'tmux' });
+      expect(split?.command).toEqual([
+        'env',
+        `P2P_COUNCIL_MCP_CONFIG=${configPath}`,
+        'agy',
+        '--model',
+        'gemini-pro',
+        '--effort',
+        'high',
+        '--settings',
+        settingsPath,
+        '--prompt-interactive',
+        expect.any(String),
+      ]);
+      for (const part of [council, member, 'review patches', 'MCP server "p2p-council"', 'p2p_ls', 'p2p_chat({ requests: [{ to, message }] })']) {
+        expect(split?.command.at(-1)).toContain(part);
+      }
+
+      expect(split?.command.at(-1)).toEndWith('Wait for council messages before acting unless your role requires immediate action.');
+
+      const response = await fetch(`http://127.0.0.1:${entry.port}/mcp?member=${member}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' }),
+      });
+      expect(response.status).toBe(200);
+      expect(await adding).toMatchObject({ results: [{ name: member, ok: true, harness: 'gemini', variant: 'review', cwd, paneId: '%1' }] });
+      expect(mux.isPaneAlive).not.toHaveBeenCalled();
+    });
+
+    test('two Gemini members share the bridge but use distinct private MCP configs', async () => {
+      const { host, entry } = await start();
+      const secondMember = 'gem-second';
+      expect(await addGemini(host)).toMatchObject({ results: [{ ok: true }] });
+      expect(await addGemini(host, { name: secondMember })).toMatchObject({ results: [{ ok: true }] });
+
+      const firstToken = expectRegistryConfig(entry, member);
+      const secondToken = expectRegistryConfig(entry, secondMember, 1);
+      expect(firstToken).not.toBe(secondToken);
+      expect(configPathForSplit()).not.toBe(configPathForSplit(1));
+      expect(settingsPathForSplit()).not.toBe(settingsPathForSplit(1));
+      expectBridgeRegistered();
+
+      const response = await fetch(`http://127.0.0.1:${entry.port}/mcp?member=${secondMember}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${firstToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+      });
+      expect(response.status).toBe(403);
+    });
+
+    test.each([false, true])('omits workspace trust outside a remote caller workspace (via symlink: %s)', async viaSymlink => {
+      const { entry } = await start();
+      const callerCwd = join(workspace, 'caller');
+      const outside = join(workspace, 'caller-other');
+      mkdirSync(callerCwd);
+      mkdirSync(outside);
+      const alias = join(callerCwd, 'symlink-to-outside');
+      if (viaSymlink) symlinkSync(outside, alias);
+      const caller = geminiState('caller', { identity: { name: 'caller', description: undefined, cwd: callerCwd } });
+      expect(await caller.joinCouncil(entry)).toMatchObject({ success: true });
+
+      expect(await addGemini(caller, { cwd: viaSymlink ? alias : outside })).toMatchObject({ results: [{ ok: true, harness: 'gemini' }] });
+      expect(JSON.parse(readFileSync(settingsPathForSplit(), 'utf8'))).toEqual({ permissions });
+      expect(mux.splitPane.mock.calls[0]?.[0].command).not.toContain('--model');
+      expect(mux.splitPane.mock.calls[0]?.[0].command).not.toContain('--effort');
+    });
+
+    test('rejects disallowed Gemini and unknown Gemini variants before spawning', async () => {
+      let currentConfig = P2pCouncilConfigSchema.parse({});
+      const { host } = await start({ getConfig: () => currentConfig });
+      expect(await addGemini(host)).toMatchObject({
+        results: [{ ok: false, error: 'Harness "gemini" is not allowed. Allowed harnesses: pi' }],
+      });
+      currentConfig = config;
+      expect(await addGemini(host, { variant: 'typo' })).toMatchObject({
+        results: [{ ok: false, error: 'Unknown gemini variant "typo". Allowed variants: default, review' }],
+      });
+      expect(mux.splitPane).not.toHaveBeenCalled();
+      expect(JSON.parse(readFileSync(mcpConfigPath, 'utf8'))).toEqual(unrelatedConfig);
+    });
+
+    test.each([false, true])('checks the pane after readiness times out (alive: %s)', async alive => {
+      const { host } = await start({ externalReadyTimeoutMs: 25 });
+      if (!alive) mux.dead.add('%1');
+      const result = await addGemini(host);
+
+      expect(mux.isPaneAlive.mock.calls).toEqual([[{ mux: 'tmux', paneId: '%1' }]]);
+      const settingsPath = settingsPathForSplit();
+      if (alive) {
+        expect(result).toMatchObject({ results: [{ name: member, ok: true, harness: 'gemini' }] });
+        expect(host.getRoster().map(({ identity }) => identity.name)).toEqual(['host', member]);
+        expect(existsSync(settingsPath)).toBe(true);
+        host.disconnect('manual');
+      } else {
+        expect(result).toMatchObject({ results: [{ name: member, ok: false, error: 'Gemini pane exited before connecting to council MCP' }] });
+        expect(host.getRoster().map(({ identity }) => identity.name)).toEqual(['host']);
+      }
+      expectGeminiFilesRemoved(settingsPath);
+    });
+
+    test('rolls back Gemini files when splitting the pane fails', async () => {
+      const { host } = await start();
+      mux.splitPane.mockRejectedValueOnce(new Error('split failed'));
+
+      expect(await addGemini(host)).toMatchObject({ results: [{ ok: false, error: 'split failed' }] });
+      expectGeminiFilesRemoved(settingsPathForSplit());
+    });
+
+    test('cleans up the registry config and session settings, but keeps the bridge, on a dead-pane liveness check', async () => {
+      const { host } = await start();
+      const interval = jest.spyOn(globalThis, 'setInterval');
+      try {
+        expect(await addGemini(host)).toMatchObject({ results: [{ ok: true }] });
+        const tick = interval.mock.calls.find(([, ms]) => ms === 30_000)?.[0];
+        if (typeof tick !== 'function') throw new Error('missing external liveness timer');
+        const settingsPath = settingsPathForSplit();
+
+        mux.dead.add('%1');
+        tick();
+
+        await waitFor(() => !host.getRoster().some(({ identity }) => identity.name === member));
+        expectGeminiFilesRemoved(settingsPath);
+      } finally {
+        interval.mockRestore();
+      }
+    });
+
+    test('delivers wait:false with the Gemini MCP reply reminder and rejects wait:true per entry', async () => {
+      const { host } = await start();
+      expect(await addGemini(host)).toMatchObject({ results: [{ ok: true }] });
+      const secondMember = 'gem-wait';
+      expect(await addGemini(host, { name: secondMember })).toMatchObject({ results: [{ ok: true }] });
+      expect(await host.askPrompt(secondMember, 'question')).toEqual({ error: expect.stringContaining('use p2p_chat with wait: false') });
+
+      const chat = await createP2pChatTool(host).execute(
+        'test-chat',
+        { requests: [{ to: secondMember, message: 'question', wait: true }, { to: member, message: 'review this', wait: false }] },
+        undefined,
+        undefined,
+        undefined as never,
+      );
+
+      expect(chat.details).toMatchObject({
+        entries: [
+          { to: secondMember, harness: 'gemini', state: 'failure', message: expect.stringContaining('Use wait: false') },
+          { to: member, harness: 'gemini', state: 'success', delivery: 'pane' },
+        ],
+      });
+      expect(mux.sendText.mock.calls).toEqual([[{
+        paneId: '%1',
+        mux: 'tmux',
+        text: '[Council message from "host"]: review this (Reply using the p2p-council MCP p2p_chat tool.)',
+        onSpillFile: expect.any(Function),
+      }]]);
+    });
+
+    test('kick reports Gemini, closes the pane, and removes its files and spill files', async () => {
+      const { host } = await start();
+      expect(await addGemini(host)).toMatchObject({ results: [{ ok: true }] });
+      const spillPath = join(dir, 'message.txt');
+      mux.sendText.mockImplementationOnce(async ({ onSpillFile }) => {
+        writeFileSync(spillPath, 'spilled message');
+        onSpillFile?.(spillPath);
+      });
+      const chat = host.sendChat(member, 'review this');
+      expect(chat.success && (await chat.delivery)).toEqual({ success: true });
+      expect(existsSync(spillPath)).toBe(true);
+
+      expect(await host.manageMembers({ action: 'kick', members: [{ name: member }] })).toMatchObject({
+        results: [{ name: member, ok: true, harness: 'gemini', paneId: '%1' }],
+      });
+
+      expect(mux.closePane.mock.calls).toEqual([[{ mux: 'tmux', paneId: '%1' }]]);
+      expect(host.getRoster().map(({ identity }) => identity.name)).toEqual(['host']);
+      expect(existsSync(spillPath)).toBe(false);
+      expectGeminiFilesRemoved(settingsPathForSplit());
+    });
+
+    test('promotion skips a Gemini member with a missing registry config and closes its pane', async () => {
+      const { host, entry } = await start();
+      const nextHost = geminiState('next-host');
+      expect(await nextHost.joinCouncil(entry)).toMatchObject({ success: true });
+      expect(await addGemini(nextHost)).toMatchObject({ results: [{ ok: true }] });
+      await waitFor(() => nextHost.getRoster().some(row => row.identity.name === member));
+      rmSync(configPathForSplit());
+
+      host.debugSimulateCrash();
+      await waitFor(() => nextHost.getConnectionType() === 'host', 3_000);
+
+      expect(nextHost.getRoster().map(row => row.identity.name)).toEqual(['next-host']);
+      expect(nextHost.removeExternalMember(member)).toBe(false);
+      expect(mux.closePane.mock.calls).toEqual([[{ mux: 'tmux', paneId: '%1' }]]);
+    });
+
+    test.each(['kick', 'disconnect'] as const)('promotion preserves Gemini identity and MCP auth, then cleans up on %s', async action => {
+      const { host, entry } = await start();
+      const nextHost = geminiState('next-host');
+      expect(await nextHost.joinCouncil(entry)).toMatchObject({ success: true });
+      expect(await addGemini(nextHost, { role: 'review patches', variant: 'review' })).toMatchObject({ results: [{ ok: true }] });
+      const identity = { name: member, harness: 'gemini', variant: 'review', lineage: ['next-host'], paneId: '%1', mux: 'tmux', role: 'review patches' };
+      const token = expectRegistryConfig(entry, member);
+      const settingsPath = settingsPathForSplit();
+      await waitFor(() => nextHost.getRoster().some(row => row.identity.name === member));
+
+      host.debugSimulateCrash();
+      await waitFor(() => nextHost.getConnectionType() === 'host', 3_000);
+
+      expect(nextHost.getRoster().find(row => row.identity.name === member)).toMatchObject({ identity, status: { kind: 'idle' } });
+      expect(expectRegistryConfig(entry, member)).toBe(token);
+      expect(existsSync(settingsPath)).toBe(true);
+      expect(await callMcp(entry, member, token, 'p2p_ls')).toMatchObject({
+        result: { content: [{ text: expect.stringContaining(`${member} (you)`) }] },
+      });
+      expect(mux.splitPane).toHaveBeenCalledTimes(1);
+
+      if (action === 'kick') {
+        expect(await nextHost.manageMembers({ action: 'kick', members: [{ name: member }] })).toMatchObject({
+          results: [{ name: member, ok: true, harness: 'gemini', paneId: '%1' }],
+        });
+        expect(mux.closePane.mock.calls).toEqual([[{ mux: 'tmux', paneId: '%1' }]]);
+      } else {
+        nextHost.disconnect('manual');
+      }
+      expectGeminiFilesRemoved(settingsPath);
+    });
+  });
 });
