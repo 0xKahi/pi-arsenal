@@ -1,9 +1,16 @@
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { rmSync } from 'node:fs';
+import { realpathSync, rmSync } from 'node:fs';
 import { createServer, type Server as HttpServer } from 'node:http';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { WebSocket, WebSocketServer } from 'ws';
-import { type ClaudeVariant, type P2pCouncilConfig, P2pCouncilConfigSchema, type PiVariant } from '../../schemas/p2p-council.config.schema.ts';
+import {
+  type ClaudeVariant,
+  type ExternalHarness,
+  type GeminiVariant,
+  type P2pCouncilConfig,
+  P2pCouncilConfigSchema,
+  type PiVariant,
+} from '../../schemas/p2p-council.config.schema.ts';
 import { ensureClaudeWorkspaceTrusted } from './claude-trust.util.ts';
 import type { P2pInboundItem } from './communication-presentation.ts';
 import {
@@ -24,7 +31,8 @@ import {
 } from './constants.ts';
 import { handleCouncilMcpRequest } from './council-mcp-server.ts';
 import { FormatUtil } from './format.util.ts';
-import { type ClaudeDefaultModel, resolveClaudeDefaultModel } from './harness-defaults.util.ts';
+import { ensureGeminiMcpBridge, GEMINI_MCP_SERVER_NAME, removeGeminiSessionSettings, writeGeminiSessionSettings } from './gemini-agy.util.ts';
+import { type ClaudeDefaultModel, resolveClaudeDefaultModel, resolveGeminiDefaultModel } from './harness-defaults.util.ts';
 import { resolveP2pIdentity } from './identity.util.ts';
 import {
   type ChatMsg,
@@ -82,6 +90,8 @@ export interface P2pCouncilStateDeps extends P2pCouncilRuntimeBinding {
   detectMux?: () => DetectedMux | undefined;
   piJoinTimeoutMs?: number;
   claudeReadyTimeoutMs?: number;
+  externalReadyTimeoutMs?: number;
+  geminiHomeDir?: string;
   trustClaudeWorkspace?: (cwd: string) => void | Promise<void>;
   resolveClaudeDefaultModel?: (cwd: string) => ClaudeDefaultModel;
   terminalMux?: Pick<TerminalMux, 'computeSplitTarget' | 'splitPane' | 'isPaneAlive' | 'sendText' | 'closePane'>;
@@ -149,16 +159,43 @@ export interface SpawnExternalClaudeOptions {
   lineage?: string[];
 }
 
-type ExternalIdentity = P2pIdentity & DetectedMux & { harness: 'claude' };
+type SpawnExternalOptions = Omit<SpawnExternalClaudeOptions, 'variantConfig'> & { harness: ExternalHarness; variantConfig?: GeminiVariant };
+type ExternalIdentity = P2pIdentity & DetectedMux & { harness: ExternalHarness };
 type ExternalSnapshot = { identity: ExternalIdentity; status?: P2pStatus };
-type ExternalMember = { identity: ExternalIdentity; token: string; configPath?: string; spillFiles: string[] };
+type ExternalMemberFiles = { configPath?: string; settingsPath?: string };
+type ExternalMember = ExternalMemberFiles & { identity: ExternalIdentity; token?: string; spillFiles: string[] };
 type SpawnedPaneSnapshot = DetectedMux & Pick<P2pIdentity, 'name'>;
 type SpawnExternalResult = { success: true; identity: ExternalIdentity } | { success: false; error: string };
 
 const EXTERNAL_LIVENESS_INTERVAL_MS = 30_000;
 
 function isExternalIdentity(identity: P2pIdentity): identity is ExternalIdentity {
-  return identity.harness === 'claude' && Boolean(identity.paneId && identity.mux);
+  return (identity.harness === 'claude' || identity.harness === 'gemini') && Boolean(identity.paneId && identity.mux);
+}
+
+function resolveWorkspacePath(cwd: string): string {
+  try {
+    return realpathSync(cwd);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    return resolve(cwd);
+  }
+}
+
+function getTrustedWorkspaceCwd(callerCwd: string, cwd: string): string | undefined {
+  try {
+    const resolvedCwd = resolveWorkspacePath(cwd);
+    const relativeCwd = relative(resolveWorkspacePath(callerCwd), resolvedCwd);
+    if (relativeCwd !== '..' && !relativeCwd.startsWith(`..${sep}`) && !isAbsolute(relativeCwd)) return resolvedCwd;
+  } catch {
+    // If the workspace cannot be resolved, let the harness prompt for trust.
+  }
+  return undefined;
+}
+
+function geminiSettingsPath(configPath: string): string {
+  // Non-.json suffix keeps the session settings out of registry discovery.
+  return `${configPath}.agy-settings`;
 }
 
 function removeMemberFile(path?: string): void {
@@ -221,7 +258,9 @@ export class P2pCouncilState {
   private readonly trustClaudeWorkspace: NonNullable<P2pCouncilStateDeps['trustClaudeWorkspace']>;
   private readonly resolveClaudeDefaultModel: NonNullable<P2pCouncilStateDeps['resolveClaudeDefaultModel']>;
   private readonly claudeReadyTimeoutMs: number;
-  private readonly pendingClaudeReady = new Map<string, () => void>();
+  private readonly externalReadyTimeoutMs: number;
+  private readonly geminiHomeDir?: string;
+  private readonly pendingExternalReady = new Map<string, (ready: boolean) => void>();
   private externalLivenessTimer: ReturnType<typeof setInterval> | null = null;
   private externalLivenessRunning = false;
 
@@ -268,7 +307,9 @@ export class P2pCouncilState {
     this.piJoinTimeoutMs = deps.piJoinTimeoutMs ?? DEFAULT_PI_JOIN_TIMEOUT_MS;
     this.trustClaudeWorkspace = deps.trustClaudeWorkspace ?? ensureClaudeWorkspaceTrusted;
     this.resolveClaudeDefaultModel = deps.resolveClaudeDefaultModel ?? (cwd => resolveClaudeDefaultModel({ cwd }));
-    this.claudeReadyTimeoutMs = deps.claudeReadyTimeoutMs ?? 15_000;
+    this.externalReadyTimeoutMs = deps.externalReadyTimeoutMs ?? deps.claudeReadyTimeoutMs ?? 15_000;
+    this.claudeReadyTimeoutMs = deps.claudeReadyTimeoutMs ?? this.externalReadyTimeoutMs;
+    this.geminiHomeDir = deps.geminiHomeDir;
     this.identity = deps.identity;
     this.selfName = deps.identity.name;
     this.binding = { token: Symbol('p2p-council-runtime-binding'), runtime: deps };
@@ -419,7 +460,7 @@ export class P2pCouncilState {
   public debugSimulateCrash(): void {
     this.disposed = true;
     this.stopExternalLiveness();
-    this.cancelClaudeReadyWaits();
+    this.cancelExternalReadyWaits();
     this.cancelManageRequests();
     this.cancelPiJoins();
     this.ws?.terminate();
@@ -553,7 +594,7 @@ export class P2pCouncilState {
     if (priorConnectionType === 'host') {
       for (const name of this.externalMembers.keys()) this.removeExternalMember(name);
       this.stopExternalLiveness();
-      this.cancelClaudeReadyWaits();
+      this.cancelExternalReadyWaits();
       closeHostTransport(this.httpServer, this.server);
       this.httpServer = null;
       this.server = null;
@@ -613,6 +654,7 @@ export class P2pCouncilState {
             const supplied = Buffer.from(bearer);
             let caller: string | undefined;
             for (const member of this.externalMembers.values()) {
+              if (!member.token) continue;
               const expected = Buffer.from(member.token);
               if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) continue;
               // Legacy configs may share the council token. An ambiguous token cannot identify a caller.
@@ -621,7 +663,7 @@ export class P2pCouncilState {
             }
             return caller;
           },
-          onMemberReady: caller => this.pendingClaudeReady.get(caller)?.(),
+          onMemberReady: caller => this.pendingExternalReady.get(caller)?.(true),
           onListMembers: caller => this.listMcpMembers(caller),
           onSendMessage: (caller, { to, message }) => this.sendMcpChat(caller, to, message),
         });
@@ -701,8 +743,17 @@ export class P2pCouncilState {
           }
           for (const { identity, status } of preservedExternal) {
             const configPath = this.registry.findMcpConfig(name, identity.name);
-            const memberToken = (configPath && this.registry.readMcpConfigToken(configPath)) || token;
-            this.storeExternalMember(identity, memberToken, configPath, status);
+            const recoveredToken = configPath && this.registry.readMcpConfigToken(configPath);
+            const files: ExternalMemberFiles = { configPath };
+            if (identity.harness === 'gemini') {
+              if (configPath) files.settingsPath = geminiSettingsPath(configPath);
+              if (recoveredToken === undefined) {
+                this.removeExternalMemberFiles(files);
+                void this.terminalMux.closePane({ mux: identity.mux, paneId: identity.paneId }).catch(() => {});
+                continue;
+              }
+            }
+            this.storeExternalMember(identity, recoveredToken ?? token, files, status);
           }
           this.lastPushedKind = null;
           this.lastPushedTool = null;
@@ -1034,9 +1085,10 @@ export class P2pCouncilState {
     const cwd = spec.cwd ?? callerCwd ?? caller.cwd;
     const host = this.httpServer;
     const result =
-      harness === 'claude'
-        ? await this.spawnExternalClaudeMember(
+      harness !== 'pi'
+        ? await this.spawnExternalMember(
             {
+              harness,
               name,
               caller: caller.name,
               callerPaneId: mux.paneId,
@@ -1045,7 +1097,7 @@ export class P2pCouncilState {
               role,
               lineage: [...(caller.lineage ?? []), caller.name],
               variant,
-              variantConfig: variant === 'default' ? undefined : config.variants.claude[variant],
+              variantConfig: variant === 'default' ? undefined : config.variants[harness][variant],
             },
             stillConnected,
           )
@@ -1160,10 +1212,14 @@ export class P2pCouncilState {
     }
   }
 
-  /** Spawn one external pane on the host; serialize splits to maintain column order. */
   public spawnExternalClaudeMember(options: SpawnExternalClaudeOptions, callerConnected = () => true): Promise<SpawnExternalResult> {
+    return this.spawnExternalMember({ ...options, harness: 'claude' }, callerConnected);
+  }
+
+  /** Spawn one external pane on the host; serialize splits to maintain column order. */
+  private spawnExternalMember(options: SpawnExternalOptions, callerConnected: () => boolean): Promise<SpawnExternalResult> {
     const host = this.httpServer;
-    return this.enqueueSpawn(() => (callerConnected() ? this.spawnClaudePane(options, host) : { success: false, error: 'Caller disconnected' }));
+    return this.enqueueSpawn(() => (callerConnected() ? this.spawnExternalPane(options, host) : { success: false, error: 'Caller disconnected' }));
   }
 
   private enqueueSpawn<T>(spawn: () => T | Promise<T>): Promise<T> {
@@ -1181,8 +1237,9 @@ export class P2pCouncilState {
     return this.terminalMux.computeSplitTarget({ callerPaneId: caller.paneId, liveSpawnedPaneIds });
   }
 
-  private async spawnClaudePane(options: SpawnExternalClaudeOptions, host: HttpServer | null): Promise<SpawnExternalResult> {
+  private async spawnExternalPane(options: SpawnExternalOptions, host: HttpServer | null): Promise<SpawnExternalResult> {
     const { councilName, councilPort, councilToken } = this;
+    const { harness, variantConfig } = options;
     if (!host || this.httpServer !== host || !councilName || !councilPort || !councilToken) return { success: false, error: 'not_host' };
     if (!P2pIdentitySchema.shape.name.safeParse(options.name).success) return { success: false, error: 'invalid_member_name' };
     const caller = options.caller === this.selfName ? this.selfIdentity() : this.councilIdentities.get(options.caller);
@@ -1194,30 +1251,49 @@ export class P2pCouncilState {
     const memberToken = randomBytes(32).toString('hex');
     const lineage = options.lineage ?? [...(caller.lineage ?? []), caller.name];
     this.reservedSpawnNames.add(name);
-    let configPath: string | undefined;
+    let files: ExternalMemberFiles = {};
     try {
       const split = await this.computeSpawnTarget({ mux: options.mux, paneId: options.callerPaneId });
       if (this.httpServer !== host) return { success: false, error: 'not_host' };
-      configPath = await this.registry.writeMcpConfig({ name: councilName, port: councilPort, token: memberToken }, name);
+      const configPath = await this.registry.writeMcpConfig({ name: councilName, port: councilPort, token: memberToken }, name);
+      files.configPath = configPath;
       if (this.httpServer !== host) return { success: false, error: 'not_host' };
       const prompt = [
         `You are member ${JSON.stringify(name)} of the council ${JSON.stringify(councilName)}.`,
         role ? `Your role: ${role}` : 'No specific role was assigned.',
-        'Use mcp__p2p-council__p2p_ls to list council members and mcp__p2p-council__p2p_chat({ requests: [{ to, message }] }) to message or reply to them.',
-      ].join('\n');
-      const command = ['claude', '--name', name];
-      if (options.variantConfig?.model) command.push('--model', options.variantConfig.model);
-      if (options.variantConfig?.effort) command.push('--effort', options.variantConfig.effort);
-      command.push('--mcp-config', configPath, '--allowedTools', 'mcp__p2p-council__*', '--append-system-prompt', prompt);
-      const relativeCwd = relative(resolve(callerCwd), resolve(cwd));
-      if (relativeCwd !== '..' && !relativeCwd.startsWith(`..${sep}`) && !isAbsolute(relativeCwd)) {
-        try {
-          await this.trustClaudeWorkspace(cwd);
-        } catch {
-          // If the trust preference could not be saved, Claude can still prompt in its pane.
+      ];
+      const command = harness === 'gemini' ? ['env', `P2P_COUNCIL_MCP_CONFIG=${configPath}`, 'agy'] : ['claude', '--name', name];
+      if (variantConfig?.model) command.push('--model', variantConfig.model);
+      if (variantConfig?.effort) command.push('--effort', variantConfig.effort);
+      const trustedWorkspaceCwd = getTrustedWorkspaceCwd(callerCwd, cwd);
+      if (harness === 'gemini') {
+        ensureGeminiMcpBridge({ homeDir: this.geminiHomeDir });
+        const settingsPath = geminiSettingsPath(configPath);
+        writeGeminiSessionSettings({ filePath: settingsPath, trustedWorkspaceCwd });
+        files.settingsPath = settingsPath;
+        prompt.push(
+          `Use the council MCP server "${GEMINI_MCP_SERVER_NAME}" with p2p_ls to list members and p2p_chat({ requests: [{ to, message }] }) to message or reply to them.`,
+          'Wait for council messages before acting unless your role requires immediate action.',
+        );
+        command.push('--settings', settingsPath, '--prompt-interactive', prompt.join('\n'));
+      } else {
+        prompt.push(
+          'Use mcp__p2p-council__p2p_ls to list council members and mcp__p2p-council__p2p_chat({ requests: [{ to, message }] }) to message or reply to them.',
+        );
+        command.push('--mcp-config', configPath, '--allowedTools', 'mcp__p2p-council__*', '--append-system-prompt', prompt.join('\n'));
+        if (trustedWorkspaceCwd !== undefined) {
+          try {
+            await this.trustClaudeWorkspace(cwd);
+          } catch {
+            // If the trust preference could not be saved, Claude can still prompt in its pane.
+          }
         }
       }
       if (this.httpServer !== host) return { success: false, error: 'not_host' };
+      const model =
+        variantConfig?.model ??
+        (harness === 'gemini' ? resolveGeminiDefaultModel({ homeDir: this.geminiHomeDir }).model : this.resolveClaudeDefaultModel(cwd).model) ??
+        'default';
       const { paneId } = await this.terminalMux.splitPane({ ...split, cwd, mux: options.mux, command });
       if (this.httpServer !== host) {
         await this.terminalMux.closePane({ mux: options.mux, paneId }).catch(() => {});
@@ -1228,27 +1304,35 @@ export class P2pCouncilState {
         role,
         description: role,
         cwd,
-        harness: 'claude',
+        harness,
         variant: options.variant,
-        model: options.variantConfig?.model ?? this.resolveClaudeDefaultModel(cwd).model ?? 'default',
+        model,
         lineage,
         paneId,
         mux: options.mux,
       };
-      this.storeExternalMember(identity, memberToken, configPath);
-      configPath = undefined; // The registered member now owns the file.
-      const ready = this.claudeReadyTimeoutMs > 0 ? this.waitForClaudeReady(name) : undefined;
+      this.storeExternalMember(identity, memberToken, files);
+      files = {}; // The registered member now owns the files.
+      const timeoutMs = harness === 'claude' ? this.claudeReadyTimeoutMs : this.externalReadyTimeoutMs;
+      const ready = timeoutMs > 0 ? this.waitForExternalReady(name, timeoutMs) : undefined;
       this.announceJoinedMember(identity);
       if (ready) {
         const connected = await ready;
-        const stillHosting = () => this.httpServer === host && this.externalMembers.get(name)?.identity === identity;
-        if (!stillHosting()) return { success: false, error: 'not_host' };
+        const label = harness === 'gemini' ? 'Gemini' : 'Claude';
+        const getReadinessError = () => {
+          if (this.httpServer !== host) return 'not_host';
+          if (this.externalMembers.get(name)?.identity !== identity) return `${label} member was removed before becoming ready`;
+          return undefined;
+        };
+        const readinessError = getReadinessError();
+        if (readinessError) return { success: false, error: readinessError };
         if (!connected) {
           const alive = await this.isPaneAlive(identity);
-          if (!stillHosting()) return { success: false, error: 'not_host' };
+          const readinessError = getReadinessError();
+          if (readinessError) return { success: false, error: readinessError };
           if (!alive) {
             this.removeExternalMember(name);
-            return { success: false, error: 'Claude pane exited before connecting to council MCP' };
+            return { success: false, error: `${label} pane exited before connecting to council MCP` };
           }
         }
       }
@@ -1257,30 +1341,30 @@ export class P2pCouncilState {
       return { success: false, error: error instanceof Error ? error.message : String(error) };
     } finally {
       this.reservedSpawnNames.delete(name);
-      removeMemberFile(configPath);
+      this.removeExternalMemberFiles(files);
     }
   }
 
-  private waitForClaudeReady(name: string): Promise<boolean> {
+  private waitForExternalReady(name: string, timeoutMs: number): Promise<boolean> {
     return new Promise(resolve => {
       const finish = (ready: boolean) => {
         clearTimeout(timer);
-        this.pendingClaudeReady.delete(name);
+        this.pendingExternalReady.delete(name);
         resolve(ready);
       };
-      const timer = setTimeout(() => finish(false), this.claudeReadyTimeoutMs);
+      const timer = setTimeout(() => finish(false), timeoutMs);
       timer.unref?.();
-      this.pendingClaudeReady.set(name, () => finish(true));
+      this.pendingExternalReady.set(name, finish);
     });
   }
 
-  private cancelClaudeReadyWaits(): void {
-    for (const settle of this.pendingClaudeReady.values()) settle();
-    this.pendingClaudeReady.clear();
+  private cancelExternalReadyWaits(): void {
+    for (const settle of this.pendingExternalReady.values()) settle(false);
+    this.pendingExternalReady.clear();
   }
 
-  private storeExternalMember(identity: ExternalIdentity, token: string, configPath?: string, status?: P2pStatus): void {
-    this.externalMembers.set(identity.name, { identity, token, configPath, spillFiles: [] });
+  private storeExternalMember(identity: ExternalIdentity, token: string | undefined, files: ExternalMemberFiles, status?: P2pStatus): void {
+    this.externalMembers.set(identity.name, { identity, token, ...files, spillFiles: [] });
     this.spawnedPanes.set(identity.name, identity);
     this.councilIdentities.set(identity.name, identity);
     this.councilStatuses.set(identity.name, status ?? { kind: 'idle', since: Date.now() });
@@ -1294,12 +1378,23 @@ export class P2pCouncilState {
     const member = this.externalMembers.get(name);
     if (!member) return false;
     this.externalMembers.delete(name);
-    this.pendingClaudeReady.get(name)?.();
+    this.pendingExternalReady.get(name)?.(false);
     if (this.externalMembers.size === 0) this.stopExternalLiveness();
-    removeMemberFile(member.configPath);
+    this.removeExternalMemberFiles(member);
     for (const filePath of member.spillFiles) removeMemberFile(filePath);
     this.announceRemovedMember(name, excludeName ?? this.kickingMembers.get(member.identity));
     return true;
+  }
+
+  private removeExternalMemberFiles({ configPath, settingsPath }: ExternalMemberFiles): void {
+    removeMemberFile(configPath);
+    if (settingsPath) {
+      try {
+        removeGeminiSessionSettings(settingsPath);
+      } catch {
+        // Best-effort cleanup.
+      }
+    }
   }
 
   private stopExternalLiveness(): void {
@@ -1332,14 +1427,15 @@ export class P2pCouncilState {
   }
 
   private async deliverExternalChat(member: ExternalMember, msg: ChatMsg): Promise<ChatDeliveryResult> {
-    const { paneId, mux, name } = member.identity;
+    const { paneId, mux, name, harness } = member.identity;
+    const replyTool = harness === 'gemini' ? `${GEMINI_MCP_SERVER_NAME} MCP p2p_chat` : 'mcp__p2p-council__p2p_chat';
     try {
       if (!(await this.isPaneAlive(member.identity))) throw new Error('pane is no longer alive');
       if (!this.httpServer || this.externalMembers.get(name) !== member) throw new Error('member has left the council');
       await this.terminalMux.sendText({
         paneId,
         mux,
-        text: `[Council message from ${JSON.stringify(msg.from)}]: ${msg.content} (Reply using the mcp__p2p-council__p2p_chat tool.)`,
+        text: `[Council message from ${JSON.stringify(msg.from)}]: ${msg.content} (Reply using the ${replyTool} tool.)`,
         onSpillFile: filePath => {
           if (this.externalMembers.get(name) === member) member.spillFiles.push(filePath);
           else removeMemberFile(filePath);
@@ -1350,7 +1446,8 @@ export class P2pCouncilState {
       if (!(await this.isPaneAlive(member.identity)) && this.httpServer && this.externalMembers.get(name) === member) {
         this.removeExternalMember(name);
       }
-      return { success: false, error: `Could not deliver to Claude member "${name}": pane unavailable` };
+      const label = harness === 'gemini' ? 'Gemini' : 'Claude';
+      return { success: false, error: `Could not deliver to ${label} member "${name}": pane unavailable` };
     }
   }
 

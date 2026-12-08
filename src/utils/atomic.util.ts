@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { readFile, rename, symlink, unlink, writeFile } from 'node:fs/promises';
 
 export class Atomic {
@@ -8,10 +8,12 @@ export class Atomic {
    * synchronous API and cannot await. Same guarantees: the target is only ever
    * replaced by a complete file, and a failed write leaves no temp file behind.
    */
-  static writeSync({ filePath, data }: { filePath: string; data: unknown }): void {
+  static writeSync({ filePath, data, mode = 0o600 }: { filePath: string; data: unknown; mode?: number }): void {
     const tempPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
     try {
-      writeFileSync(tempPath, JSON.stringify(data, null, 2), { mode: 0o600 });
+      writeFileSync(tempPath, JSON.stringify(data, null, 2), { mode });
+      // An explicit mode may preserve permissions that the current umask would clear.
+      if ((mode & process.umask()) !== 0) chmodSync(tempPath, mode);
       renameSync(tempPath, filePath);
     } catch (error) {
       try {

@@ -40,7 +40,7 @@ The generated schema at `assets/config.schema.json` documents all supported conf
 
 ## `p2p_council` — Peer-to-Peer Agent Communication
 
-Connect local Pi sessions for real-time collaboration. Agents in `rex` or `tmux` can add and kick members, including optional Claude Code peers that communicate through the council's MCP server.
+Connect local Pi sessions for real-time collaboration. Agents in `rex` or `tmux` can add and kick members, including optional Claude Code and Gemini (Antigravity CLI) peers that communicate through the council's MCP server.
 
 ### Requirements
 
@@ -60,8 +60,20 @@ Connect local Pi sessions for real-time collaboration. Agents in `rex` or `tmux`
 
 - `enabled` (`boolean`, default `false`) — whether p2p_council tools and the `/p2p-council` command are active.
 - `layout` (`"inline"` | `"overlay"`, default `"inline"`) — modal presentation style.
-- `externalHarnesses` (default `[]`) — set to `["claude"]` to allow Claude Code members.
-- `variants` — optional named Pi (`provider`, `modelId`, optional `reasoning`) and Claude (`model` and `effort`, both optional) launch settings. See the [configuration reference](docs/p2p-council.md#configuration) for examples and merge rules.
+- `externalHarnesses` (default `[]`) — include `"claude"` for Claude Code, `"gemini"` for Gemini via `agy`, or both.
+- `variants` — optional named Pi (`provider`, `modelId`, optional `reasoning`), Claude, and Gemini launch settings. `variants.gemini.<name>.model` takes an optional model ID from `agy models`; each Gemini variant also takes an optional `effort` of `"low"`, `"medium"`, `"high"`, `"xhigh"`, or `"max"`. Variant maps merge by harness and name; a same-name project variant replaces the global entry. For Gemini's **Setup** defaults, the council reads top-level `model` (and `effort` if present) from `~/.gemini/antigravity-cli/settings.json`; the built-in `default` variant adds neither launch flag.
+
+### Gemini external harness
+
+Make `agy` (Antigravity CLI) available in the multiplexer environment with `bun` on `agy`'s `PATH`, then add a member with `harness: "gemini"`. The host installs the shared stdio MCP bridge at `~/.arsenal/gemini-mcp-bridge.ts` and registers it as `p2p-council` in `~/.gemini/config/mcp_config.json`. Each pane gets its own `0600` registry config via `P2P_COUNCIL_MCP_CONFIG`, keeping sibling panes' Bearer tokens separate and out of the global MCP config. Without a valid registry config, the bridge uses no network and lists no tools (`{ tools: [] }`).
+
+```text
+env P2P_COUNCIL_MCP_CONFIG=<configPath> agy [--model ...] [--effort ...] --settings <path> --prompt-interactive <prompt>
+```
+
+The optional model and effort flags come from the named variant. The temporary `0600` settings file sets `permissions.allow` to `["mcp(p2p-council/p2p_ls)", "mcp(p2p-council/p2p_chat)"]` and includes `trustedWorkspaces` only when the resolved member directory is the caller's working directory or a descendant.
+
+Use `wait: false` to send to the Gemini pane. On kick, pane exit, or orderly shutdown, the host removes per-pane files on a best-effort basis. The global MCP entry and shim persist even if you remove `"gemini"` from `externalHarnesses`. To unregister the bridge, run `agy mcp remove p2p-council`; you can then delete the shim manually. A promoted host can recover Gemini identities and credentials without restarting panes. See the [Gemini harness guide](docs/p2p-council.md#external-gemini-harness).
 
 ### Agent Identity
 
@@ -75,17 +87,19 @@ Set default `name` and `role` in `<cwd>/.arsenal/p2p-role.yml` (`description` is
 
 The extension also listens for a `pi.vimKeys.event:pi-arsenal.p2p_council` event, which external vim-key integrations can emit for quick access.
 
-The **Councils** tab opens a selectable roster with member drill-down. Creating or joining prompts for a name and an optional role in mini-vim. **Setup** shows terminal support, allowed harnesses, and configured variants. **Settings** offers **Enable** or **Disable** and the [same project actions as Arsenal](#manage-features-in-the-tui); changes apply after reload and do not disconnect the current session.
+The **Councils** tab opens a selectable roster with member drill-down. Creating or joining prompts for a name and an optional role in mini-vim. **Setup** shows terminal support, allowed harnesses, and defaults and configured variants for Pi, Claude, and Gemini. **Settings** offers **Enable** or **Disable** and the [same project actions as Arsenal](#manage-features-in-the-tui); changes apply after reload and do not disconnect the current session.
 
 ### Tools
 
 | Tool | Description |
 |------|-------------|
 | `p2p_ls()` | Show your role, allowed harnesses and variants, and the roster with roles, harnesses, working directories, and kick eligibility |
-| `p2p_chat({ requests: [{ to, message, wait }] })` | Message peers in a batch. Use `wait: false` to queue messages for a batched turn when a Pi peer goes idle or deliver them to a Claude pane without waiting for a reply. Use `wait: true` for synchronous replies from idle Pi peers |
+| `p2p_chat({ requests: [{ to, message, wait }] })` | Message peers in a batch. Use `wait: false` to queue messages for a batched turn when a Pi peer goes idle or deliver them to a Claude or Gemini pane without waiting for a reply. Use `wait: true` for synchronous replies from idle Pi peers |
 | `p2p_council({ action, members })` | Batch `add` or `kick` in `rex` or `tmux`; only spawn ancestors can kick a target |
 
-Pi tools require `enabled: true` and an active connection via the modal or [`--council`](docs/p2p-council.md#pi-cli-auto-join). The Claude MCP server exposes only `p2p_ls` and `p2p_chat`.
+Pi tools require `enabled: true` and an active connection via the modal or [`--council`](docs/p2p-council.md#pi-cli-auto-join). The council MCP server for Claude and Gemini exposes only `p2p_ls` and `p2p_chat`.
+
+The Pi `p2p_ls` text output includes `Allowed Harnesses` and, when Gemini is allowed, `allowed_gemini_variants`. The TUI results for `p2p_ls` and `p2p_council` with `action: "add"` share a `variants:` header with `[pi]`, `[claude]`, and `[gemini]`, showing `none` for disabled external harnesses. The `[gemini]` badge uses the eight-stop Antigravity (`agy`) icon gradient: `#67B9F4`, `#67B9F4`, `#6DC694`, `#9EC345`, `#DBB131`, `#F2922E`, `#F0583B`, `#8373B0`, one color per character from `[` to `]`.
 
 > **Security:** Council endpoints bind to `127.0.0.1` and require a token. Other processes running as the same user can read the token from the council registry.
 

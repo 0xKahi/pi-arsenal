@@ -8,7 +8,7 @@ import { formatHarnessBadge } from '../format.util.ts';
 import type { ManageMembersRequest } from '../p2p-council-state.ts';
 import type { ManageMemberResult } from '../protocol.types.ts';
 import { type DetectedMux, detectTerminalMux } from '../terminal-mux.ts';
-import { notConnectedResult, type P2pStateSource, resolveState, textResult } from './tool-helpers.ts';
+import { notConnectedResult, type P2pStateSource, renderVariantsHeader, resolveState, textResult, variantNames } from './tool-helpers.ts';
 
 export const P2pCouncilToolName = 'p2p_council';
 
@@ -17,7 +17,7 @@ export const p2pCouncilSchema = Type.Object({
   members: Type.Array(
     Type.Object({
       name: Type.String(),
-      harness: Type.Optional(Type.Union([Type.Literal('pi'), Type.Literal('claude')])),
+      harness: Type.Optional(Type.Union([Type.Literal('pi'), Type.Literal('claude'), Type.Literal('gemini')])),
       role: Type.Optional(Type.String()),
       cwd: Type.Optional(Type.String()),
       variant: Type.Optional(Type.String()),
@@ -31,6 +31,7 @@ type P2pCouncilDetails = {
   results: ManageMemberResult[];
   allowedPiVariants?: string[];
   allowedClaudeVariants?: string[];
+  allowedGeminiVariants?: string[];
 };
 type P2pCouncilTheme = { fg: (color: ThemeColor, text: string) => string; bold: (text: string) => string };
 
@@ -63,6 +64,7 @@ export function createP2pCouncilTool(
       if (action === 'add') {
         details.allowedPiVariants = variantNames(config?.variants.pi);
         if (config?.externalHarnesses.includes('claude')) details.allowedClaudeVariants = variantNames(config.variants.claude);
+        if (config?.externalHarnesses.includes('gemini')) details.allowedGeminiVariants = variantNames(config.variants.gemini);
       }
       return textResult([summarize(details), ...results.map(memberSummary)].join('\n'), details);
     },
@@ -79,10 +81,6 @@ export function createP2pCouncilTool(
 function summarize({ action, results }: P2pCouncilDetails): string {
   const succeeded = results.filter(result => result.ok).length;
   return `${action} · ${succeeded} succeeded / ${results.length - succeeded} failed`;
-}
-
-function variantNames(variants: Record<string, unknown> = {}): string[] {
-  return [...new Set(['default', ...Object.keys(variants)])];
 }
 
 function singleLine(value: string): string {
@@ -103,7 +101,7 @@ function memberSummary(member: ManageMemberResult): string {
 function readDetails(details: Record<string, unknown> | undefined): P2pCouncilDetails | undefined {
   if (
     (details?.action !== 'add' && details?.action !== 'kick') ||
-    ![details.allowedPiVariants, details.allowedClaudeVariants].every(
+    ![details.allowedPiVariants, details.allowedClaudeVariants, details.allowedGeminiVariants].every(
       variants => variants === undefined || (Array.isArray(variants) && variants.every(variant => typeof variant === 'string')),
     ) ||
     !Array.isArray(details.results) ||
@@ -135,14 +133,17 @@ export class P2pCouncilResultComponent implements Component {
     const title = this.theme.fg('toolTitle', this.theme.bold(P2pCouncilToolName));
     if (!this.details) return [truncateToWidth(title, safeWidth, ''), ...this.wrapDetail(this.output, '', safeWidth)];
 
-    const { action, results, allowedPiVariants = ['default'], allowedClaudeVariants } = this.details;
+    const { action, results, allowedPiVariants = ['default'], allowedClaudeVariants, allowedGeminiVariants } = this.details;
     const header = title + this.theme.fg('muted', ' · ') + this.theme.fg('syntaxString', action);
     const lines = [truncateToWidth(header, safeWidth, '')];
     if (action === 'add') {
-      const variantLine = (label: string, variants: string[]) =>
-        truncateToWidth(this.theme.fg('dim', `│ ${label}: [${variants.map(singleLine).join(', ')}]`), safeWidth, '');
-      lines.push(variantLine('pi_variants', allowedPiVariants));
-      if (allowedClaudeVariants) lines.push(variantLine('claude_variants', allowedClaudeVariants));
+      lines.push(
+        ...renderVariantsHeader(this.theme, safeWidth, {
+          pi: allowedPiVariants,
+          claude: allowedClaudeVariants,
+          gemini: allowedGeminiVariants,
+        }),
+      );
     }
     results.forEach((member, index) => {
       const isLast = index === results.length - 1;

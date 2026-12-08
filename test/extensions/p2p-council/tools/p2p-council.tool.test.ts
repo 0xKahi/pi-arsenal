@@ -2,6 +2,7 @@ import { describe, expect, mock, test } from 'bun:test';
 import { dye } from '@0xkahi/cli-dye';
 import type { Theme } from '@earendil-works/pi-coding-agent';
 import { Container, visibleWidth } from '@earendil-works/pi-tui';
+import { Value } from 'typebox/value';
 import type { ManageMembersRequest, P2pCouncilState } from '../../../../src/extensions/p2p-council/p2p-council-state.ts';
 import type { ManageMemberResult } from '../../../../src/extensions/p2p-council/protocol.types.ts';
 import type { DetectedMux } from '../../../../src/extensions/p2p-council/terminal-mux.ts';
@@ -11,10 +12,11 @@ import { miniVimTestTheme } from '../../../libs/mini-vim-test-support.ts';
 
 const config = P2pCouncilConfigSchema.parse({
   enabled: true,
-  externalHarnesses: ['claude'],
+  externalHarnesses: ['claude', 'gemini'],
   variants: {
     pi: { fast: { provider: 'openai', modelId: 'gpt-test' } },
     claude: { default: {}, deep: { effort: 'high' } },
+    gemini: { quick: { effort: 'low' } },
   },
 });
 const mux: DetectedMux = { mux: 'tmux', paneId: '%5' };
@@ -55,6 +57,7 @@ describe('p2p_council', () => {
     expect(call?.render(80)).toEqual([]);
     expect(tool.promptSnippet).toBe('p2p_council({action, members[]}): add or kick council members in a batch');
     expect(tool.promptGuidelines?.join('\n')).toContain('p2p_ls');
+    expect(Value.Check(tool.parameters, { action: 'add', members: [{ name: 'advisor', harness: 'gemini' }] })).toBe(true);
   });
 
   test('returns a non-throwing disconnected error before detecting the mux', async () => {
@@ -85,7 +88,7 @@ describe('p2p_council', () => {
     const tool = createP2pCouncilTool(state, { getConfig: () => config, detectMux: () => mux });
     const request: ManageMembersRequest = {
       action: 'add',
-      members: [{ name: 'helper', harness: 'claude', role: 'Researcher\nRead-only', cwd: '/project', variant: 'default' }, { name: 'taken' }],
+      members: [{ name: 'helper', harness: 'gemini', role: 'Researcher\nRead-only', cwd: '/project', variant: 'quick' }, { name: 'taken' }],
     };
     const result = await execute(tool, request);
 
@@ -96,6 +99,7 @@ describe('p2p_council', () => {
       results: addResults,
       allowedPiVariants: ['default', 'fast'],
       allowedClaudeVariants: ['default', 'deep'],
+      allowedGeminiVariants: ['default', 'quick'],
     });
     expect(resultText(result)).toBe('add · 1 succeeded / 1 failed\n✓ helper-2 (claude, default)\n✗ taken — Name is taken Try another name');
   });
@@ -128,16 +132,22 @@ describe('p2p_council', () => {
 
     expect(render(tool, result, false)).toEqual([
       'p2p_council · add',
-      '│ pi_variants: [default, fast]',
-      '│ claude_variants: [default, deep]',
+      '│ variants:',
+      '│ [pi]: [default, fast]',
+      '│ [claude]: [default, deep]',
+      '│ [gemini]: [default, quick]',
+      '│',
       '├─ ✓ helper-2 [claude] (default)',
       '└─ ✗ taken [pi] (default)',
       ' 1 successful · 1 failed',
     ]);
     expect(render(tool, result, true)).toEqual([
       'p2p_council · add',
-      '│ pi_variants: [default, fast]',
-      '│ claude_variants: [default, deep]',
+      '│ variants:',
+      '│ [pi]: [default, fast]',
+      '│ [claude]: [default, deep]',
+      '│ [gemini]: [default, quick]',
+      '│',
       '├─ ✓ helper-2 [claude] (default)',
       '│  harness: claude',
       '│  variant: default',
@@ -164,20 +174,30 @@ describe('p2p_council', () => {
       expect(fg).toHaveBeenCalledWith('error', '✗');
       expect(fg).toHaveBeenCalledWith('text', 'helper-2');
       expect(fg).toHaveBeenCalledWith('text', 'taken');
+      expect(fg).toHaveBeenCalledWith('muted', 'variants:');
+      expect(styled?.[2]).toContain('\x1b[38;2;77;154;191m[');
       expect(styled?.[3]).toContain('\x1b[38;2;217;119;87m[claude]');
-      expect(styled?.[4]).toContain('\x1b[38;2;77;154;191m[');
+      expect(styled?.[4]).toContain('\x1b[38;2;103;185;244m[');
+      expect(styled?.[6]).toContain('\x1b[38;2;217;119;87m[claude]');
+      expect(styled?.[7]).toContain('\x1b[38;2;77;154;191m[');
     } finally {
       dye.setEnabled(undefined);
     }
   });
 
-  test('omits disabled Claude variants and includes zero failures in the footer', async () => {
+  test('shows none for disabled harnesses and includes zero failures in the footer', async () => {
     const { state } = makeState(true, [{ name: 'helper', ok: true, harness: 'pi', variant: 'fast' }]);
     const tool = createP2pCouncilTool(state, { getConfig: () => ({ ...config, externalHarnesses: [] }), detectMux: () => mux });
     const result = await execute(tool, { action: 'add', members: [{ name: 'helper', variant: 'fast' }] });
+    expect(result.details).not.toHaveProperty('allowedClaudeVariants');
+    expect(result.details).not.toHaveProperty('allowedGeminiVariants');
     expect(render(tool, result, false)).toEqual([
       'p2p_council · add',
-      '│ pi_variants: [default, fast]',
+      '│ variants:',
+      '│ [pi]: [default, fast]',
+      '│ [claude]: none',
+      '│ [gemini]: none',
+      '│',
       '└─ ✓ helper [pi] (fast)',
       ' 1 successful · 0 failed',
     ]);

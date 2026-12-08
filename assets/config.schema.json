@@ -58,7 +58,8 @@
         "externalHarnesses": [],
         "variants": {
           "pi": {},
-          "claude": {}
+          "claude": {},
+          "gemini": {}
         }
       },
       "type": "object",
@@ -81,14 +82,16 @@
           "items": {
             "type": "string",
             "enum": [
-              "claude"
+              "claude",
+              "gemini"
             ]
           }
         },
         "variants": {
           "default": {
             "pi": {},
-            "claude": {}
+            "claude": {},
+            "gemini": {}
           },
           "type": "object",
           "properties": {
@@ -128,6 +131,32 @@
               }
             },
             "claude": {
+              "default": {},
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "model": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "effort": {
+                    "type": "string",
+                    "enum": [
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max"
+                    ]
+                  }
+                }
+              }
+            },
+            "gemini": {
               "default": {},
               "type": "object",
               "propertyNames": {

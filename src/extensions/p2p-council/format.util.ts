@@ -2,6 +2,8 @@ import { dye } from '@0xkahi/cli-dye';
 import { COMMON_COLORS } from '../../constants';
 import type { P2pContextSnapshot, P2pStatus } from './protocol.types';
 
+const GEMINI_BADGE_COLORS = ['#67B9F4', '#67B9F4', '#6DC694', '#9EC345', '#DBB131', '#F2922E', '#F0583B', '#8373B0'].map(color => dye.hex(color));
+
 export function formatHarnessBadge(harness = 'pi'): string {
   if (harness === 'pi') {
     return (
@@ -12,6 +14,9 @@ export function formatHarnessBadge(harness = 'pi'): string {
     );
   }
   if (harness === 'claude') return dye.colorize('[claude]', { fg: dye.hex('#D97757') });
+  if (harness === 'gemini') {
+    return [...'[gemini]'].map((char, i) => dye.colorize(char, { fg: GEMINI_BADGE_COLORS[i] })).join('');
+  }
   return `[${harness}]`;
 }
 

@@ -1,0 +1,28 @@
+# Tasks
+
+## 1. Config Schema, Loader, and Protocol Types
+
+- [x] 1.1 Add `"gemini"` to `ExternalHarnessSchema`, add `GeminiVariantSchema` (`{ model?: string, effort?: string }`) under `variants.gemini` in `src/schemas/p2p-council.config.schema.ts` and `src/schemas/config.schema.ts`, and update `test/config/p2p-council.config.schema.test.ts` to verify `"gemini"` acceptance, `variants.gemini` validation, and invalid harness rejection pass with `bun test test/config/p2p-council.config.schema.test.ts`.
+- [x] 1.2 Add nested `variants.gemini` deep-merge handling in `src/config/config-loader.ts`, regenerate `assets/config.schema.json` via `bun run buildSchema`, and add merge coverage in `test/config/config-loader.test.ts` verified with `bun test test/config/config-loader.test.ts`.
+- [x] 1.3 Add `"gemini"` to `P2pHarnessSchema` in `src/extensions/p2p-council/protocol.types.ts` and update `test/extensions/p2p-council/protocol.types.test.ts` to verify `gemini` identities and add specs parse cleanly with `bun test test/extensions/p2p-council/protocol.types.test.ts`.
+
+## 2. Badge Formatting and Default Model Resolution
+
+- [x] 2.1 Add the `[gemini]` branch in `formatHarnessBadge` (`src/extensions/p2p-council/format.util.ts`) using the eight-stop Antigravity (`agy`) icon gradient (`#67B9F4`, `#67B9F4`, `#6DC694`, `#9EC345`, `#DBB131`, `#F2922E`, `#F0583B`, `#8373B0`), one color per character in order (`[`, `g`, `e`, `m`, `i`, `n`, `i`, `]`), and add unit tests in `test/extensions/p2p-council/format.util.test.ts` and `test/extensions/p2p-council/widget/status-widget-controller.test.ts` verified with `bun test test/extensions/p2p-council/format.util.test.ts test/extensions/p2p-council/widget/status-widget-controller.test.ts`.
+- [x] 2.2 Add `resolveGeminiDefaultModel` in `src/extensions/p2p-council/harness-defaults.util.ts` reading `model` and `effort` from `~/.gemini/antigravity-cli/settings.json` (respecting `homeDir` override), and verify with unit tests in `test/extensions/p2p-council/harness-defaults.util.test.ts` (`bun test test/extensions/p2p-council/harness-defaults.util.test.ts`).
+
+## 3. Antigravity (`agy`) MCP Config, Session Settings, and Host Lifecycle
+
+- [x] 3.1 Implement the single `p2p-council` stdio MCP bridge (`src/extensions/p2p-council/gemini-mcp-bridge.ts`) that reads `P2P_COUNCIL_MCP_CONFIG` (the `0600` registry MCP config file), forwards MCP JSON-RPC requests (`initialize`, `notifications/initialized`, `tools/list`, `tools/call`) to the host `/mcp` endpoint with Bearer auth, and completes `initialize` with `tools: []` when `P2P_COUNCIL_MCP_CONFIG` is unset or missing; simplify `src/extensions/p2p-council/gemini-agy.util.ts` to `ensureGeminiMcpBridge` (lockfile-guarded atomic `0600` upsert of the single `p2p-council` stdio entry in `~/.gemini/config/mcp_config.json`, treating empty files as `{}` and preserving unrelated entries), `writeGeminiSessionSettings` (`permissions.allow: ["mcp(p2p-council/*)"]` + optional scoped `trustedWorkspaces: [cwd]`), and `removeGeminiSessionSettings` (removing obsolete per-member key/remove/token helpers); verify with unit tests in `test/extensions/p2p-council/gemini-agy.util.test.ts` and `test/extensions/p2p-council/gemini-mcp-bridge.test.ts`.
+- [x] 3.2 Update `src/extensions/p2p-council/p2p-council-state.ts` to call `ensureGeminiMcpBridge`, launch Gemini panes with `env P2P_COUNCIL_MCP_CONFIG=<configPath> agy [--model ...] [--effort ...] --settings <settingsPath> --prompt-interactive <prompt>`, reference the `p2p-council` MCP server in the startup prompt and outbound reply reminder, remove obsolete `agyMcpServerKey` tracking and `mcp_config.json` removal on kick/liveness/shutdown/failover, and update `test/extensions/p2p-council/p2p-council-state.test.ts` to cover the new bridge-based spawn, isolation, cleanup, and failover flow (`bun test test/extensions/p2p-council/p2p-council-state.test.ts`).
+
+## 4. Tools, Setup Tab, and Documentation
+
+- [x] 4.1 Update `src/extensions/p2p-council/tools/p2p-council.tool.ts` (TypeBox `harness` union including `'gemini'`, `allowedGeminiVariants` details, and unified badge-labeled `variants:` header with `[pi]`, `[claude]`, `[gemini]` showing `none` for disabled external harnesses and a blank `│` separator line) and verify with `bun test test/extensions/p2p-council/tools/p2p-council.tool.test.ts`.
+- [x] 4.2 Update `src/extensions/p2p-council/tools/p2p-ls.tool.ts` (`allowedHarnesses` including `'gemini'` when enabled, `allowed_gemini_variants` text/details output, and unified badge-labeled `variants:` header with `[pi]`, `[claude]`, `[gemini]` showing `none` for disabled external harnesses and a blank `│` separator line) and `src/extensions/p2p-council/tools/p2p-chat.tool.ts` (prompt guidelines mentioning external harnesses including `gemini`), and verify with `bun test test/extensions/p2p-council/tools/p2p-tools.test.ts`.
+- [x] 4.3 Update `src/extensions/p2p-council/modal/setup-tab.ts` to display `gemini` variants alongside `pi` and `claude` variants (using `resolveGeminiDefaultModel` for default display), and verify with `bun test test/extensions/p2p-council/modal/setup-tab.test.ts`.
+- [x] 4.4 Update `docs/p2p-council.md` and `README.md` to document `"gemini"` in `externalHarnesses`, `variants.gemini` (including the `effort` enum), the single `p2p-council` stdio MCP bridge + `P2P_COUNCIL_MCP_CONFIG` flow, `[gemini]` badge colors, and updated `p2p_ls`/`p2p_council` output, and verify all referenced config keys and flags match the schema and implementation.
+
+## 5. Verification
+
+- [x] 5.1 Run `bun test`, typecheck/lint scripts from `package.json`, and `openspec validate add-p2p-council-gemini-harness` and verify all checks pass with zero errors.

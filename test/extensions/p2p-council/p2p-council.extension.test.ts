@@ -132,7 +132,7 @@ function makeStateDeps(name: string, registry: CouncilRegistry): P2pCouncilState
 
 let configEnabled = false;
 const config: ConfigProvider = {
-  getP2pCouncil: () => ({ enabled: configEnabled, layout: 'inline', externalHarnesses: [], variants: { pi: {}, claude: {} } }),
+  getP2pCouncil: () => ({ enabled: configEnabled, layout: 'inline', externalHarnesses: [], variants: { pi: {}, claude: {}, gemini: {} } }),
   getTmuxPopup: () => ({ enabled: false, width: 50, height: 50, fileCommand: 'nvim' }),
   getMultiverse: () => ({
     enabled: false,

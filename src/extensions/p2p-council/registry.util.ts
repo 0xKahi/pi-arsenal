@@ -18,6 +18,7 @@ export interface CouncilRegistryEntry {
 
 const PROBE_TIMEOUT_MS = 1500;
 const MCP_CONFIG_NAME = /^mcp-[a-zA-Z0-9_]+-[a-zA-Z0-9_]+-[a-f0-9]{16}\.json$/;
+const AGY_SETTINGS_SUFFIX = '.agy-settings';
 
 function safeMcpSegment(name: string): string {
   // No hyphens inside segments; the hash distinguishes names that sanitize alike.
@@ -136,9 +137,13 @@ export class CouncilRegistry {
     return this.findMcpConfigs(councilMcpPrefix(council)).length > 0;
   }
 
-  private findMcpConfigs(prefix: string): string[] {
+  private findMcpConfigs(prefix: string, includeSidecars = false): string[] {
     try {
-      return readdirSync(this.dir.path).filter(file => file.startsWith(prefix) && MCP_CONFIG_NAME.test(file));
+      return readdirSync(this.dir.path).filter(file => {
+        if (!file.startsWith(prefix)) return false;
+        const configName = includeSidecars && file.endsWith(AGY_SETTINGS_SUFFIX) ? file.slice(0, -AGY_SETTINGS_SUFFIX.length) : file;
+        return MCP_CONFIG_NAME.test(configName);
+      });
     } catch {
       return [];
     }
@@ -151,7 +156,7 @@ export class CouncilRegistry {
     } catch {
       // best-effort cleanup
     }
-    for (const file of this.findMcpConfigs(councilMcpPrefix(name))) {
+    for (const file of this.findMcpConfigs(councilMcpPrefix(name), true)) {
       try {
         rmSync(join(this.dir.path, file), { force: true });
       } catch {
