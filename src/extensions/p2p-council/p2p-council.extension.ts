@@ -2,19 +2,20 @@ import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-a
 import type { ConfigProvider } from '../../config/config-loader.ts';
 import { PathUtil } from '../../utils/path.util.ts';
 import { formatPeerBatch, formatRemotePrompt, renderP2pCouncilMessage } from './communication-presentation.ts';
-import { COMMAND_NAME, PI_VIM_KEY_EVENT_ID } from './constants.ts';
+import { COMMAND_NAME, P2P_CHAT_TOOL_NAME, P2P_LS_TOOL_NAME, PI_VIM_KEY_EVENT_ID } from './constants.ts';
+import { CouncilValidation } from './council-validation.util.ts';
 import { resolveP2pIdentity } from './identity.util.ts';
 import { openP2pCouncilModal } from './modal/open-p2p-council-modal.ts';
-import { clearP2pCouncilService, installP2pCouncilService, resolveP2pCouncilService } from './p2p-council-service.ts';
+import { installP2pCouncilService, resolveP2pCouncilService } from './p2p-council-service.ts';
 import { type P2pCouncilBindingToken, type P2pCouncilRuntimeBinding, P2pCouncilState } from './p2p-council-state.ts';
 import { CouncilRegistry } from './registry.util.ts';
 import { detectTerminalMux } from './terminal-mux.ts';
-import { P2pChatToolName, registerP2pChatTool } from './tools/p2p-chat.tool.ts';
+import { registerP2pChatTool } from './tools/p2p-chat.tool.ts';
 import { createP2pCouncilTool, P2pCouncilToolName } from './tools/p2p-council.tool.ts';
-import { createP2pLsTool, P2pLsToolName } from './tools/p2p-ls.tool.ts';
+import { createP2pLsTool } from './tools/p2p-ls.tool.ts';
 import { P2PWidgetController } from './widget/status-widget-controller.ts';
 
-const P2P_CORE_TOOL_NAMES: readonly string[] = [P2pChatToolName, P2pLsToolName];
+const P2P_CORE_TOOL_NAMES: readonly string[] = [P2P_CHAT_TOOL_NAME, P2P_LS_TOOL_NAME];
 const P2P_TOOL_NAMES = [...P2P_CORE_TOOL_NAMES, P2pCouncilToolName];
 const AUTO_JOIN_FLAGS = {
   council: 'Council name to auto-join on startup',
@@ -49,13 +50,17 @@ function parseLineage(raw: string | undefined): string[] | undefined {
   return value;
 }
 
-async function autoJoinCouncil(pi: ExtensionAPI, ctx: ExtensionContext, state: P2pCouncilState, councilName: string): Promise<void> {
+async function autoJoinCouncil(
+  pi: ExtensionAPI,
+  ctx: ExtensionContext,
+  state: P2pCouncilState,
+  councilName: string,
+  registry?: CouncilRegistry,
+): Promise<void> {
   try {
-    // Match the modal's name restriction before using the name in a registry path.
-    if (councilName.includes('/') || councilName.includes('\\') || councilName.includes('\0')) {
-      throw new Error('Council name cannot contain path separators.');
-    }
-    const entry = new CouncilRegistry().read(councilName);
+    const error = CouncilValidation.validateCouncilName(councilName);
+    if (error) throw new Error(error);
+    const entry = (registry ?? new CouncilRegistry()).read(councilName);
     if (!entry) throw new Error('Council not found.');
     const mux = getStringFlag(pi, 'council-mux') ?? process.env.PI_COUNCIL_MUX;
     if (mux !== undefined && mux !== 'rex' && mux !== 'tmux') throw new Error('Council multiplexer must be rex or tmux.');
@@ -105,22 +110,20 @@ function clearWidget(ctx: ExtensionContext): void {
 }
 
 function disposePreservedService(ctx: ExtensionContext): void {
-  const service = resolveP2pCouncilService();
-  if (service) {
-    clearP2pCouncilService(service);
-    service.dispose();
-  }
+  resolveP2pCouncilService()?.dispose();
   clearWidget(ctx);
 }
+
+type P2pCouncilExtensionDeps = { config: ConfigProvider; registry?: CouncilRegistry };
 
 /** @internal exported only so tests can drive `state` and lifecycle hooks directly. */
 export function activateP2pCouncil(
   pi: ExtensionAPI,
   initialCtx: ExtensionContext,
-  deps: { config: ConfigProvider },
+  deps: P2pCouncilExtensionDeps,
 ): { state: P2pCouncilState; bindingToken: P2pCouncilBindingToken } {
   let latestCtx: ExtensionContext = initialCtx;
-  const registry = new CouncilRegistry();
+  const registry = deps.registry ?? new CouncilRegistry();
   let state!: P2pCouncilState;
 
   const runtime: P2pCouncilRuntimeBinding = {
@@ -184,7 +187,7 @@ export function activateP2pCouncil(
     state = installP2pCouncilService(
       new P2pCouncilState({
         registry,
-        identity: { name: identity.name, description: identity.description, cwd: initialCtx.cwd },
+        identity: { name: identity.name, role: identity.role, cwd: initialCtx.cwd },
         getConfig: () => (configProviders.get(state) ?? deps.config).getP2pCouncil(),
         ...runtime,
       }),
@@ -224,7 +227,6 @@ export function activateP2pCouncil(
     clearWidget(ctx);
 
     if (event.reason === 'quit') {
-      clearP2pCouncilService(state);
       state.dispose();
     }
 
@@ -269,7 +271,7 @@ export function activateP2pCouncil(
       return;
     }
     const p2pCouncilConfig = deps.config.getP2pCouncil();
-    await openP2pCouncilModal(ctx, state, registry, p2pCouncilConfig.layout, updateP2pTools, p2pCouncilConfig);
+    await openP2pCouncilModal(ctx, state, registry, p2pCouncilConfig.layout, p2pCouncilConfig, updateP2pTools);
   };
 
   pi.registerCommand(COMMAND_NAME, {
@@ -310,7 +312,7 @@ export function activateP2pCouncil(
  * active only for an enabled, connected council without losing renderers for restored history.
  * Council state stays lazy because it needs a session context.
  */
-export function registerP2pCouncil(pi: ExtensionAPI, deps: { config: ConfigProvider }): void {
+export function registerP2pCouncil(pi: ExtensionAPI, deps: P2pCouncilExtensionDeps): void {
   let activation: { state: P2pCouncilState; bindingToken: P2pCouncilBindingToken } | undefined;
   const currentState = () => activation?.state;
 
@@ -345,7 +347,7 @@ export function registerP2pCouncil(pi: ExtensionAPI, deps: { config: ConfigProvi
     const councilName = getStringFlag(pi, 'council')?.trim();
     if (!councilName) return;
     processState[AUTO_JOIN_ATTEMPTED] = true;
-    await autoJoinCouncil(pi, ctx, created.state, councilName);
+    await autoJoinCouncil(pi, ctx, created.state, councilName, deps.registry);
     setP2pToolsActive(pi, deps.config.getP2pCouncil().enabled && created.state.isConnected());
   });
 }

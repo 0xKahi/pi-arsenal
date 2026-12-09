@@ -1,6 +1,9 @@
 import { dye } from '@0xkahi/cli-dye';
 import type { Theme } from '@earendil-works/pi-coding-agent';
 import { type Component, Text, truncateToWidth, visibleWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui';
+import { RawDataParser } from '../../utils/raw-data-parser.util.ts';
+
+import { COLLAPSED_PREVIEW_LINES } from './constants.ts';
 
 export interface P2pInboundItem {
   from: string;
@@ -10,8 +13,6 @@ export interface P2pInboundItem {
 export type P2pInboundDetails =
   | { kind: 'batch'; delivery: 'trigger_when_idle'; items: P2pInboundItem[] }
   | { kind: 'remote_prompt'; delivery: 'remote_prompt'; items: P2pInboundItem[] };
-
-export const COLLAPSED_PREVIEW_LINES = 5;
 
 function normalizePreview(text: string): string {
   return dye
@@ -23,15 +24,6 @@ function normalizePreview(text: string): string {
 
 function boundPreview(lines: string[], maxLines: number): string[] {
   return lines.length <= maxLines ? lines : [...lines.slice(0, maxLines), '…'];
-}
-
-export function formatPreview(text: string, maxLines = COLLAPSED_PREVIEW_LINES): string {
-  return boundPreview(
-    normalizePreview(text)
-      .split('\n')
-      .map(line => line.trimEnd()),
-    maxLines,
-  ).join('\n');
 }
 
 export function formatPeerMessage(item: P2pInboundItem): string {
@@ -52,12 +44,11 @@ export function formatRemotePrompt(item: P2pInboundItem): string {
 }
 
 function isInboundDetails(value: unknown): value is P2pInboundDetails {
-  if (!value || typeof value !== 'object') return false;
-  const details = value as Partial<P2pInboundDetails>;
   return (
-    (details.kind === 'batch' || details.kind === 'remote_prompt') &&
-    Array.isArray(details.items) &&
-    details.items.every(item => item && typeof item.from === 'string' && typeof item.content === 'string')
+    RawDataParser.isRecord(value) &&
+    (value.kind === 'batch' || value.kind === 'remote_prompt') &&
+    Array.isArray(value.items) &&
+    value.items.every(item => RawDataParser.isRecord(item) && typeof item.from === 'string' && typeof item.content === 'string')
   );
 }
 

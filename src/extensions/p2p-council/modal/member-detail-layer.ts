@@ -2,6 +2,7 @@ import { dye } from '@0xkahi/cli-dye';
 import type { Theme } from '@earendil-works/pi-coding-agent';
 import type { TUI } from '@earendil-works/pi-tui';
 import { normalizeTerminalRows, PreviewLayer, wrapDescriptionLines } from '../../../libs/modal/index.ts';
+import { HarnessCatalog } from '../harness-catalog.util.ts';
 import type { P2pRosterEntry } from '../p2p-council-state.ts';
 
 export class MemberDetailLayer extends PreviewLayer {
@@ -22,7 +23,7 @@ export class MemberDetailLayer extends PreviewLayer {
             : wrapDescriptionLines(theme, 'no role defined', 'dim', width)),
           '',
           ...wrapDescriptionLines(theme, `Added by: ${detailText(lineage)}`, 'text', width),
-          ...wrapDescriptionLines(theme, `Harness: ${identity.harness ?? 'pi'}`, 'syntaxKeyword', width),
+          ...wrapDescriptionLines(theme, `Harness: ${HarnessCatalog.harnessOf(identity)}`, 'syntaxKeyword', width),
           ...wrapDescriptionLines(theme, `Variant: ${detailText(identity.variant ?? 'default')}`, 'text', width),
           ...wrapDescriptionLines(theme, `Model: ${detailText(identity.model ?? '—')}`, 'syntaxString', width),
           ...wrapDescriptionLines(theme, `Type: ${connectionType}`, connectionType === 'host' ? 'warning' : 'muted', width),

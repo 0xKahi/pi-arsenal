@@ -3,9 +3,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CouncilRegistry, P2pCouncilState, type P2pCouncilStateDeps } from '../../../src/extensions/p2p-council/p2p-council-state.ts';
-import type { CouncilRegistryEntry } from '../../../src/extensions/p2p-council/registry.util.ts';
+import { P2pCouncilState, type P2pCouncilStateDeps } from '../../../src/extensions/p2p-council/p2p-council-state.ts';
+import { CouncilRegistry, type CouncilRegistryEntry } from '../../../src/extensions/p2p-council/registry.util.ts';
 import { TerminalMux } from '../../../src/extensions/p2p-council/terminal-mux.ts';
+import { P2pCouncilConfigSchema } from '../../../src/schemas/p2p-council.config.schema.ts';
 import { PathUtil } from '../../../src/utils/path.util.ts';
 
 describe('council Streamable HTTP MCP', () => {
@@ -23,7 +24,7 @@ describe('council Streamable HTTP MCP', () => {
   function spawn(name: string, overrides: Partial<P2pCouncilStateDeps> = {}): P2pCouncilState {
     const state = new P2pCouncilState({
       registry,
-      identity: { name, cwd: dir, description: undefined },
+      identity: { name, cwd: dir },
       getModelId: () => undefined,
       getContextSnapshot: () => undefined,
       isIdle: () => true,
@@ -61,8 +62,13 @@ describe('council Streamable HTTP MCP', () => {
     if (!registered) throw new Error('missing registry entry');
     entry = registered;
     base = `http://127.0.0.1:${entry.port}`;
+    const config = P2pCouncilConfigSchema.parse({ externalHarnesses: ['claude'] });
     async function spawnMember(name: string): Promise<string> {
-      expect(await host.spawnExternalClaudeMember({ name, caller: 'host', callerPaneId: '%0', mux: 'tmux' })).toMatchObject({ success: true });
+      const result = await host.manageMembers(
+        { action: 'add', members: [{ name, harness: 'claude' }] },
+        { config, detectedMux: { paneId: '%0', mux: 'tmux' } },
+      );
+      expect(result.results).toMatchObject([{ name, ok: true }]);
       const path = registry.findMcpConfig(entry.name, name);
       const token = path && registry.readMcpConfigToken(path);
       if (!token) throw new Error('missing member token');

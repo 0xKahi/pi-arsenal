@@ -1,25 +1,66 @@
 import type { AgentToolResult } from '@earendil-works/pi-agent-core';
 import type { ThemeColor, ToolDefinition } from '@earendil-works/pi-coding-agent';
-import { type Component, Container, truncateToWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui';
+import { type Component, Container, truncateToWidth } from '@earendil-works/pi-tui';
 import { Type } from 'typebox';
 import { treeConnector, treeContinuation } from '../../../libs/tui-glyphs.ts';
 import type { P2pCouncilConfig } from '../../../schemas/p2p-council.config.schema.ts';
-import { FormatUtil, formatHarnessBadge } from '../format.util.ts';
+import { P2P_LS_TOOL_NAME } from '../constants.ts';
+import { FormatUtil } from '../format.util.ts';
+import { HarnessCatalog } from '../harness-catalog.util.ts';
 import type { P2pRosterEntry } from '../p2p-council-state.ts';
-import type { P2pHarness } from '../protocol.types.ts';
-import { notConnectedResult, type P2pStateSource, renderVariantsHeader, resolveState, textResult, variantNames } from './tool-helpers.ts';
+import type { P2pHarness, P2pStatus } from '../protocol.types.ts';
+import {
+  notConnectedResult,
+  type P2pStateSource,
+  renderVariantsHeader,
+  resolveState,
+  ToolFormatUtil,
+  textResult,
+  toolErrorSchema,
+  toolHarnessSchema,
+  variantNames,
+} from './tool-helpers.ts';
 
-export const P2pLsToolName = 'p2p_ls';
+const p2pLsSchema = Type.Object({});
+const nullableString = Type.Union([Type.String(), Type.Null()]);
+const p2pLsOutputSchema = Type.Union([
+  Type.Object({
+    ok: Type.Literal(true),
+    councilName: Type.String(),
+    selfRole: nullableString,
+    allowedHarnesses: Type.Array(toolHarnessSchema),
+    allowedPiVariants: Type.Array(Type.String()),
+    allowedClaudeVariants: Type.Array(Type.String()),
+    allowedGeminiVariants: Type.Array(Type.String()),
+    members: Type.Array(
+      Type.Object({
+        name: Type.String(),
+        isSelf: Type.Boolean(),
+        harness: toolHarnessSchema,
+        variant: Type.String(),
+        canKick: Type.Boolean(),
+        status: nullableString,
+        statusKind: Type.Union([Type.Literal('idle'), Type.Literal('thinking'), Type.Literal('tool'), Type.Null()]),
+        toolName: Type.Optional(Type.String()),
+        since: Type.Union([Type.Number({ description: 'Epoch milliseconds' }), Type.Null()]),
+        role: nullableString,
+        cwd: nullableString,
+      }),
+    ),
+  }),
+  toolErrorSchema,
+]);
 
-export const p2pLsSchema = Type.Object({});
-
-export interface P2pLsMember {
+interface P2pLsMember {
   name: string;
   isSelf: boolean;
   harness: P2pHarness;
   variant?: string;
   canKick: boolean;
   status?: string;
+  statusKind?: P2pStatus['kind'];
+  toolName?: string;
+  since?: number;
   role?: string;
   cwd?: string;
 }
@@ -34,8 +75,6 @@ export type P2pLsDetails = {
   members: P2pLsMember[];
 };
 
-const DEFAULT_CONFIG: P2pCouncilConfig = { enabled: true, layout: 'inline', externalHarnesses: [], variants: { pi: {}, claude: {}, gemini: {} } };
-
 type P2pLsTheme = {
   fg: (color: ThemeColor, text: string) => string;
   bold: (text: string) => string;
@@ -43,10 +82,10 @@ type P2pLsTheme = {
 
 export function createP2pLsTool(
   source: P2pStateSource,
-  getConfig: () => P2pCouncilConfig = () => DEFAULT_CONFIG,
+  getConfig: () => P2pCouncilConfig,
 ): ToolDefinition<typeof p2pLsSchema, Record<string, unknown>> {
   return {
-    name: P2pLsToolName,
+    name: P2P_LS_TOOL_NAME,
     label: 'p2p ls',
     description: 'List connected council members, their roles and kick eligibility, and the allowed harnesses and variants.',
     promptSnippet: 'p2p_ls(): check council members, available variants, and can_kick permissions',
@@ -55,16 +94,13 @@ export function createP2pLsTool(
       'Call p2p_ls() before messaging, adding, or kicking council members when you need current names, variants, or `can_kick` eligibility.',
     ],
     parameters: p2pLsSchema,
+    outputSchema: p2pLsOutputSchema,
     async execute(): Promise<AgentToolResult<Record<string, unknown>>> {
       const state = resolveState(source);
       if (!state?.isConnected()) return notConnectedResult();
 
       const config = getConfig();
-      const allowClaude = config.externalHarnesses.includes('claude');
-      const allowGemini = config.externalHarnesses.includes('gemini');
-      const allowedHarnesses: P2pHarness[] = ['pi'];
-      if (allowClaude) allowedHarnesses.push('claude');
-      if (allowGemini) allowedHarnesses.push('gemini');
+      const allowedHarnesses = HarnessCatalog.allowedHarnesses(config);
       const selfName = state.getSelfName();
       const members = state.getRoster().map(entry => toMember(entry, selfName));
       const details: P2pLsDetails = {
@@ -72,11 +108,23 @@ export function createP2pLsTool(
         selfRole: members.find(member => member.isSelf)?.role ?? null,
         allowedHarnesses,
         allowedPiVariants: variantNames(config.variants.pi),
-        allowedClaudeVariants: allowClaude ? variantNames(config.variants.claude) : [],
-        allowedGeminiVariants: allowGemini ? variantNames(config.variants.gemini) : [],
+        allowedClaudeVariants: allowedHarnesses.includes('claude') ? variantNames(config.variants.claude) : [],
+        allowedGeminiVariants: allowedHarnesses.includes('gemini') ? variantNames(config.variants.gemini) : [],
         members,
       };
-      return textResult(formatOutput(details), details);
+      return textResult(formatOutput(details), details, {
+        ...details,
+        ok: true,
+        members: members.map(member => ({
+          ...member,
+          variant: member.variant ?? 'default',
+          status: member.status ?? null,
+          statusKind: member.statusKind ?? null,
+          since: member.since ?? null,
+          role: member.role ?? null,
+          cwd: member.cwd ?? null,
+        })),
+      });
     },
     renderCall() {
       return new Container();
@@ -99,8 +147,8 @@ export class P2pLsResultComponent implements Component {
 
   public render(width: number): string[] {
     const safeWidth = Math.max(1, width);
-    let header = this.theme.fg('toolTitle', this.theme.bold(P2pLsToolName));
-    if (this.details) header += ` · ${this.theme.fg('text', this.details.councilName)}`;
+    let header = this.theme.fg('toolTitle', this.theme.bold(P2P_LS_TOOL_NAME));
+    if (this.details) header += ` · ${this.theme.fg('text', ToolFormatUtil.singleLine(this.details.councilName))}`;
     const lines = [truncateToWidth(header, safeWidth, '')];
 
     if (!this.details) {
@@ -120,9 +168,12 @@ export class P2pLsResultComponent implements Component {
 
     members.forEach((member, index) => {
       const connector = treeConnector(index === members.length - 1);
-      let line = `${this.theme.fg('dim', connector)}${this.theme.fg('text', member.name)} ${formatHarnessBadge(member.harness ?? 'pi')}`;
+      const name = ToolFormatUtil.singleLine(member.name);
+      const variant = ToolFormatUtil.singleLine(member.variant ?? 'default');
+      const status = ToolFormatUtil.singleLine(member.status ?? 'unknown');
+      let line = `${this.theme.fg('dim', connector)}${this.theme.fg('text', name)} ${HarnessCatalog.badge(member.harness)}`;
       if (member.isSelf) line += ` ${this.theme.fg('accent', '(you)')}`;
-      line += ` · ${this.theme.fg('muted', member.variant ?? 'default')} · ${this.theme.fg('warning', member.status ?? 'unknown')}`;
+      line += ` · ${this.theme.fg('muted', variant)} · ${this.theme.fg('warning', status)}`;
       lines.push(truncateToWidth(line, safeWidth, ''));
     });
 
@@ -135,11 +186,7 @@ export class P2pLsResultComponent implements Component {
   public invalidate(): void {}
 
   private renderOutput(width: number, indent = ''): string[] {
-    const prefix = width > indent.length ? indent : '';
-    return this.output
-      .split('\n')
-      .flatMap(line => wrapTextWithAnsi(line, width - prefix.length))
-      .map(line => truncateToWidth(prefix + this.theme.fg('toolOutput', line), width, ''));
+    return ToolFormatUtil.wrapToolDetail(this.output, indent, width, this.theme);
   }
 }
 
@@ -162,10 +209,17 @@ function toMember(entry: P2pRosterEntry, selfName: string): P2pLsMember {
   return {
     name: identity.name,
     isSelf,
-    harness: identity.harness ?? 'pi',
+    harness: HarnessCatalog.harnessOf(identity),
     variant: identity.variant,
     canKick: Boolean(identity.lineage?.includes(selfName)),
-    status: status ? FormatUtil.formatStatus(status) : undefined,
+    ...(status
+      ? {
+          status: FormatUtil.formatStatus(status),
+          statusKind: status.kind,
+          since: status.since,
+          ...(status.kind === 'tool' ? { toolName: status.toolName } : {}),
+        }
+      : {}),
     role: identity.role,
     cwd: identity.cwd,
   };

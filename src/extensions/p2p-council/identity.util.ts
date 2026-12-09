@@ -2,18 +2,13 @@ import { readFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { parse } from 'yaml';
 import { PathUtil } from '../../utils/path.util.ts';
+import { RawDataParser } from '../../utils/raw-data-parser.util.ts';
 
-export interface P2pAgentIdentity {
+interface P2pAgentIdentity {
   name: string;
   role?: string;
   /** Legacy alias for callers that have not switched to role yet. */
   description?: string;
-}
-
-interface RoleFileShape {
-  name?: unknown;
-  role?: unknown;
-  description?: unknown;
 }
 
 /**
@@ -38,13 +33,12 @@ export function resolveP2pIdentity(cwd: string): P2pAgentIdentity {
     return { name: fallbackName };
   }
 
-  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+  if (!RawDataParser.isRecord(raw)) {
     return { name: fallbackName };
   }
 
-  const shape = raw as RoleFileShape;
-  const name = typeof shape.name === 'string' && shape.name.trim() !== '' ? shape.name.trim() : fallbackName;
-  const rawRole = Object.hasOwn(shape, 'role') ? shape.role : shape.description;
+  const name = typeof raw.name === 'string' && raw.name.trim() !== '' ? raw.name.trim() : fallbackName;
+  const rawRole = Object.hasOwn(raw, 'role') ? raw.role : raw.description;
   const role = typeof rawRole === 'string' ? rawRole.trim() || undefined : undefined;
 
   return { name, role, description: role };

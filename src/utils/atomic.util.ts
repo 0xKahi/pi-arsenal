@@ -1,8 +1,22 @@
 import { randomUUID } from 'node:crypto';
 import { chmodSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { readFile, rename, symlink, unlink, writeFile } from 'node:fs/promises';
+import { chmod, rename, unlink, writeFile } from 'node:fs/promises';
 
 export class Atomic {
+  private static readonly pendingUpdates = new Map<string, Promise<void>>();
+
+  /** Serialize in-process read/modify/write operations on the same file. */
+  static async serialize(filePath: string, update: () => Promise<void>): Promise<void> {
+    const previous = Atomic.pendingUpdates.get(filePath);
+    const pending = (previous?.catch(() => {}) ?? Promise.resolve()).then(update);
+    Atomic.pendingUpdates.set(filePath, pending);
+    try {
+      await pending;
+    } finally {
+      if (Atomic.pendingUpdates.get(filePath) === pending) Atomic.pendingUpdates.delete(filePath);
+    }
+  }
+
   /**
    * Synchronous counterpart to {@link Atomic.write}, for callers that sit on a
    * synchronous API and cannot await. Same guarantees: the target is only ever
@@ -23,42 +37,26 @@ export class Atomic {
     }
   }
 
-  static async write({ filePath, data, trailingNewline = false }: { filePath: string; data: unknown; trailingNewline?: boolean }): Promise<void> {
+  static async write({
+    filePath,
+    data,
+    trailingNewline = false,
+    mode,
+  }: {
+    filePath: string;
+    data: unknown;
+    trailingNewline?: boolean;
+    mode?: number;
+  }): Promise<void> {
     const tempPath = `${filePath}.tmp.${process.pid}.${randomUUID()}`;
     try {
       const json = JSON.stringify(data, null, 2);
-      await writeFile(tempPath, trailingNewline && json !== undefined ? `${json}\n` : json, { mode: 0o600 });
+      await writeFile(tempPath, trailingNewline && json !== undefined ? `${json}\n` : json, { mode: mode ?? 0o600 });
+      if (mode !== undefined && (mode & process.umask()) !== 0) await chmod(tempPath, mode);
       await rename(tempPath, filePath);
     } catch (error) {
       try {
         await unlink(tempPath);
-      } catch {}
-      throw error;
-    }
-  }
-
-  static async copy({ sourcePath, targetPath }: { sourcePath: string; targetPath: string }): Promise<void> {
-    const tempPath = `${targetPath}.tmp.${process.pid}`;
-    try {
-      const sourceBytes = await readFile(sourcePath);
-      await writeFile(tempPath, sourceBytes, { mode: 0o600 });
-      await rename(tempPath, targetPath);
-    } catch (error) {
-      try {
-        await unlink(tempPath);
-      } catch {}
-      throw error;
-    }
-  }
-
-  static async symlink({ target, linkPath }: { target: string; linkPath: string }): Promise<void> {
-    const tempLink = `${linkPath}.tmp.${process.pid}`;
-    try {
-      await symlink(target, tempLink);
-      await rename(tempLink, linkPath);
-    } catch (error) {
-      try {
-        await unlink(tempLink);
       } catch {}
       throw error;
     }

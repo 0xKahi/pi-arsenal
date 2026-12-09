@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
+import { MUX_COMMAND_TIMEOUT_MS, MUX_INLINE_MAX_CHARS } from './constants.ts';
 
 export type MuxType = 'rex' | 'tmux';
 
@@ -12,7 +13,7 @@ export interface DetectedMux {
 }
 
 /** Rejects when the command cannot be run or exits unsuccessfully. */
-export type MuxCommandRunner = (command: MuxType, args: string[]) => Promise<{ stdout: string }>;
+type MuxCommandRunner = (command: MuxType, args: string[]) => Promise<{ stdout: string }>;
 
 type SplitDirection = 'right' | 'below';
 
@@ -33,7 +34,7 @@ interface SendTextOptions extends DetectedMux {
 
 const runCommand: MuxCommandRunner = (command, args) =>
   new Promise((resolve, reject) => {
-    execFile(command, args, { timeout: 15_000 }, (error, stdout) => {
+    execFile(command, args, { timeout: MUX_COMMAND_TIMEOUT_MS }, (error, stdout) => {
       if (error) reject(error);
       else resolve({ stdout });
     });
@@ -87,7 +88,7 @@ export class TerminalMux {
 
   async sendText({ mux, paneId, text, spillDir, onSpillFile }: SendTextOptions): Promise<void> {
     let payload = text;
-    if (text.length > 1500 || text.includes('\n')) {
+    if (text.length > MUX_INLINE_MAX_CHARS || text.includes('\n')) {
       const filePath = resolve(spillDir ?? tmpdir(), `p2p-msg-${randomUUID()}.txt`);
       await writeFile(filePath, text, { mode: 0o600, flag: 'wx' });
       onSpillFile?.(filePath);
@@ -97,7 +98,8 @@ export class TerminalMux {
     if (mux === 'rex') {
       await this.run(mux, ['send', '--submit', '-b', paneId, payload]);
     } else {
-      await this.run(mux, ['send-keys', '-t', paneId, '-l', payload]);
+      // Keep text and Enter as separate tmux invocations so TUIs like Claude do not treat Enter as part of a paste burst.
+      await this.run(mux, ['send-keys', '-t', paneId, '-l', '--', payload]);
       await this.run(mux, ['send-keys', '-t', paneId, 'Enter']);
     }
   }

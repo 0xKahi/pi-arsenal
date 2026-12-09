@@ -1,15 +1,15 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-
-const MAX_BODY_BYTES = 1024 * 1024;
+import { RawDataParser } from '../../utils/raw-data-parser.util.ts';
+import { COUNCIL_MCP_SERVER_NAME, MCP_MAX_BODY_BYTES, P2P_CHAT_TOOL_NAME, P2P_LS_TOOL_NAME } from './constants.ts';
 
 const TOOLS = [
   {
-    name: 'p2p_ls',
+    name: P2P_LS_TOOL_NAME,
     description: 'List connected council members and their roles and working directories.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
-    name: 'p2p_chat',
+    name: P2P_CHAT_TOOL_NAME,
     description: 'Send messages to connected council members without waiting for replies.',
     inputSchema: {
       type: 'object',
@@ -36,7 +36,7 @@ const TOOLS = [
 
 type ChatRequest = { to: string; message: string };
 
-export interface CouncilMcpHandlers {
+interface CouncilMcpHandlers {
   authenticateMember: (bearerToken: string) => string | undefined;
   onMemberReady?: (memberName: string, method: string) => void;
   onListMembers: (callerName: string) => string | Promise<string>;
@@ -46,10 +46,6 @@ export interface CouncilMcpHandlers {
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify(body));
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /** Serve one independent JSON-RPC request; no MCP session or SSE stream is created. */
@@ -82,7 +78,7 @@ export async function handleCouncilMcpRequest(req: IncomingMessage, res: ServerR
 
   let rpc: unknown;
   try {
-    if (Number(req.headers['content-length']) > MAX_BODY_BYTES) {
+    if (Number(req.headers['content-length']) > MCP_MAX_BODY_BYTES) {
       res.setHeader('Connection', 'close');
       sendJson(res, 413, { error: 'Request body too large' });
       return;
@@ -92,7 +88,7 @@ export async function handleCouncilMcpRequest(req: IncomingMessage, res: ServerR
     // On overflow, leave the socket open long enough to send the 413 response.
     for await (const chunk of req.iterator({ destroyOnReturn: false }) as AsyncIterable<Buffer>) {
       bytes += chunk.length;
-      if (bytes > MAX_BODY_BYTES) {
+      if (bytes > MCP_MAX_BODY_BYTES) {
         res.setHeader('Connection', 'close');
         sendJson(res, 413, { error: 'Request body too large' });
         return;
@@ -111,7 +107,7 @@ export async function handleCouncilMcpRequest(req: IncomingMessage, res: ServerR
     return;
   }
   if (
-    !isRecord(rpc) ||
+    !RawDataParser.isRecord(rpc) ||
     rpc.jsonrpc !== '2.0' ||
     typeof rpc.method !== 'string' ||
     (rpc.id !== undefined && rpc.id !== null && typeof rpc.id !== 'string' && typeof rpc.id !== 'number')
@@ -135,7 +131,7 @@ export async function handleCouncilMcpRequest(req: IncomingMessage, res: ServerR
     }
     switch (method) {
       case 'initialize':
-        result({ protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'p2p-council', version: '1.0.0' } });
+        result({ protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: COUNCIL_MCP_SERVER_NAME, version: '1.0.0' } });
         break;
       case 'ping':
         result({});
@@ -144,21 +140,21 @@ export async function handleCouncilMcpRequest(req: IncomingMessage, res: ServerR
         result({ tools: TOOLS });
         break;
       case 'tools/call': {
-        if (!isRecord(params) || typeof params.name !== 'string') {
+        if (!RawDataParser.isRecord(params) || typeof params.name !== 'string') {
           error(-32602, 'Expected a tool name');
           break;
         }
-        if (params.name === 'p2p_ls') {
+        if (params.name === P2P_LS_TOOL_NAME) {
           result({ content: textContent(await handlers.onListMembers(caller)) });
           break;
         }
-        if (params.name !== 'p2p_chat') {
+        if (params.name !== P2P_CHAT_TOOL_NAME) {
           error(-32601, 'Unknown tool');
           break;
         }
         const args = params.arguments;
         const invalidChat = (message: string) => result({ content: textContent(message), isError: true });
-        if (!isRecord(args) || !Array.isArray(args.requests) || args.requests.length === 0) {
+        if (!RawDataParser.isRecord(args) || !Array.isArray(args.requests) || args.requests.length === 0) {
           invalidChat('Expected a non-empty requests array');
           break;
         }
@@ -171,7 +167,7 @@ export async function handleCouncilMcpRequest(req: IncomingMessage, res: ServerR
         const targets = new Set<string>();
         for (const [index, entry] of args.requests.entries()) {
           if (
-            !isRecord(entry) ||
+            !RawDataParser.isRecord(entry) ||
             typeof entry.to !== 'string' ||
             !entry.to.trim() ||
             typeof entry.message !== 'string' ||

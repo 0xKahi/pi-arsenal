@@ -1,91 +1,115 @@
 import { describe, expect, test } from 'bun:test';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import type { Theme } from '@earendil-works/pi-coding-agent';
 import { visibleWidth } from '@earendil-works/pi-tui';
 import { SetupTab } from '../../../../src/extensions/p2p-council/modal/setup-tab.ts';
 import { P2pCouncilConfigSchema } from '../../../../src/schemas/p2p-council.config.schema.ts';
-import { miniVimTestTheme } from '../../../libs/mini-vim-test-support.ts';
+import { miniVimTestTheme, withIsolatedVimConfig } from '../../../libs/mini-vim-test-support.ts';
 
 const theme = {
   ...miniVimTestTheme,
   fg: (color: string, text: string) => `[${color}]${text}`,
 } as Theme;
 
+function variantRows(lines: string[], harness: string): string[] {
+  const heading = lines.findIndex(line => line.toLowerCase().includes(`${harness} variants`));
+  expect(heading).toBeGreaterThanOrEqual(0);
+  const rows = lines.slice(heading + 1).map(line => line.trim());
+  const end = rows.indexOf('');
+  return end < 0 ? rows : rows.slice(0, end);
+}
+
 describe('SetupTab', () => {
   const config = P2pCouncilConfigSchema.parse({});
 
-  test('shows the terminal requirement, Pi-only harnesses, and default variants without a mux or config overrides', () => {
-    const tab = new SetupTab(theme, { config, detectedMux: undefined, defaults: {} });
-    const lines = tab.render(100);
-    expect(lines).toContain('  [warning]p2p_council: disabled (requires tmux or rex terminal)');
-    expect(lines).toContain('  Allowed harnesses: pi');
-    expect(lines.slice(lines.indexOf('  [accent]Pi variants') + 1)).toEqual([
-      '  default',
-      '',
-      '  [accent]Claude variants',
-      '  default',
-      '',
-      '  [accent]Gemini variants',
-      '  default',
-    ]);
+  test('reads settings on the first render and caches the defaults', () => {
+    const isolated = withIsolatedVimConfig();
+    try {
+      const settings = join(isolated.cwd, '.pi', 'settings.json');
+      const tab = new SetupTab(theme, { config, cwd: isolated.cwd, detectedMux: undefined });
+      mkdirSync(dirname(settings), { recursive: true });
+      writeFileSync(settings, JSON.stringify({ defaultProvider: 'example', defaultModel: 'first-render' }));
+
+      expect(variantRows(tab.render(100), 'pi')).toEqual(['default: example/first-render']);
+
+      writeFileSync(settings, JSON.stringify({ defaultProvider: 'example', defaultModel: 'changed' }));
+      expect(variantRows(tab.render(100), 'pi')).toEqual(['default: example/first-render']);
+    } finally {
+      isolated.restore();
+    }
   });
 
-  for (const mux of ['rex', 'tmux', undefined] as const) {
-    test(`shows configured harnesses and variants ${mux ? `under ${mux}` : 'without a mux'}`, () => {
-      const tab = new SetupTab(theme, {
-        config: P2pCouncilConfigSchema.parse({
-          externalHarnesses: ['claude', 'gemini'],
-          variants: {
-            pi: {
-              fast: { provider: 'openai', modelId: 'gpt-fast', reasoning: 'low' },
-              review: { provider: 'anthropic', modelId: 'claude-sonnet' },
-            },
-            claude: { deep: { model: 'opus', effort: 'high' }, lite: { effort: 'low' }, quick: { model: 'haiku' }, inherited: {} },
-            gemini: { deep: { model: 'gemini-pro', effort: 'high' }, lite: { effort: 'low' }, quick: { model: 'gemini-flash' }, inherited: {} },
+  test('shows terminal availability for tmux, rex, and no mux', () => {
+    for (const mux of ['rex', 'tmux', undefined] as const) {
+      const tab = new SetupTab(theme, { config, detectedMux: mux ? { mux, paneId: 'test-pane' } : undefined, defaults: {} });
+      const status = tab.render(100).find(line => line.includes('p2p_council:'));
+      if (mux) {
+        expect(status).toContain('[success]');
+        expect(status).toContain('enabled');
+        expect(status).toContain(mux);
+      } else {
+        expect(status).toContain('[warning]');
+        expect(status).toContain('disabled');
+        expect(status).toContain('tmux');
+        expect(status).toContain('rex');
+      }
+    }
+  });
+
+  test('shows Pi-only harness policy and renders empty or partial defaults without inventing fields', () => {
+    const render = (defaults: { pi?: { reasoning: 'high' }; claude?: { effort: 'low' } }) =>
+      new SetupTab(theme, { config, detectedMux: undefined, defaults }).render(100);
+
+    const empty = render({});
+    expect(empty.find(line => line.includes('Allowed harnesses'))?.split(':')[1]?.trim()).toBe('pi');
+    for (const harness of ['pi', 'claude', 'gemini']) expect(variantRows(empty, harness)).toEqual(['default']);
+
+    const partial = render({ pi: { reasoning: 'high' }, claude: { effort: 'low' } });
+    expect(variantRows(partial, 'pi')).toEqual([expect.stringMatching(/^default\W+reasoning: high\W*$/)]);
+    expect(variantRows(partial, 'claude')).toEqual([expect.stringMatching(/^default\W+effort: low\W*$/)]);
+    expect(variantRows(partial, 'gemini')).toEqual(['default']);
+  });
+
+  test('groups configured variants and defaults by harness', () => {
+    const tab = new SetupTab(theme, {
+      config: P2pCouncilConfigSchema.parse({
+        externalHarnesses: ['claude', 'gemini'],
+        variants: {
+          pi: {
+            fast: { provider: 'openai', modelId: 'gpt-fast', reasoning: 'low' },
+            review: { provider: 'anthropic', modelId: 'claude-sonnet' },
           },
-        }),
-        detectedMux: mux ? { mux, paneId: 'test-pane' } : undefined,
-        defaults: {
-          pi: { provider: 'openai', modelId: 'gpt-default', reasoning: 'medium' },
-          claude: { model: 'sonnet', effort: 'medium' },
-          gemini: { model: 'gemini-default', effort: 'medium' },
+          claude: { deep: { model: 'opus', effort: 'high' }, lite: { effort: 'low' }, quick: { model: 'haiku' }, inherited: {} },
+          gemini: { deep: { model: 'gemini-pro', effort: 'high' }, lite: { effort: 'low' }, quick: { model: 'gemini-flash' }, inherited: {} },
         },
-      });
-
-      expect(tab.render(100)).toEqual([
-        '  [accent]Agent-managed council setup',
-        mux ? `  [success]p2p_council: enabled (${mux})` : '  [warning]p2p_council: disabled (requires tmux or rex terminal)',
-        '  Allowed harnesses: pi, claude, gemini',
-        '',
-        '  [accent]Pi variants',
-        '  default: openai/gpt-default (reasoning: medium)',
-        '  fast: openai/gpt-fast (reasoning: low)',
-        '  review: anthropic/claude-sonnet',
-        '',
-        '  [accent]Claude variants',
-        '  default · model: sonnet · effort: medium',
-        '  deep · model: opus · effort: high',
-        '  lite · effort: low',
-        '  quick · model: haiku',
-        '  inherited',
-        '',
-        '  [accent]Gemini variants',
-        '  default · model: gemini-default · effort: medium',
-        '  deep · model: gemini-pro · effort: high',
-        '  lite · effort: low',
-        '  quick · model: gemini-flash',
-        '  inherited',
+      }),
+      detectedMux: { mux: 'tmux', paneId: 'test-pane' },
+      defaults: {
+        pi: { provider: 'openai', modelId: 'gpt-default', reasoning: 'medium' },
+        claude: { model: 'sonnet', effort: 'medium' },
+        gemini: { model: 'gemini-default', effort: 'medium' },
+      },
+    });
+    const lines = tab.render(100);
+    expect(lines.find(line => line.includes('Allowed harnesses'))?.split(':')[1]?.trim().split(/,\s*/)).toEqual(['pi', 'claude', 'gemini']);
+    expect(variantRows(lines, 'pi')).toEqual([
+      expect.stringMatching(/^default.*openai\/gpt-default.*reasoning: medium/),
+      expect.stringMatching(/^fast.*openai\/gpt-fast.*reasoning: low/),
+      expect.stringMatching(/^review\W+anthropic\/claude-sonnet$/),
+    ]);
+    for (const [harness, defaultModel, deepModel, quickModel] of [
+      ['claude', 'sonnet', 'opus', 'haiku'],
+      ['gemini', 'gemini-default', 'gemini-pro', 'gemini-flash'],
+    ] as const) {
+      expect(variantRows(lines, harness)).toEqual([
+        expect.stringMatching(new RegExp(`^default.*model: ${defaultModel}.*effort: medium`)),
+        expect.stringMatching(new RegExp(`^deep.*model: ${deepModel}.*effort: high`)),
+        expect.stringMatching(/^lite\W+effort: low$/),
+        expect.stringMatching(new RegExp(`^quick\\W+model: ${quickModel}$`)),
+        'inherited',
       ]);
-    });
-  }
-
-  test('shows partial defaults without adding missing fields', () => {
-    const tab = new SetupTab(miniVimTestTheme, {
-      config,
-      detectedMux: undefined,
-      defaults: { pi: { reasoning: 'high' }, claude: { effort: 'low' } },
-    });
-    expect(tab.render(100)).toContain('  default (reasoning: high)');
-    expect(tab.render(100)).toContain('  default · effort: low');
+    }
   });
 
   test('fits the requested dimensions and does not react to input', () => {

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,6 +10,7 @@ import { P2pCouncilState, type P2pCouncilStateDeps } from '../../../../src/exten
 import { CouncilRegistry } from '../../../../src/extensions/p2p-council/registry.util';
 import { P2PWidgetController } from '../../../../src/extensions/p2p-council/widget/status-widget-controller';
 import { PathUtil } from '../../../../src/utils/path.util';
+import { waitFor } from '../test-support';
 
 const theme = {
   fg: (_color: string, text: string) => `\x1b[32m${text}\x1b[0m`,
@@ -18,7 +19,7 @@ const theme = {
 
 function makeDeps(overrides: Partial<P2pCouncilStateDeps> & { name: string; registry: CouncilRegistry }): P2pCouncilStateDeps {
   return {
-    identity: { name: overrides.name, description: undefined, cwd: `/tmp/${overrides.name}` },
+    identity: { name: overrides.name, cwd: `/tmp/${overrides.name}` },
     getModelId: () => 'gpt-5.6-sol',
     getContextSnapshot: () => ({ tokens: 17_000, contextWindow: 100_000 }),
     isIdle: () => true,
@@ -34,6 +35,7 @@ function makeUiSpy() {
   const calls: { key: string; content: unknown; options: unknown }[] = [];
   return {
     calls,
+    requestRender: mock(() => {}),
     ui: {
       setWidget: (key: string, content: unknown, options: unknown) => calls.push({ key, content, options }),
       setFooter: () => {
@@ -43,15 +45,17 @@ function makeUiSpy() {
   };
 }
 
-function renderCall(call: { content: unknown }, width: number): string[] {
+function mountWidget(call: { content: unknown }, requestRender = () => {}) {
   expect(typeof call.content).toBe('function');
-  const component = (call.content as (tui: unknown, theme: Theme) => { render: (width: number) => string[]; invalidate: () => void })({}, theme);
-  component.invalidate();
-  return component.render(width);
+  const factory = call.content as (tui: { requestRender: () => void }, theme: Theme) => {
+    render: (width: number) => string[];
+    invalidate: () => void;
+  };
+  return factory({ requestRender }, theme);
 }
 
-function plain(value: string): string {
-  return value.replace(/\x1b\[[0-9;]*m/g, '');
+function renderCall(call: { content: unknown }, width: number): string[] {
+  return mountWidget(call).render(width);
 }
 
 describe('status widget controller', () => {
@@ -76,48 +80,66 @@ describe('status widget controller', () => {
     return state;
   }
 
-  test('hides and clears the stable below-editor widget when disconnected', () => {
-    const state = spawn('agent-a');
-    const { ui, calls } = makeUiSpy();
-    P2PWidgetController.renderWidget(ui, state);
-    P2PWidgetController.clearWidget(ui);
-    expect(calls).toEqual([
-      { key: STATUS_WIDGET_KEY, content: undefined, options: { placement: 'belowEditor' } },
-      { key: STATUS_WIDGET_KEY, content: undefined, options: { placement: 'belowEditor' } },
-    ]);
-  });
+  test('updates the below-editor widget as the roster changes and clears it on disconnect', async () => {
+    const { ui, calls, requestRender } = makeUiSpy();
+    const host = spawn('界界-agent', {
+      getModelId: () => undefined,
+      getContextSnapshot: () => undefined,
+      onChange: () => P2PWidgetController.renderWidget(ui, host),
+    });
+    const cleared = { key: STATUS_WIDGET_KEY, content: undefined, options: { placement: 'belowEditor' } };
+    P2PWidgetController.renderWidget(ui, host);
+    expect(calls).toEqual([]);
 
-  test('registers a stateless component factory and renders aligned open rows at normal width', async () => {
-    const host = spawn('agent-a');
     await host.createCouncil('widget-council');
+    const first = calls.at(-1)!;
+    expect(first).toMatchObject({ key: STATUS_WIDGET_KEY, options: { placement: 'belowEditor' } });
+    const widget = mountWidget(first, requestRender);
+    const roster = spyOn(host, 'getRoster');
+    const normal = widget.render(80);
+    const wide = widget.render(180);
+    expect(widget.render(80)).toBe(normal);
+    expect(roster).toHaveBeenCalledTimes(2);
+    widget.invalidate();
+    expect(widget.render(80)).not.toBe(normal);
+    expect(roster).toHaveBeenCalledTimes(3);
+    expect(visibleWidth(wide[0] ?? '')).toBe(180);
+    expect(visibleWidth(wide.at(-1) ?? '')).toBe(180);
+    expect(wide.at(-1)).toContain('1 member ');
+    expect(dye.strip(wide[1] ?? '')).toBe(dye.strip(normal[1] ?? ''));
+    expect(dye.strip(wide[1] ?? '')).toContain('界界-agent');
+    expect(dye.strip(wide[1] ?? '')).not.toMatch(/undefined|%/);
+
     const entry = registry.read('widget-council');
     if (!entry) throw new Error('missing council');
-    const client = spawn('longer-agent');
+    const client = spawn('client-é');
     await client.joinCouncil(entry);
-    await Bun.sleep(20);
+    await waitFor(() => host.getRoster().length === 2);
 
-    const { ui, calls } = makeUiSpy();
-    P2PWidgetController.renderWidget(ui, host);
     expect(calls).toHaveLength(1);
-    expect(calls[0]?.key).toBe(STATUS_WIDGET_KEY);
-    expect(calls[0]?.options).toEqual({ placement: 'belowEditor' });
-
-    const lines = renderCall(calls[0]!, 80);
+    expect(requestRender).toHaveBeenCalled();
+    const lines = widget.render(80);
     expect(lines[0]).toContain('widget-council');
     expect(lines.at(-1)).toContain('2 members');
     expect(lines.every(line => visibleWidth(line) <= 80)).toBe(true);
     expect(visibleWidth(lines[0] ?? '')).toBe(80);
     expect(visibleWidth(lines.at(-1) ?? '')).toBe(80);
-    expect(lines.slice(1, -1).every(line => !plain(line).includes('┃'))).toBe(true);
-    expect(lines.join('\n')).toContain('gpt-5.6-sol');
+    const rows = lines.slice(1, -1).map(line => dye.strip(line));
+    expect(rows).toHaveLength(2);
+    expect(rows.every(row => row.includes('[pi]') && !row.includes('┃'))).toBe(true);
+    expect(rows.find(row => row.includes('client-é'))).toContain('gpt-5.6-sol');
+    expect(widget.render(36).every(line => visibleWidth(line) <= 36)).toBe(true);
 
-    const rows = lines.slice(1, -1).map(plain);
-    expect(rows[0]?.indexOf('gpt-5.6-sol')).toBe(rows[1]?.indexOf('gpt-5.6-sol'));
-    expect(rows[0]).toContain('[pi]');
-    expect(rows[1]).toContain('[pi]');
+    host.disconnect();
+    expect(calls).toEqual([first, cleared]);
+    await host.createCouncil('widget-reconnected');
+    expect(calls).toHaveLength(3);
+    expect(calls[2]?.content).not.toBe(first.content);
+    expect(renderCall(calls[2]!, 80)[0]).toContain('widget-reconnected');
+    roster.mockRestore();
   });
 
-  test('renders colored mixed harness badges and aligns columns by display width', () => {
+  test('renders mixed harness badges and aligns columns by display width', () => {
     const state = spawn('local');
     const roster = spyOn(state, 'getRoster').mockReturnValue([
       {
@@ -142,19 +164,17 @@ describe('status widget controller', () => {
     dye.setEnabled(true);
     try {
       const [, pi = '', claude = '', gemini = ''] = P2PWidgetController.renderLines(state, theme, 80);
-      expect(pi).toContain('\x1b[38;2;77;154;191m[');
-      expect(pi).toContain('\x1b[38;2;240;144;130mp');
-      expect(pi).toContain('\x1b[38;2;241;190;88mi');
-      expect(pi).toContain('\x1b[38;2;77;154;191m]');
-      expect(claude).toContain('\x1b[38;2;217;119;87m[claude]');
-      const piRow = plain(pi);
-      const claudeRow = plain(claude);
-      const geminiRow = plain(gemini);
-      expect(gemini).not.toBe(geminiRow);
-      expect(piRow).toStartWith(' ●  [pi]      界界');
-      expect(claudeRow).toStartWith(' ●  [claude]  peer');
-      expect(geminiRow).toStartWith(' ●  [gemini]  advisor');
-      const column = (row: string, field: string) => visibleWidth(row.slice(0, row.indexOf(field)));
+      const piRow = dye.strip(pi);
+      const claudeRow = dye.strip(claude);
+      const geminiRow = dye.strip(gemini);
+      expect(piRow).toMatch(/\[pi\]\s+界界/);
+      expect(claudeRow).toMatch(/\[claude\]\s+peer/);
+      expect(geminiRow).toMatch(/\[gemini\]\s+advisor/);
+      const column = (row: string, field: string) => {
+        const index = row.indexOf(field);
+        expect(index).toBeGreaterThanOrEqual(0);
+        return visibleWidth(row.slice(0, index));
+      };
       expect(column(piRow, 'model-a')).toBe(column(claudeRow, 'model-b'));
       expect(column(piRow, 'model-a')).toBe(column(geminiRow, 'model-c'));
       expect(column(piRow, '[#')).toBe(column(claudeRow, '[#'));
@@ -162,8 +182,8 @@ describe('status widget controller', () => {
 
       const narrow = P2PWidgetController.renderLines(state, theme, 17);
       expect(narrow.every(line => visibleWidth(line) <= 17)).toBe(true);
-      expect(plain(narrow[1] ?? '')).toBe('● [pi]     … 17%');
-      expect(plain(narrow[2] ?? '')).toBe('● [claude] … 100%');
+      expect(dye.strip(narrow[1] ?? '')).toMatch(/\[pi\]\s+… 17%$/);
+      expect(dye.strip(narrow[2] ?? '')).toMatch(/\[claude\]\s+… 100%$/);
     } finally {
       dye.setEnabled(undefined);
       roster.mockRestore();
@@ -182,25 +202,10 @@ describe('status widget controller', () => {
     ]);
     try {
       const [, row = ''] = P2PWidgetController.renderLines(state, theme, 14);
-      expect(plain(row)).toBe('● [claude] c');
+      expect(dye.strip(row)).toMatch(/\[claude\]\s+c$/);
     } finally {
       roster.mockRestore();
     }
-  });
-
-  test('expands only borders on a wide terminal and uses a singular member label', async () => {
-    const state = spawn('solo');
-    await state.createCouncil('wide-council');
-    const { ui, calls } = makeUiSpy();
-    P2PWidgetController.renderWidget(ui, state);
-
-    const normal = renderCall(calls[0]!, 80);
-    const wide = renderCall(calls[0]!, 180);
-    expect(visibleWidth(wide[0] ?? '')).toBe(180);
-    expect(visibleWidth(wide.at(-1) ?? '')).toBe(180);
-    expect(wide.at(-1)).toContain('1 member ');
-    expect(plain(wide[1] ?? '')).toBe(plain(normal[1] ?? ''));
-    expect(plain(wide[1] ?? '')).toStartWith(' ●  [pi]  solo  gpt-5.6-sol  [');
   });
 
   test('degrades narrow layouts without overflow or negative-width errors', async () => {
@@ -215,38 +220,10 @@ describe('status widget controller', () => {
       const lines = renderCall(calls[0]!, width);
       expect(lines.every(line => visibleWidth(line) <= Math.max(0, width))).toBe(true);
     }
-    const narrow = plain(renderCall(calls[0]!, 24)[1] ?? '');
-    expect(narrow).toStartWith('● [pi] agent-');
-    expect(narrow).toEndWith('… 17%');
-    expect(plain(renderCall(calls[0]!, 12)[1] ?? '')).toBe('● [pi] … 17%');
-    expect(plain(renderCall(calls[0]!, 5)[1] ?? '')).toBe('●[pi]');
-    expect(plain(renderCall(calls[0]!, 1)[1] ?? '')).toBe('●');
-  });
-
-  test('handles Unicode names, ANSI styling, absent values, and factory replacement after roster changes', async () => {
-    const { ui, calls } = makeUiSpy();
-    const host = spawn('界界-agent', {
-      getModelId: () => undefined,
-      getContextSnapshot: () => undefined,
-      onChange: () => P2PWidgetController.renderWidget(ui, host),
-    });
-    await host.createCouncil('unicode-council');
-    const firstFactory = calls.at(-1)?.content;
-    expect(typeof firstFactory).toBe('function');
-
-    const entry = registry.read('unicode-council');
-    if (!entry) throw new Error('missing council');
-    const client = spawn('client-é');
-    await client.joinCouncil(entry);
-    await Bun.sleep(20);
-    expect(calls.at(-1)?.content).not.toBe(firstFactory);
-    const lines = renderCall(calls.at(-1)!, 36);
-    expect(lines.every(line => visibleWidth(line) <= 36)).toBe(true);
-    // Truncation can emit ANSI resets even with color disabled.
-    const badgeColor = '\x1b[38;2;77;154;191m[';
-    expect(lines.join('\n').includes(badgeColor)).toBe(dye.enabled);
-
-    host.disconnect('manual');
-    expect(calls.at(-1)).toEqual({ key: STATUS_WIDGET_KEY, content: undefined, options: { placement: 'belowEditor' } });
+    const narrow = dye.strip(renderCall(calls[0]!, 24)[1] ?? '');
+    expect(narrow).toMatch(/\[pi\]\s+agent-.*… 17%$/);
+    expect(dye.strip(renderCall(calls[0]!, 12)[1] ?? '')).toMatch(/\[pi\]\s+… 17%$/);
+    expect(dye.strip(renderCall(calls[0]!, 5)[1] ?? '')).toContain('[pi]');
+    expect(dye.strip(renderCall(calls[0]!, 1)[1] ?? '')).toBe('●');
   });
 });

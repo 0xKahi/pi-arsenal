@@ -2,7 +2,6 @@ import { describe, expect, test } from 'bun:test';
 import {
   type ChatMsg,
   type P2pIdentity,
-  P2pIdentitySchema,
   type P2pMessage,
   safeParseP2pMessage,
   type WelcomeMsg,
@@ -37,7 +36,7 @@ const validMessages: P2pMessage[] = [
   { type: 'register', name: 'client-a', context: { tokens: null, contextWindow: 10 } },
   welcome,
   { type: 'member_joined', identity: { name: 'client-a', description: 'description', cwd: '/tmp' } },
-  { type: 'member_joined', identity: managedIdentity, role: 'reviews PRs' },
+  { type: 'member_joined', identity: managedIdentity },
   { type: 'member_joined', identity: geminiIdentity },
   { type: 'member_left', name: 'client-a' },
   chat,
@@ -46,7 +45,7 @@ const validMessages: P2pMessage[] = [
   { type: 'status_update', name: 'client-a', status: { kind: 'tool', toolName: 'bash', since: 2 }, context: null },
   { type: 'error', message: 'error message' },
   { type: 'peek' },
-  { type: 'peek_response', councilName: 'team-a', host: { name: 'host-a' }, clients: [managedIdentity], statuses: {} },
+  { type: 'peek_response', councilName: 'team a', host: { name: 'host-a' }, clients: [managedIdentity], statuses: {} },
   {
     type: 'manage_request',
     id: 'add-1',
@@ -72,7 +71,7 @@ const validMessages: P2pMessage[] = [
 ];
 
 describe('p2p wire protocol', () => {
-  test('validates every message type', () => {
+  test('round-trips each wire message type, including legacy identities and spaced council names', () => {
     for (const message of validMessages) {
       expect(safeParseP2pMessage(JSON.stringify(message))).toEqual(message);
     }
@@ -92,13 +91,16 @@ describe('p2p wire protocol', () => {
     for (const message of invalidMessages) expect(safeParseP2pMessage(JSON.stringify(message))).toBeUndefined();
   });
 
-  test('validates identity metadata and allows legacy identities without a harness', () => {
-    expect(P2pIdentitySchema.parse(managedIdentity)).toEqual(managedIdentity);
-    expect(P2pIdentitySchema.parse(geminiIdentity)).toEqual(geminiIdentity);
-    expect(P2pIdentitySchema.parse({ name: 'legacy', description: 'reviews PRs' })).toEqual({ name: 'legacy', description: 'reviews PRs' });
+  test('validates and retains registration metadata in one parse', () => {
+    const register = { type: 'register' as const, ...managedIdentity };
+    expect(safeParseP2pMessage(JSON.stringify(register))).toEqual(register);
+    expect(safeParseP2pMessage(JSON.stringify({ ...register, lineage: ['not a member name'] }))).toBeUndefined();
+  });
 
+  test('rejects invalid identity metadata on the wire', () => {
     for (const fields of [{ role: 1 }, { harness: 'unknown' }, { mux: 'screen' }, { lineage: [123] }, { variant: false }, { paneId: 2 }]) {
-      expect(P2pIdentitySchema.safeParse({ name: 'reviewer', ...fields }).success).toBe(false);
+      const message = { type: 'member_joined', identity: { name: 'reviewer', ...fields } };
+      expect(safeParseP2pMessage(JSON.stringify(message))).toBeUndefined();
     }
   });
 
@@ -112,7 +114,7 @@ describe('p2p wire protocol', () => {
       { type: 'manage_response', id: 'id', action: 'remove', results: [] },
       { type: 'manage_response', id: 'id', action: 'kick', results: [{ name: 'reviewer', ok: 'true' }] },
       { type: 'manage_response', id: 'id', action: 'add', results: [{ name: 'reviewer', ok: true, paneId: 2 }] },
-      { type: 'member_joined', identity: managedIdentity, role: false },
+      { type: 'member_joined', identity: { ...managedIdentity, role: false } },
     ];
     for (const message of invalidMessages) expect(safeParseP2pMessage(JSON.stringify(message))).toBeUndefined();
   });
@@ -123,21 +125,8 @@ describe('p2p wire protocol', () => {
     }
   });
 
-  test('strips the retired chat delivery flag', () => {
+  test('strips unknown fields, including the retired chat delivery flag', () => {
     expect(safeParseP2pMessage(JSON.stringify({ ...chat, triggerTurn: false }))).toEqual(chat);
-  });
-
-  test('accepts peek responses for council names containing spaces', () => {
-    expect(
-      safeParseP2pMessage(JSON.stringify({ type: 'peek_response', councilName: 'my council', host: { name: 'host-a' }, clients: [], statuses: {} })),
-    ).toMatchObject({ type: 'peek_response', councilName: 'my council' });
-  });
-
-  test('strips unknown fields before returning validated messages', () => {
-    expect(safeParseP2pMessage(JSON.stringify({ type: 'register', name: 'client-a', extra: true }))).toEqual({
-      type: 'register',
-      name: 'client-a',
-    });
     expect(safeParseP2pMessage(JSON.stringify({ ...welcome, extra: true, host: { name: 'host-a', extra: true } }))).toEqual({
       ...welcome,
       host: { name: 'host-a' },

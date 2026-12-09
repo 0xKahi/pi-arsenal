@@ -1,9 +1,10 @@
 import { dye } from '@0xkahi/cli-dye';
 import type { AgentToolResult } from '@earendil-works/pi-agent-core';
 import type { Theme } from '@earendil-works/pi-coding-agent';
-import { truncateToWidth } from '@earendil-works/pi-tui';
+import { truncateToWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui';
+import { Type } from 'typebox';
 import { COMMAND_NAME } from '../constants';
-import { formatHarnessBadge } from '../format.util';
+import { HarnessCatalog } from '../harness-catalog.util.ts';
 import type { P2pCouncilState } from '../p2p-council-state';
 import type { P2pHarness } from '../protocol.types';
 
@@ -17,17 +18,45 @@ export function resolveState(source: P2pStateSource): P2pCouncilState | undefine
   return typeof source === 'function' ? source() : source;
 }
 
-export function textResult(text: string, details: Record<string, unknown> = {}): AgentToolResult<Record<string, unknown>> {
-  return { content: [{ type: 'text', text }], details };
+export const toolErrorSchema = Type.Object({ ok: Type.Literal(false), error: Type.String() });
+export const toolHarnessSchema = Type.Union([Type.Literal('pi'), Type.Literal('claude'), Type.Literal('gemini')]);
+
+export function textResult<T>(text: string, details: T, structuredContent: NonNullable<AgentToolResult<T>['structuredContent']>): AgentToolResult<T> {
+  return { content: [{ type: 'text', text }], details, structuredContent };
 }
 
-export function notConnectedResult(): AgentToolResult<Record<string, unknown>> {
-  return textResult(`Not connected to a council. Run /${COMMAND_NAME} to join one.`, { error: 'not_connected' });
+export function toolErrorResult(text: string, error: string, extra: Record<string, string[]> = {}) {
+  const details = { ...extra, error };
+  return textResult(text, details, { ...details, ok: false });
 }
 
-export function memberNames(state: P2pCouncilState): string[] {
-  return state.getRoster().map(entry => entry.identity.name);
+export function notConnectedResult() {
+  return toolErrorResult(`Not connected to a council. Run /${COMMAND_NAME} to join one.`, 'not_connected');
 }
+
+export const ToolFormatUtil = {
+  singleLine(value: string): string {
+    return dye.strip(value).replace(/[\r\n\t]+/g, ' ');
+  },
+
+  wrapToolDetail(
+    value: string,
+    indent: string,
+    width: number,
+    theme: Pick<Theme, 'fg'>,
+    color: Parameters<Theme['fg']>[0] = 'toolOutput',
+    ellipsis = '',
+  ): string[] {
+    if (!value) return [];
+    const prefix = width > indent.length ? indent : '';
+    return dye
+      .strip(value)
+      .replace(/\t/g, ' ')
+      .split(/\r\n?|\n/)
+      .flatMap(line => wrapTextWithAnsi(line, width - prefix.length))
+      .map(line => truncateToWidth(theme.fg('dim', prefix) + theme.fg(color, line), width, ellipsis));
+  },
+};
 
 export function variantNames(variants: Record<string, unknown> = {}): string[] {
   return [...new Set(['default', ...Object.keys(variants)])];
@@ -37,8 +66,8 @@ export function renderVariantsHeader(theme: Pick<Theme, 'fg'>, width: number, va
   const prefix = theme.fg('dim', '│ ');
   const lines = [prefix + theme.fg('muted', 'variants:')];
   for (const harness of ['pi', 'claude', 'gemini'] as const) {
-    const names = variants[harness]?.map(name => dye.strip(name).replace(/[\r\n\t]/g, ' '));
-    lines.push(prefix + formatHarnessBadge(harness) + theme.fg('muted', names ? `: [${names.join(', ')}]` : ': none'));
+    const names = variants[harness]?.map(ToolFormatUtil.singleLine);
+    lines.push(prefix + HarnessCatalog.badge(harness) + theme.fg('muted', names ? `: [${names.join(', ')}]` : ': none'));
   }
   lines.push(theme.fg('dim', '│'));
   return lines.map(line => truncateToWidth(line, width, ''));

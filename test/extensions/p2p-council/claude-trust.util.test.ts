@@ -15,14 +15,14 @@ describe('ensureClaudeWorkspaceTrusted', () => {
 
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  test('creates a private config and falls back to the absolute path for a missing workspace', () => {
+  test('creates a private config and falls back to the absolute path for a missing workspace', async () => {
     const missing = join(dir, 'missing');
-    ensureClaudeWorkspaceTrusted(missing, config);
+    await ensureClaudeWorkspaceTrusted(missing, config);
     expect(statSync(config).mode & 0o777).toBe(0o600);
     expect(JSON.parse(readFileSync(config, 'utf8'))).toEqual({ projects: { [resolve(missing)]: { hasTrustDialogAccepted: true } } });
   });
 
-  test('resolves symlinks and preserves top-level keys, other projects, and workspace fields', () => {
+  test('resolves symlinks and preserves top-level keys, other projects, and workspace fields', async () => {
     const workspace = join(dir, 'project');
     const link = join(dir, 'alias');
     mkdirSync(workspace);
@@ -33,7 +33,7 @@ describe('ensureClaudeWorkspaceTrusted', () => {
       '/somewhere/else': { hasTrustDialogAccepted: false, keep: true },
     };
     writeFileSync(config, JSON.stringify({ projects, numStartups: 7, theme: 'dark' }));
-    ensureClaudeWorkspaceTrusted(link, config);
+    await ensureClaudeWorkspaceTrusted(link, config);
     expect(JSON.parse(readFileSync(config, 'utf8'))).toEqual({
       numStartups: 7,
       theme: 'dark',
@@ -41,18 +41,30 @@ describe('ensureClaudeWorkspaceTrusted', () => {
     });
   });
 
-  test('does not rewrite an already-trusted config', () => {
+  test('preserves both workspaces when trust is updated concurrently', async () => {
+    const first = join(dir, 'first');
+    const second = join(dir, 'second');
+    await Promise.all([
+      ensureClaudeWorkspaceTrusted(first, config),
+      ensureClaudeWorkspaceTrusted(second, config),
+    ]);
+    expect(JSON.parse(readFileSync(config, 'utf8'))).toEqual({
+      projects: { [first]: { hasTrustDialogAccepted: true }, [second]: { hasTrustDialogAccepted: true } },
+    });
+  });
+
+  test('does not rewrite an already-trusted config', async () => {
     const raw = JSON.stringify({ projects: { [realpathSync(dir)]: { hasTrustDialogAccepted: true } } });
     writeFileSync(config, raw);
     const inode = statSync(config).ino;
-    ensureClaudeWorkspaceTrusted(dir, config);
+    await ensureClaudeWorkspaceTrusted(dir, config);
     expect(statSync(config).ino).toBe(inode);
     expect(readFileSync(config, 'utf8')).toBe(raw);
   });
 
-  test.each(['{broken', 'null', '[]', '{"projects":[]}'])('does not clobber unexpected config contents: %s', raw => {
+  test.each(['{broken', 'null', '[]', '{"projects":[]}'])('does not clobber unexpected config contents: %s', async raw => {
     writeFileSync(config, raw);
-    ensureClaudeWorkspaceTrusted(dir, config);
+    await ensureClaudeWorkspaceTrusted(dir, config);
     expect(readFileSync(config, 'utf8')).toBe(raw);
   });
 });
