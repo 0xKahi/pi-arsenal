@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
+// This file is copied as a standalone shim; keep its constants local.
 const SERVER_NAME = 'p2p-council';
+const MCP_REQUEST_TIMEOUT_MS = 30_000;
 
 interface BridgeTarget {
   url: string;
@@ -63,7 +65,7 @@ export async function handleBridgeMessage(line: string, target?: BridgeTarget, c
         headers: { 'Content-Type': 'application/json', Authorization: target.authorization },
         body: line,
         redirect: 'error',
-        signal: AbortSignal.timeout(30_000),
+        signal: AbortSignal.timeout(MCP_REQUEST_TIMEOUT_MS),
       });
     } catch {
       return failure('Could not reach the p2p-council MCP server');
@@ -98,7 +100,7 @@ export async function handleBridgeMessage(line: string, target?: BridgeTarget, c
   }
 }
 
-export async function runGeminiMcpBridge(): Promise<void> {
+async function runGeminiMcpBridge(): Promise<void> {
   const configPath = process.env.P2P_COUNCIL_MCP_CONFIG;
   const target = readBridgeTarget(configPath);
   const configError = configPath && !target ? `Unreadable or invalid p2p-council MCP config at ${JSON.stringify(configPath)}` : undefined;

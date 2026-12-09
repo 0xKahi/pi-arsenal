@@ -42,6 +42,7 @@ describe('MemberRoleLayer', () => {
     const submitted: string[] = [];
     const outcome = makeLayer('  Planner\nReview scope  ', role => {
       submitted.push(role);
+      return { success: true };
     });
     const rendered = layer.render(60, undefined).join('\n');
     expect(rendered).toContain('Planner');
@@ -58,6 +59,7 @@ describe('MemberRoleLayer', () => {
     const submitted: string[] = [];
     const outcome = makeLayer(initialText, role => {
       submitted.push(role);
+      return { success: true };
     });
     layer.handleInput(ENTER);
     await Bun.sleep(0);
@@ -66,7 +68,7 @@ describe('MemberRoleLayer', () => {
   });
 
   test('first Esc switches modes, second Esc cancels', () => {
-    const outcome = makeLayer('Planner', () => {});
+    const outcome = makeLayer('Planner', () => ({ success: true }));
     expect(layer.handleEscape()).toBe(true);
     expect(layer.hints()).toContainEqual(['Esc', 'Back']);
     expect(outcome.cancellations()).toBe(0);

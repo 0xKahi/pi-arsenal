@@ -12,30 +12,26 @@ export const PiVariantSchema = z.object({
 
 export type PiVariant = z.infer<typeof PiVariantSchema>;
 
-export const ClaudeVariantSchema = z.object({
+export const ExternalVariantSchema = z.object({
   model: z.string().min(1).optional(),
   effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).optional(),
 });
 
-export type ClaudeVariant = z.infer<typeof ClaudeVariantSchema>;
+export type ExternalVariant = z.infer<typeof ExternalVariantSchema>;
 
-export const GeminiVariantSchema = z.object({
-  model: z.string().min(1).optional(),
-  effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).optional(),
-});
-
-export type GeminiVariant = z.infer<typeof GeminiVariantSchema>;
+// On-disk settings can name an effort outside the configured variant enum.
+export type HarnessDefaultModel = Omit<ExternalVariant, 'effort'> & { effort?: string };
 
 export const P2pCouncilVariantsSchema = z.object({
   pi: z.record(z.string(), PiVariantSchema).default({}),
-  claude: z.record(z.string(), ClaudeVariantSchema).default({}),
-  gemini: z.record(z.string(), GeminiVariantSchema).default({}),
+  claude: z.record(z.string(), ExternalVariantSchema).default({}),
+  gemini: z.record(z.string(), ExternalVariantSchema).default({}),
 });
 
 export const P2pCouncilVariantsPartialSchema = z.object({
   pi: z.record(z.string(), PiVariantSchema).optional(),
-  claude: z.record(z.string(), ClaudeVariantSchema).optional(),
-  gemini: z.record(z.string(), GeminiVariantSchema).optional(),
+  claude: z.record(z.string(), ExternalVariantSchema).optional(),
+  gemini: z.record(z.string(), ExternalVariantSchema).optional(),
 });
 
 export const P2pCouncilConfigSchema = z.object({

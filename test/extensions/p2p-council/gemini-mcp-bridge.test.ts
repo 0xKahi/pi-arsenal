@@ -78,7 +78,7 @@ async function runStdio(lines: string[], configPath?: string, expectedDiagnostic
   const env = { ...process.env };
   if (configPath === undefined) delete env.P2P_COUNCIL_MCP_CONFIG;
   else env.P2P_COUNCIL_MCP_CONFIG = configPath;
-  ensureGeminiMcpBridge({ homeDir: dir });
+  await ensureGeminiMcpBridge({ homeDir: dir });
   const child = Bun.spawn([process.execPath, getGeminiMcpBridgePath(dir)], { cwd: dir, env, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' });
   child.stdin.write(`${lines.join('\n')}\n`);
   child.stdin.end();

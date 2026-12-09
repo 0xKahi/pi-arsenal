@@ -4,7 +4,6 @@ import { visibleWidth } from '@earendil-works/pi-tui';
 import {
   formatPeerBatch,
   formatPeerMessage,
-  formatPreview,
   formatRemotePrompt,
   type P2pInboundDetails,
   renderP2pCouncilMessage,
@@ -55,10 +54,9 @@ describe('p2p communication presentation', () => {
     );
   });
 
-  test('plain previews normalize whitespace and show a truncation marker after five lines', () => {
-    expect(formatPreview('one\r\ntwo   three\n\nfour')).toBe('one\ntwo three\n\nfour');
-    const preview = formatPreview(Array.from({ length: 12 }, (_, i) => `line ${i}`).join('\n'));
-    expect(preview).toBe('line 0\nline 1\nline 2\nline 3\nline 4\n…');
+  test('collapsed message boxes normalize whitespace and retain blank lines', () => {
+    const lines = renderInbound(batch([{ from: 'peer', content: 'one\r\ntwo   three\n\nfour' }]));
+    expect(payloads(lines)).toEqual([' ⎸@peer', ' ⎸one', ' ⎸two three', ' ⎸', ' ⎸four']);
   });
 
   test('batch box shows a plural count and quotes each sender and message in order', () => {

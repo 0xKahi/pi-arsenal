@@ -3,14 +3,14 @@ import type { Theme } from '@earendil-works/pi-coding-agent';
 import { CURSOR_MARKER, type TUI } from '@earendil-works/pi-tui';
 import type { ModalVim } from '../../../libs/mini-vim.ts';
 import { fitLine, type Hint, hintRow, type ModalLayer, singleLine } from '../../../libs/modal/index.ts';
-import type { MemberNameSubmitResult } from './member-name-layer.ts';
+import type { SubmitResult } from './text-field-layer.ts';
 
 export interface MemberRoleLayerOptions {
   theme: Theme;
   tui: TUI;
   vim: ModalVim;
   defaultRole: string;
-  onSubmit: (role: string) => MemberNameSubmitResult | void | Promise<MemberNameSubmitResult> | Promise<void>;
+  onSubmit: (role: string) => SubmitResult | Promise<SubmitResult>;
   onAccepted?: () => void;
   onCancel: () => void;
 }
@@ -99,7 +99,7 @@ export class MemberRoleLayer implements ModalLayer {
     try {
       const result = await onSubmit(text.trim());
       if (!this.active) return;
-      if (result && !result.success) this.error = result.error;
+      if (!result.success) this.error = result.error;
       else onAccepted?.();
     } catch (error) {
       if (this.active) this.error = error instanceof Error ? error.message : String(error);

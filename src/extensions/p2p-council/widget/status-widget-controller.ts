@@ -3,10 +3,11 @@ import type { ExtensionUIContext, Theme } from '@earendil-works/pi-coding-agent'
 import { truncateToWidth, visibleWidth } from '@earendil-works/pi-tui';
 import { COMMON_COLORS } from '../../../constants';
 import { STATUS_WIDGET_KEY } from '../constants';
-import { FormatUtil, formatHarnessBadge } from '../format.util';
+import { FormatUtil } from '../format.util';
+import { HarnessCatalog } from '../harness-catalog.util.ts';
 import type { P2pCouncilState, P2pRosterEntry } from '../p2p-council-state';
 
-export const P2P_WIDGET_LAYOUT = {
+const P2P_WIDGET_LAYOUT = {
   rowInset: 1,
   preferredGap: 2,
   minimumGap: 1,
@@ -132,24 +133,71 @@ function border(width: number, left: string, right: string, label: string, align
   return `${left}${alignRight ? `${fill}${fittedLabel}` : `${fittedLabel}${fill}`}${right}`;
 }
 
+interface WidgetRegistration {
+  state: P2pCouncilState;
+  stateVersion: number;
+  requestRender?: () => void;
+}
+
 export class P2PWidgetController {
+  private static readonly registrations = new WeakMap<ExtensionUIContext, WidgetRegistration>();
+
   static clearWidget(ui: ExtensionUIContext) {
+    P2PWidgetController.registrations.delete(ui);
     ui.setWidget(STATUS_WIDGET_KEY, undefined, { placement: 'belowEditor' });
   }
 
   static renderWidget(ui: ExtensionUIContext, state: P2pCouncilState) {
+    const registrations = P2PWidgetController.registrations;
+    const current = registrations.get(ui);
     if (!state.isConnected()) {
-      P2PWidgetController.clearWidget(ui);
+      if (current?.state === state) P2PWidgetController.clearWidget(ui);
       return;
     }
-    ui.setWidget(
-      STATUS_WIDGET_KEY,
-      (_tui, theme) => ({
-        render: (width: number) => P2PWidgetController.renderLines(state, theme, width),
-        invalidate: () => {},
-      }),
-      { placement: 'belowEditor' },
-    );
+    if (current?.state === state) {
+      current.stateVersion++;
+      current.requestRender?.();
+      return;
+    }
+
+    const registration: WidgetRegistration = { state, stateVersion: 0 };
+    registrations.set(ui, registration);
+    try {
+      ui.setWidget(
+        STATUS_WIDGET_KEY,
+        (tui, theme) => {
+          registration.requestRender = () => tui.requestRender();
+          const linesByWidth = new Map<number, string[]>();
+          let renderedVersion = -1;
+          let colorEnabled = dye.enabled;
+          return {
+            render(width: number): string[] {
+              if (renderedVersion !== registration.stateVersion || colorEnabled !== dye.enabled) {
+                linesByWidth.clear();
+                renderedVersion = registration.stateVersion;
+                colorEnabled = dye.enabled;
+              }
+              const bounded = safeWidth(width);
+              const cached = linesByWidth.get(bounded);
+              if (cached) return cached;
+              const lines = P2PWidgetController.renderLines(state, theme, bounded);
+              linesByWidth.set(bounded, lines);
+              return lines;
+            },
+            invalidate() {
+              registration.stateVersion++;
+            },
+            dispose() {
+              if (registrations.get(ui) === registration) registrations.delete(ui);
+            },
+          };
+        },
+        { placement: 'belowEditor' },
+      );
+    } catch (error) {
+      registrations.delete(ui);
+      throw error;
+    }
   }
 
   static renderLines(state: P2pCouncilState, theme: Theme, width: number): string[] {
@@ -167,7 +215,7 @@ export class P2PWidgetController {
 
   private static renderRows(roster: P2pRosterEntry[], width: number, theme: Theme): string[] {
     const bounded = safeWidth(width);
-    const badges = roster.map(({ identity: member }) => formatHarnessBadge(member.harness ?? 'pi'));
+    const badges = roster.map(({ identity: member }) => HarnessCatalog.badge(HarnessCatalog.harnessOf(member)));
     const layout = resolveLayout(roster, badges, bounded);
     return roster.map((entry, index) => {
       const fields: string[] = [P2PWidgetController.statusDot(entry, theme)];

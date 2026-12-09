@@ -1,6 +1,7 @@
 import { dye } from '@0xkahi/cli-dye';
 import type { ThemeColor } from '@earendil-works/pi-coding-agent';
 import { type Component, truncateToWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui';
+import { formatElapsed } from '../../../../libs/format/elapsed.ts';
 import { formatTokens } from '../../../../libs/format/tokens.ts';
 import { SPINNER_INTERVAL_MS, STATUS_SYMBOLS, spinnerFrame, treeConnector, treeContinuation } from '../../../../libs/tui-glyphs.ts';
 import type { ChildInteraction, ChildTelemetry, SpawnToolDetails } from '../../results/child-interaction.ts';
@@ -167,7 +168,7 @@ export class SpawnResultComponent implements Component {
       separator +
       this.theme.fg('muted', origin) +
       separator +
-      this.theme.fg('dim', formatElapsed(row)) +
+      this.theme.fg('dim', row.phase === 'queued' || row.elapsedMs === undefined ? '—' : formatElapsed(row.elapsedMs)) +
       (row.model ? this.theme.fg('muted', ` · ${singleLine(row.model)}${row.thinkingLevel ? ` (${singleLine(row.thinkingLevel)})` : ''}`) : '');
 
     const indent = treeContinuation(isLast);
@@ -349,14 +350,6 @@ export function formatContextUsage(telemetry: ChildTelemetry | undefined): { tex
 
   const percent = (tokens / window) * 100;
   return { text: `${percent.toFixed(1)}%/${formatTokens(window)}`, tone: percent >= 70 ? 'error' : percent >= 30 ? 'warning' : 'dim' };
-}
-
-function formatElapsed(row: SpawnTaskRow): string {
-  if (row.phase === 'queued' || row.elapsedMs === undefined) return '—';
-  const seconds = Math.max(0, row.elapsedMs) / 1000;
-  if (seconds < 60) return `${seconds.toFixed(1)}s`;
-  const minutes = Math.floor(seconds / 60);
-  return `${minutes}m${String(Math.floor(seconds % 60)).padStart(2, '0')}s`;
 }
 
 /**

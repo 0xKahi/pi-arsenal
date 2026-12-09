@@ -1,7 +1,8 @@
+import { RawDataParser } from '../../utils/raw-data-parser.util.ts';
 import type { P2pCouncilState } from './p2p-council-state';
 
 const P2P_COUNCIL_SERVICE_SYMBOL = Symbol.for('pi-arsenal.p2p-council.service');
-export const P2P_COUNCIL_SERVICE_VERSION = 1;
+const P2P_COUNCIL_SERVICE_VERSION = 1;
 
 interface P2pCouncilServiceCarrier {
   version: typeof P2P_COUNCIL_SERVICE_VERSION;
@@ -18,7 +19,7 @@ function globalCarrier(): GlobalWithP2pCouncil {
 
 export function resolveP2pCouncilService(): P2pCouncilState | undefined {
   const value = globalCarrier()[P2P_COUNCIL_SERVICE_SYMBOL];
-  if (!value || typeof value !== 'object') return undefined;
+  if (!RawDataParser.isRecord(value)) return undefined;
   const carrier = value as Partial<P2pCouncilServiceCarrier>;
   return carrier.version === P2P_COUNCIL_SERVICE_VERSION ? carrier.service : undefined;
 }
@@ -39,15 +40,7 @@ export function installP2pCouncilService(service: P2pCouncilState): P2pCouncilSt
   return service;
 }
 
-export function clearP2pCouncilService(service?: P2pCouncilState): void {
-  const current = resolveP2pCouncilService();
-  if (service && current !== service) return;
+function clearP2pCouncilService(service: P2pCouncilState): void {
+  if (resolveP2pCouncilService() !== service) return;
   delete globalCarrier()[P2P_COUNCIL_SERVICE_SYMBOL];
-}
-
-/** @internal Test/lifecycle helper that also closes any retained transport. */
-export function resetP2pCouncilService(): void {
-  const service = resolveP2pCouncilService();
-  clearP2pCouncilService(service);
-  service?.dispose();
 }

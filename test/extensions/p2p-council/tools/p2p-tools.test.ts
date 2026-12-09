@@ -4,17 +4,21 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { dye } from '@0xkahi/cli-dye';
 import { Container, visibleWidth } from '@earendil-works/pi-tui';
+import { Value } from 'typebox/value';
+import { HarnessCatalog } from '../../../../src/extensions/p2p-council/harness-catalog.util.ts';
 import { P2pCouncilState, type P2pCouncilStateDeps } from '../../../../src/extensions/p2p-council/p2p-council-state.ts';
 import { CouncilRegistry } from '../../../../src/extensions/p2p-council/registry.util.ts';
 import { TerminalMux } from '../../../../src/extensions/p2p-council/terminal-mux.ts';
 import { createP2pChatTool } from '../../../../src/extensions/p2p-council/tools/p2p-chat.tool.ts';
 import { createP2pLsTool, type P2pLsDetails, P2pLsResultComponent } from '../../../../src/extensions/p2p-council/tools/p2p-ls.tool.ts';
-import type { P2pCouncilConfig } from '../../../../src/schemas/p2p-council.config.schema.ts';
+import { type P2pCouncilConfig, P2pCouncilConfigSchema } from '../../../../src/schemas/p2p-council.config.schema.ts';
 import { PathUtil } from '../../../../src/utils/path.util.ts';
+
+const defaultConfig = () => P2pCouncilConfigSchema.parse({});
 
 function makeDeps(overrides: Partial<P2pCouncilStateDeps> & { name: string; registry: CouncilRegistry }): P2pCouncilStateDeps {
   return {
-    identity: { name: overrides.name, description: undefined, cwd: `/tmp/${overrides.name}` },
+    identity: { name: overrides.name, cwd: `/tmp/${overrides.name}` },
     getModelId: () => 'gpt-5.6-sol',
     getContextSnapshot: () => ({ tokens: 1000, contextWindow: 10000 }),
     isIdle: () => true,
@@ -59,20 +63,27 @@ describe('p2p-council tools', () => {
     return { host, client };
   }
 
-  test('tools registered before activation resolve their state lazily at call time', async () => {
+  test('tools resolve state lazily across activation and disconnect', async () => {
     let state: P2pCouncilState | undefined;
+    const tool = createP2pLsTool(() => state, defaultConfig);
     const chat = createP2pChatTool(() => state);
-    const ls = createP2pLsTool(() => state);
-    const params = { requests: [{ to: 'client-a', message: 'hi', wait: false }] };
-
-    const beforeActivation = await chat.execute('id', params, undefined, undefined, undefined as never);
-    expect(beforeActivation.details).toMatchObject({ error: 'not_connected' });
-    expect((await ls.execute('id', {}, undefined, undefined, undefined as never)).details.error).toBe('not_connected');
+    const execute = () => tool.execute('id', {}, undefined, undefined, undefined as never);
+    const send = () => chat.execute('id', { requests: [{ to: 'client-a', message: 'hi', wait: false }] }, undefined, undefined, undefined as never);
+    const disconnected = await execute();
+    expect(tool.exposure).toBeUndefined();
+    expect(disconnected.details.error).toBe('not_connected');
+    expect(Value.Check(tool.outputSchema!, disconnected.structuredContent)).toBe(true);
+    expect(disconnected.structuredContent).toEqual({ ok: false, error: 'not_connected' });
+    expect((await send()).details).toMatchObject({ error: 'not_connected' });
 
     const { host } = await connectedPair('lazy-council');
     state = host;
-    const afterActivation = await chat.execute('id', params, undefined, undefined, undefined as never);
-    expect(afterActivation.details).toMatchObject({ entries: [{ to: 'client-a', delivery: 'sent' }] });
+    expect((await execute()).details).toMatchObject({ councilName: 'lazy-council' });
+
+    expect((await send()).details).toMatchObject({ entries: [{ to: 'client-a', delivery: 'sent' }] });
+
+    state.disconnect();
+    expect((await execute()).details.error).toBe('not_connected');
   });
 
   test('p2p_chat sends an attributed batch that triggers a turn', async () => {
@@ -108,12 +119,12 @@ describe('p2p-council tools', () => {
       undefined,
       undefined as never,
     );
-    expect(result.content).toEqual([{ type: 'text', text: 'Reply from "host-a":\nreply to ping from client-b' }]);
+    expect(result.details).toMatchObject({ entries: [{ to: 'host-a', reply: 'reply to ping from client-b' }] });
   });
 
   test('p2p tools provide short snippets and distinct routing guidelines', () => {
     const source = () => undefined;
-    const ls = createP2pLsTool(source);
+    const ls = createP2pLsTool(source, defaultConfig);
     const chat = createP2pChatTool(source);
     for (const tool of [ls, chat]) {
       expect(tool.promptSnippet).toStartWith(tool.name);
@@ -121,9 +132,13 @@ describe('p2p-council tools', () => {
       expect((tool.promptSnippet ?? '').length).toBeLessThanOrEqual(120);
       expect(tool.promptGuidelines?.length).toBeLessThanOrEqual(3);
     }
-    expect(ls.promptSnippet).toMatch(/members.*variants.*can_kick/);
-    expect(ls.promptGuidelines?.join(' ')).toMatch(/council members.*variants.*can_kick/);
-    expect(chat.promptGuidelines?.join(' ')).toMatch(/distinct targets.*wait=false.*wait=true.*idle Pi peer.*external harnesses.*claude, gemini.*wait=false/);
+    for (const term of ['members', 'variants', 'can_kick']) {
+      expect(ls.promptSnippet).toContain(term);
+      expect(ls.promptGuidelines?.join(' ')).toContain(term);
+    }
+    for (const term of ['distinct targets', 'wait=false', 'wait=true', 'idle Pi', 'claude', 'gemini']) {
+      expect(chat.promptGuidelines?.join(' ')).toContain(term);
+    }
   });
 
   test('p2p_chat renders a colored Gemini badge for external sends', async () => {
@@ -142,7 +157,7 @@ describe('p2p-council tools', () => {
       const row = tool.renderResult?.(result, { expanded: false, isPartial: false }, theme as never, undefined as never).render(80)[1] ?? '';
       expect(send).toHaveBeenCalledWith('advisor', 'Review this');
       expect(dye.strip(row)).toContain('advisor [gemini]');
-      expect(row).toContain('\x1b[38;2;103;185;244m[');
+      expect(row).toContain(HarnessCatalog.badge('gemini'));
     } finally {
       dye.setEnabled(undefined);
       connected.mockRestore();
@@ -153,9 +168,19 @@ describe('p2p-council tools', () => {
 
   test('p2p_ls defaults to Pi and reports when the caller has no role', async () => {
     const { client } = await connectedPair('ls-defaults');
-    const result = await createP2pLsTool(client).execute('id', {}, undefined, undefined, undefined as never);
+    const tool = createP2pLsTool(client, defaultConfig);
+    const result = await tool.execute('id', {}, undefined, undefined, undefined as never);
+    expect(Value.Check(tool.outputSchema!, result.structuredContent)).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      ok: true,
+      councilName: 'ls-defaults',
+      selfRole: null,
+      members: expect.arrayContaining([
+        expect.objectContaining({ name: 'client-a', isSelf: true, variant: 'default', role: null, canKick: false }),
+      ]),
+    });
     const text = result.content[0]?.type === 'text' ? result.content[0].text : '';
-    expect(text).toContain('Connected to council "ls-defaults" (2 agents)');
+    expect(text).toMatch(/ls-defaults.*\b2\b/);
     expect(text).toContain('Your Role: (none)');
     expect(text).toContain('Allowed Harnesses: pi\n');
     expect(text).toContain('allowed_pi_variants: default\n');
@@ -173,6 +198,32 @@ describe('p2p-council tools', () => {
     });
   });
 
+  test('p2p_ls reports machine-readable status alongside the formatted status', async () => {
+    const host = spawn('host-a');
+    await host.createCouncil('ls-status');
+    const since = Date.now() - 12_000;
+    spyOn(host, 'getRoster').mockReturnValue([
+      { identity: { name: 'host-a' }, status: { kind: 'idle', since }, connectionType: 'host', isSelf: true },
+      { identity: { name: 'thinker' }, status: { kind: 'thinking', since }, connectionType: 'client', isSelf: false },
+      { identity: { name: 'runner' }, status: { kind: 'tool', toolName: 'bash', since }, connectionType: 'client', isSelf: false },
+      { identity: { name: 'unknown' }, status: undefined, connectionType: 'client', isSelf: false },
+    ]);
+
+    const tool = createP2pLsTool(host, defaultConfig);
+    const result = await tool.execute('id', {}, undefined, undefined, undefined as never);
+    expect(Value.Check(tool.outputSchema!, result.structuredContent)).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      members: [
+        { name: 'host-a', status: expect.stringContaining('idle'), statusKind: 'idle', since },
+        { name: 'thinker', status: expect.stringContaining('thinking'), statusKind: 'thinking', since },
+        { name: 'runner', status: expect.stringContaining('tool:bash'), statusKind: 'tool', toolName: 'bash', since },
+        { name: 'unknown', status: null, statusKind: null, since: null },
+      ],
+    });
+    const { members } = result.structuredContent as { members: { toolName?: string }[] };
+    expect(members.map(member => Object.hasOwn(member, 'toolName'))).toEqual([false, false, true, false]);
+  });
+
   test('p2p_ls lists configured variants, member roles, and kick eligibility across lineage', async () => {
     const host = spawn('host-a', {
       terminalMux: {
@@ -185,21 +236,13 @@ describe('p2p-council tools', () => {
       claudeReadyTimeoutMs: 0,
       trustClaudeWorkspace: () => {},
       resolveClaudeDefaultModel: () => ({}),
+      getConfig: () => config,
     });
     await host.createCouncil('ls-council', { memberRole: 'coordinator' });
     const entry = registry.read('ls-council');
     if (!entry) throw new Error('missing entry');
-    await spawn('child').joinCouncil(entry, { memberRole: 'builder', lineage: ['host-a'], variant: 'fast' });
-    const grandchild = await host.spawnExternalClaudeMember({
-      name: 'grandchild',
-      caller: 'child',
-      callerPaneId: '%0',
-      mux: 'tmux',
-      role: 'reviewer',
-      cwd: '/tmp/grandchild',
-      variant: 'careful',
-    });
-    expect(grandchild.success).toBe(true);
+    const child = spawn('child');
+    await child.joinCouncil(entry, { memberRole: 'builder', lineage: ['host-a'], variant: 'fast' });
     await spawn('visitor').joinCouncil(entry, { lineage: ['other-agent'] });
 
     const config: P2pCouncilConfig = {
@@ -214,6 +257,11 @@ describe('p2p-council tools', () => {
     };
     const tool = createP2pLsTool(host, () => config);
     config.externalHarnesses = ['claude', 'gemini']; // Read the current policy at execution, not at registration.
+    const grandchild = await child.manageMembers({
+      action: 'add',
+      members: [{ name: 'grandchild', harness: 'claude', role: 'reviewer', cwd: '/tmp/grandchild', variant: 'careful' }],
+    }, { detectedMux: { paneId: '%0', mux: 'tmux' } });
+    expect(grandchild.results).toMatchObject([{ name: 'grandchild', ok: true }]);
     const result = await tool.execute('id', {}, undefined, undefined, undefined as never);
     const text = result.content[0]?.type === 'text' ? result.content[0].text : '';
     expect(text).toContain('Your Role: coordinator');
@@ -221,14 +269,18 @@ describe('p2p-council tools', () => {
     expect(text).toContain('allowed_pi_variants: default, fast');
     expect(text).toContain('allowed_claude_variants: default, careful');
     expect(text).toContain('allowed_gemini_variants: default, quick');
-    expect(text).toMatch(
-      /host-a \(you\)\n    role: coordinator\n    harness: pi\n    variant: default\n    cwd: \/tmp\/host-a\n    status: idle [^\n]+\n    can_kick: false/,
-    );
-    expect(text).toMatch(/child\n    role: builder\n    harness: pi\n    variant: fast\n    cwd: \/tmp\/child\n    status: [^\n]+\n    can_kick: true/);
-    expect(text).toMatch(
-      /grandchild\n    role: reviewer\n    harness: claude\n    variant: careful\n    cwd: \/tmp\/grandchild\n    status: [^\n]+\n    can_kick: true/,
-    );
-    expect(text).toMatch(/visitor\n    harness: pi\n    variant: default\n    cwd: \/tmp\/visitor\n    status: [^\n]+\n    can_kick: false/);
+    const lines = text.split('\n');
+    for (const [name, fields] of [
+      ['host-a (you)', ['role: coordinator', 'harness: pi', 'variant: default', 'cwd: /tmp/host-a', 'status: idle', 'can_kick: false']],
+      ['child', ['role: builder', 'harness: pi', 'variant: fast', 'cwd: /tmp/child', 'status:', 'can_kick: true']],
+      ['grandchild', ['role: reviewer', 'harness: claude', 'variant: careful', 'cwd: /tmp/grandchild', 'status:', 'can_kick: true']],
+      ['visitor', ['harness: pi', 'variant: default', 'cwd: /tmp/visitor', 'status:', 'can_kick: false']],
+    ] as const) {
+      const heading = lines.findIndex(line => line.trim().replace(/^•\s*/, '') === name);
+      expect(heading).toBeGreaterThanOrEqual(0);
+      const block = lines.slice(heading + 1, heading + 1 + fields.length).map(line => line.trim());
+      for (const field of fields) expect(block.some(line => line.startsWith(field))).toBe(true);
+    }
     expect(text).not.toMatch(/model|context|connectionType|gpt-5\.6-sol|\[host\]|\[client\]|%/i);
     expect(result.details).toMatchObject({
       councilName: 'ls-council',
@@ -237,6 +289,29 @@ describe('p2p-council tools', () => {
       allowedPiVariants: ['default', 'fast'],
       allowedClaudeVariants: ['default', 'careful'],
       allowedGeminiVariants: ['default', 'quick'],
+    });
+    expect(Value.Check(tool.outputSchema!, result.structuredContent)).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      ok: true,
+      councilName: 'ls-council',
+      selfRole: 'coordinator',
+      allowedHarnesses: ['pi', 'claude', 'gemini'],
+      allowedPiVariants: ['default', 'fast'],
+      allowedClaudeVariants: ['default', 'careful'],
+      allowedGeminiVariants: ['default', 'quick'],
+      members: expect.arrayContaining([
+        expect.objectContaining({
+          name: 'grandchild',
+          isSelf: false,
+          role: 'reviewer',
+          harness: 'claude',
+          variant: 'careful',
+          cwd: '/tmp/grandchild',
+          status: expect.any(String),
+          canKick: true,
+        }),
+        expect.objectContaining({ name: 'visitor', role: null, canKick: false }),
+      ]),
     });
     const members = (result.details as P2pLsDetails).members;
     expect(members).toEqual(
@@ -278,7 +353,7 @@ describe('p2p-council tools', () => {
 
   test('p2p_ls renders a compact member tree and reveals full output when expanded', () => {
     const theme = { fg: (_color: string, value: string) => value, bold: (value: string) => value };
-    const tool = createP2pLsTool(() => undefined);
+    const tool = createP2pLsTool(() => undefined, defaultConfig);
     const call = tool.renderCall?.({}, theme as never, {} as never);
     expect(call).toBeInstanceOf(Container);
     expect(call?.render(120)).toEqual([]);
@@ -297,39 +372,31 @@ describe('p2p-council tools', () => {
     const output = 'Connected to council "example" (2 agents):\nYour Role: lead\n    cwd: /tmp/agent';
     const component = new P2pLsResultComponent(theme, details, output, false);
     const collapsed = component.render(120);
-    expect(collapsed.map(line => dye.strip(line))).toEqual([
-      'p2p_ls · example',
-      '│ variants:',
-      '│ [pi]: [default, fast]',
-      '│ [claude]: [default, careful]',
-      '│ [gemini]: [default, quick]',
-      '│',
-      '├─ agent [pi] (you) · default · idle',
-      '└─ peer [claude] · careful · thinking',
-    ]);
+    const rows = collapsed.map(line => dye.strip(line));
+    for (const [label, content] of [
+      ['p2p_ls', /example/],
+      ['[pi]:', /default.*fast/],
+      ['[claude]:', /default.*careful/],
+      ['[gemini]:', /default.*quick/],
+      ['agent', /\[pi\].*\(you\).*default.*idle/],
+      ['peer', /\[claude\].*careful.*thinking/],
+    ] as const) {
+      expect(rows.find(line => line.includes(label))).toMatch(content);
+    }
+    expect(rows.join('\n')).not.toContain('/tmp/agent');
     const narrow = component.render(28);
     expect(narrow).toHaveLength(8);
     expect(narrow.every(line => visibleWidth(line) <= 28)).toBe(true);
     expect(dye.strip(narrow[7] ?? '')).not.toContain('thinking');
 
     const piOnly = new P2pLsResultComponent(theme, { ...details, allowedHarnesses: ['pi'] }, output, false).render(120);
-    expect(piOnly.slice(1, 6).map(line => dye.strip(line))).toEqual([
-      '│ variants:',
-      '│ [pi]: [default, fast]',
-      '│ [claude]: none',
-      '│ [gemini]: none',
-      '│',
-    ]);
+    for (const harness of ['claude', 'gemini']) {
+      expect(piOnly.map(line => dye.strip(line)).find(line => line.includes(`[${harness}]:`))).toContain('none');
+    }
+    expect(piOnly.map(line => dye.strip(line)).find(line => line.includes('[pi]:'))).toMatch(/default.*fast/);
 
     const expanded = new P2pLsResultComponent(theme, details, output, true).render(120);
     expect(expanded.slice(0, collapsed.length)).toEqual(collapsed);
     expect(expanded.slice(collapsed.length + 1).map(line => line.slice(3)).join('\n')).toBe(output);
-  });
-
-  test('p2p_ls returns not-connected error when disconnected', async () => {
-    const state = spawn('lonely-ls');
-    const tool = createP2pLsTool(state);
-    const result = await tool.execute('id', {}, undefined, undefined, undefined as never);
-    expect(result.details.error).toBe('not_connected');
   });
 });

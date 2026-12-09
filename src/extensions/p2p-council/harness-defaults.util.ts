@@ -1,6 +1,7 @@
-import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import type { HarnessDefaultModel } from '../../schemas/p2p-council.config.schema.ts';
+import { RawDataParser } from '../../utils/raw-data-parser.util.ts';
 
 export interface PiDefaultModel {
   provider?: string;
@@ -8,17 +9,7 @@ export interface PiDefaultModel {
   reasoning?: string;
 }
 
-export interface ClaudeDefaultModel {
-  model?: string;
-  effort?: string;
-}
-
-export interface GeminiDefaultModel {
-  model?: string;
-  effort?: string;
-}
-
-export interface HarnessDefaultOptions {
+interface HarnessDefaultOptions {
   cwd?: string;
   env?: Record<string, string | undefined>;
   homeDir?: string;
@@ -26,12 +17,11 @@ export interface HarnessDefaultOptions {
 
 function readSettings(path: string): Record<string, unknown> {
   try {
-    const value: unknown = JSON.parse(readFileSync(path, 'utf8'));
-    if (typeof value === 'object' && value !== null && !Array.isArray(value)) return value as Record<string, unknown>;
+    return RawDataParser.readJsonObject(path) ?? {};
   } catch {
-    // Missing or malformed settings do not contribute defaults.
+    // Unreadable settings do not contribute defaults.
+    return {};
   }
-  return {};
 }
 
 function nonEmptyString(value: unknown): string | undefined {
@@ -52,7 +42,7 @@ export function resolvePiDefaultModel({ cwd, env = process.env, homeDir = homedi
   };
 }
 
-export function resolveClaudeDefaultModel({ cwd, env = process.env, homeDir = homedir() }: HarnessDefaultOptions = {}): ClaudeDefaultModel {
+export function resolveClaudeDefaultModel({ cwd, env = process.env, homeDir = homedir() }: HarnessDefaultOptions = {}): HarnessDefaultModel {
   const claudeDir = nonEmptyString(env.CLAUDE_CONFIG_DIR) ?? join(homeDir, '.claude');
   const global = readSettings(join(claudeDir, 'settings.json'));
   const project = cwd ? readSettings(join(cwd, '.claude', 'settings.json')) : {};
@@ -66,7 +56,7 @@ export function resolveClaudeDefaultModel({ cwd, env = process.env, homeDir = ho
   return { ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) };
 }
 
-export function resolveGeminiDefaultModel({ homeDir = homedir() }: HarnessDefaultOptions = {}): GeminiDefaultModel {
+export function resolveGeminiDefaultModel({ homeDir = homedir() }: HarnessDefaultOptions = {}): HarnessDefaultModel {
   const global = readSettings(join(homeDir, '.gemini', 'antigravity-cli', 'settings.json'));
   const model = nonEmptyString(global.model);
   const effort = nonEmptyString(global.effort);

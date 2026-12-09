@@ -12,11 +12,11 @@ import {
   normalizeTerminalRows,
 } from '../../../libs/modal/index.ts';
 import { FormatUtil } from '../format.util.ts';
+import { HarnessCatalog } from '../harness-catalog.util.ts';
 import type { P2pCouncilState, P2pRosterEntry } from '../p2p-council-state.ts';
 import type { CouncilRegistryEntry } from '../registry.util.ts';
+import { runJoinOrCreateFlow } from './join-or-create-flow.ts';
 import { MemberDetailLayer } from './member-detail-layer.ts';
-import { MemberNameLayer } from './member-name-layer.ts';
-import { MemberRoleLayer } from './member-role-layer.ts';
 
 /**
  * Detail view for one council. For the currently connected council, renders the live
@@ -95,7 +95,7 @@ export class CouncilDetailLayer implements ModalLayer {
     return [
       status ? `${heading} ${theme.fg('dim', FormatUtil.formatStatus(status))}` : heading,
       `    model: ${theme.fg('syntaxString', inlineText(identity.model ?? '—'))}`,
-      `    harness: ${theme.fg('syntaxKeyword', identity.harness ?? 'pi')}`,
+      `    harness: ${theme.fg('syntaxKeyword', HarnessCatalog.harnessOf(identity))}`,
       `    cwd: ${theme.fg('mdLinkUrl', inlineText(identity.cwd ?? '—'))}`,
       `    type: ${theme.fg(connectionType === 'host' ? 'warning' : 'muted', connectionType)}`,
       `    role: ${role ? theme.fg('text', role) : theme.fg('dim', 'no role defined')}`,
@@ -146,7 +146,7 @@ export class CouncilDetailLayer implements ModalLayer {
       return;
     }
     if (!this.isConnectedToThis()) {
-      this.pushMemberNameStep();
+      this.join();
       return;
     }
 
@@ -157,45 +157,28 @@ export class CouncilDetailLayer implements ModalLayer {
     });
   }
 
-  private pushMemberNameStep(): void {
+  private join(): void {
     const context = this.tabContext;
     if (!context) return;
-    const { theme, tui } = this;
-    const vim = this.vim;
-    context.pushLayer(
-      new MemberNameLayer(
-        theme,
-        tui,
-        vim,
-        this.state.getDefaultName(),
-        `Join "${this.entry.name}" as`,
-        async memberName => {
-          context.pushLayer(
-            new MemberRoleLayer({
-              theme,
-              tui,
-              vim,
-              defaultRole: this.defaultRole(),
-              onSubmit: memberRole => this.state.joinCouncil(this.entry, { memberName, memberRole }),
-              onCancel: context.popLayer,
-              onAccepted: () => {
-                context.popLayer();
-                context.popLayer();
-                this.onConnectionChange?.(true);
-                this.onStateChange();
-                void this.load();
-              },
-            }),
-          );
-          return { success: true };
-        },
-        () => {},
-      ),
-    );
+    runJoinOrCreateFlow({
+      theme: this.theme,
+      tui: this.tui,
+      vim: this.vim,
+      context,
+      heading: `Join "${this.entry.name}" as`,
+      defaultName: this.state.getDefaultName(),
+      defaultRole: this.defaultRole,
+      connect: identity => this.state.joinCouncil(this.entry, identity),
+      onAccepted: () => {
+        this.onConnectionChange?.(true);
+        this.onStateChange();
+        void this.load();
+      },
+    });
   }
 
   private async disconnectFromThis(): Promise<void> {
-    this.state.disconnect('manual');
+    this.state.disconnect();
     this.onConnectionChange?.(false);
     this.onStateChange();
     await this.load();

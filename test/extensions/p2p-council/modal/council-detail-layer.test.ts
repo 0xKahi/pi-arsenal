@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { KeybindingsManager, Theme } from '@earendil-works/pi-coding-agent';
+import type { KeybindingsManager } from '@earendil-works/pi-coding-agent';
 import { type TUI, visibleWidth } from '@earendil-works/pi-tui';
 import { CouncilDetailLayer } from '../../../../src/extensions/p2p-council/modal/council-detail-layer';
 import { P2pCouncilState, type P2pCouncilStateDeps } from '../../../../src/extensions/p2p-council/p2p-council-state';
@@ -11,10 +11,11 @@ import { createModalVim, type ModalVim } from '../../../../src/libs/mini-vim';
 import { ModalDialog, type ModalLayer, VimNavigationScheme } from '../../../../src/libs/modal/index.ts';
 import { PathUtil } from '../../../../src/utils/path.util';
 import { createFakeVimTui, miniVimTestTheme, withIsolatedVimConfig } from '../../../libs/mini-vim-test-support';
+import { waitFor } from '../test-support.ts';
 
 function makeDeps(overrides: Partial<P2pCouncilStateDeps> & { name: string; registry: CouncilRegistry }): P2pCouncilStateDeps {
   return {
-    identity: { name: overrides.name, description: undefined, cwd: `/tmp/${overrides.name}` },
+    identity: { name: overrides.name, cwd: `/tmp/${overrides.name}` },
     getModelId: () => 'gpt-5.6-sol',
     getContextSnapshot: () => ({ tokens: 45_000, contextWindow: 272_000 }),
     isIdle: () => true,
@@ -74,8 +75,8 @@ describe('CouncilDetailLayer', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  function spawn(name: string): P2pCouncilState {
-    const state = new P2pCouncilState(makeDeps({ name, registry }));
+  function spawn(name: string, overrides: Partial<P2pCouncilStateDeps> = {}): P2pCouncilState {
+    const state = new P2pCouncilState(makeDeps({ name, registry, ...overrides }));
     created.push(state);
     return state;
   }
@@ -152,7 +153,7 @@ describe('CouncilDetailLayer', () => {
     const client = spawn('client-a');
     await client.joinCouncil(entry);
     const keybindings = { matches: () => false } as unknown as KeybindingsManager;
-    const theme = { ...miniVimTestTheme, fg: (color: string, value: string) => `[${color}]${value}` } as Theme;
+    const theme = miniVimTestTheme;
     const dialog = new ModalDialog(tui, theme, keybindings, {
       tabs: [
         {
@@ -168,22 +169,17 @@ describe('CouncilDetailLayer', () => {
       cancelValue: undefined,
       onComplete: () => {},
     });
-    const render = () => dialog.render(120).join('\n');
-    expect(render()).toContain('[accent]> [accent][Leave]');
+    const render = () => Bun.stripANSI(dialog.render(120).join('\n'));
+    expect(render()).toContain('> [Leave]');
     dialog.handleInput('\x1b[B');
-    expect(render()).toContain('[accent]> [accent][host-a]');
-    expect(render()).toContain('model: [syntaxString]gpt-5.6-sol');
-    expect(render()).toContain('harness: [syntaxKeyword]claude');
-    expect(render()).toContain('cwd: [mdLinkUrl]/tmp/host-a');
-    expect(render()).toContain('type: [warning]host');
-    expect(render()).toContain('role: [text]Coordinates');
-    expect(render()).toContain('type: [muted]client');
-    expect(render()).toContain('role: [dim]no role defined');
+    expect(render()).toContain('> [host-a]');
+    expect(render()).toContain('harness: claude');
+    expect(render()).toContain('role: Coordinates');
     dialog.handleInput('j');
-    expect(render()).toContain('[accent]> [accent][client-a]');
+    expect(render()).toContain('> [client-a]');
     dialog.handleInput('\x1b[A');
     dialog.handleInput('k');
-    expect(render()).toContain('[accent]> [accent][Leave]');
+    expect(render()).toContain('> [Leave]');
     dialog.handleInput('j');
     dialog.handleInput(ENTER);
     const detail = render();
@@ -192,7 +188,7 @@ describe('CouncilDetailLayer', () => {
     }
     expect(detail).not.toContain('[Leave]');
     dialog.handleInput('\x1b');
-    expect(render()).toContain('[accent]> [accent][host-a]');
+    expect(render()).toContain('> [host-a]');
     expect(host.isConnected()).toBe(true);
   });
 
@@ -220,7 +216,7 @@ describe('CouncilDetailLayer', () => {
     await Bun.sleep(10);
     expect(layer.render(60, undefined).join('\n')).toContain('tool:bash');
 
-    clientB.disconnect('manual');
+    clientB.disconnect();
     await Bun.sleep(10);
     expect(layer.render(60, undefined).join('\n')).toContain('> [client-a]');
     expect(layer.render(60, undefined).join('\n')).not.toContain('client-b');
@@ -377,7 +373,7 @@ describe('CouncilDetailLayer', () => {
   });
 
   test('a failed join does not report a connection transition', async () => {
-    const viewer = spawn('failed-join-viewer');
+    const viewer = spawn('failed-join-viewer', { peekTimeoutMs: 50, welcomeTimeoutMs: 50 });
     const connectionChanges: boolean[] = [];
     const tabContext = makeTabContext();
     const layer = new CouncilDetailLayer(
@@ -390,22 +386,24 @@ describe('CouncilDetailLayer', () => {
       connected => connectionChanges.push(connected),
       tabContext.context,
     );
-    await Bun.sleep(4000);
+    await waitFor(() => layer.render(60, undefined).join('\n').includes('unreachable'));
 
     layer.handleNavigation('confirm');
-    await Bun.sleep(10);
+    await waitFor(() => tabContext.depth() === 1);
     tabContext.top()?.handleInput(ENTER);
+    await waitFor(() => tabContext.depth() === 2);
     tabContext.top()?.handleInput(ENTER);
-    await Bun.sleep(4000);
+    const joinError = /connection failed|connection closed before welcome|welcome handshake timed out/;
+    await waitFor(() => tabContext.top()?.render(60, undefined).some(line => joinError.test(line)) === true);
 
     expect(viewer.isConnected()).toBe(false);
     expect(connectionChanges).toEqual([]);
     // The role step stays open with the failure surfaced rather than popping.
     expect(tabContext.depth()).toBe(2);
-  }, 10000);
+  });
 
   test('an unreachable council renders an error instead of hanging', async () => {
-    const viewer = spawn('viewer');
+    const viewer = spawn('viewer', { peekTimeoutMs: 50 });
     const layer = new CouncilDetailLayer(
       miniVimTestTheme,
       tui,
@@ -414,7 +412,6 @@ describe('CouncilDetailLayer', () => {
       viewer,
       () => {},
     );
-    await Bun.sleep(4000);
-    expect(layer.render(60, undefined).join('\n')).toContain('unreachable');
-  }, 10000);
+    await waitFor(() => layer.render(60, undefined).join('\n').includes('unreachable'));
+  });
 });

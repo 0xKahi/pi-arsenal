@@ -1,12 +1,13 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { link, mkdir, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { WebSocket } from 'ws';
 import { Atomic } from '../../utils/atomic.util.ts';
 import { type FileSearchResult, PathUtil } from '../../utils/path.util.ts';
-import { PROMOTION_BASE_DELAY_MS, PROMOTION_JITTER_MS } from './constants.ts';
+import { RawDataParser } from '../../utils/raw-data-parser.util.ts';
+import { AGY_SETTINGS_SUFFIX, COUNCIL_MCP_SERVER_NAME, PROBE_TIMEOUT_MS, REGISTRY_PROMOTION_GRACE_MS } from './constants.ts';
 
 export interface CouncilRegistryEntry {
   name: string;
@@ -16,9 +17,7 @@ export interface CouncilRegistryEntry {
   token: string;
 }
 
-const PROBE_TIMEOUT_MS = 1500;
 const MCP_CONFIG_NAME = /^mcp-[a-zA-Z0-9_]+-[a-zA-Z0-9_]+-[a-f0-9]{16}\.json$/;
-const AGY_SETTINGS_SUFFIX = '.agy-settings';
 
 function safeMcpSegment(name: string): string {
   // No hyphens inside segments; the hash distinguishes names that sanitize alike.
@@ -43,12 +42,9 @@ export class CouncilRegistry {
 
   /** Read a single entry, or undefined if it does not exist or fails to parse. */
   public read(name: string): CouncilRegistryEntry | undefined {
-    const found = PathUtil.findFile(this.entryPath(name));
-    if (!found.exists) return undefined;
     try {
-      const parsed = JSON.parse(readFileSync(found.path, 'utf8'));
-      if (isCouncilRegistryEntry(parsed)) return parsed;
-      return undefined;
+      const parsed = RawDataParser.readJsonObject(this.entryPath(name));
+      return isCouncilRegistryEntry(parsed) ? parsed : undefined;
     } catch {
       return undefined;
     }
@@ -99,7 +95,7 @@ export class CouncilRegistry {
     const path = join(this.dir.path, `${councilMcpPrefix(entry.name)}${safeMcpSegment(member)}-${randomBytes(8).toString('hex')}.json`);
     const config = {
       mcpServers: {
-        'p2p-council': {
+        [COUNCIL_MCP_SERVER_NAME]: {
           type: 'http',
           url: `http://127.0.0.1:${entry.port}/mcp?member=${encodeURIComponent(member)}`,
           headers: { Authorization: `Bearer ${entry.token}` },
@@ -118,8 +114,10 @@ export class CouncilRegistry {
   /** Recover the Bearer token from an existing Claude MCP config. */
   public readMcpConfigToken(configPath: string): string | undefined {
     try {
-      const config = JSON.parse(readFileSync(configPath, 'utf8'));
-      const authorization: unknown = config?.mcpServers?.['p2p-council']?.headers?.Authorization;
+      const config = RawDataParser.readJsonObject(configPath);
+      const servers = RawDataParser.asRecord(config?.mcpServers);
+      const council = RawDataParser.asRecord(servers?.[COUNCIL_MCP_SERVER_NAME]);
+      const authorization = RawDataParser.asRecord(council?.headers)?.Authorization;
       return typeof authorization === 'string' ? authorization.match(/^Bearer (\S+)$/i)?.[1] : undefined;
     } catch {
       return undefined;
@@ -164,22 +162,17 @@ export class CouncilRegistry {
       }
     }
   }
-
-  public exists(name: string): boolean {
-    return PathUtil.findFile(this.entryPath(name)).exists;
-  }
 }
 
 function isCouncilRegistryEntry(value: unknown): value is CouncilRegistryEntry {
-  if (value === null || typeof value !== 'object') return false;
-  const v = value as Record<string, unknown>;
   return (
-    typeof v.name === 'string' &&
-    typeof v.port === 'number' &&
-    typeof v.hostPid === 'number' &&
-    typeof v.createdAt === 'string' &&
-    typeof v.token === 'string' &&
-    v.token.length > 0
+    RawDataParser.isRecord(value) &&
+    typeof value.name === 'string' &&
+    typeof value.port === 'number' &&
+    typeof value.hostPid === 'number' &&
+    typeof value.createdAt === 'string' &&
+    typeof value.token === 'string' &&
+    value.token.length > 0
   );
 }
 
@@ -202,7 +195,7 @@ export function isPidAlive(pid: number): boolean {
 }
 
 /** Connect probe: does something answer a WebSocket handshake on this port? */
-export function probeCouncilPort(port: number, token: string, timeoutMs = PROBE_TIMEOUT_MS): Promise<boolean> {
+function probeCouncilPort(port: number, token: string, timeoutMs = PROBE_TIMEOUT_MS): Promise<boolean> {
   return new Promise(resolve => {
     let settled = false;
     const socket = new WebSocket(councilUrl(port, token));
@@ -245,14 +238,14 @@ export async function listLiveCouncils(registry: CouncilRegistry): Promise<Counc
   const results = await Promise.all(
     all.map(async entry => {
       if (await isEntryLive(entry)) return entry;
-      const hasConfigs = registry.hasMcpConfigs(entry.name);
-      if (hasConfigs) {
-        // Don't unlink configs during the window in which a client may take over the same port.
-        await delay(PROMOTION_BASE_DELAY_MS + PROMOTION_JITTER_MS + 250);
+      const allowPromotion = registry.hasMcpConfigs(entry.name);
+      if (allowPromotion) {
+        // Preserve configs while a client may be taking over from an unreachable host.
+        await delay(REGISTRY_PROMOTION_GRACE_MS);
       }
       const current = registry.read(entry.name);
       if (!current) return undefined;
-      if (hasConfigs || !sameHost(current, entry)) {
+      if (allowPromotion || !sameHost(current, entry)) {
         if (await isEntryLive(current)) return current;
         if (!sameHost(registry.read(entry.name), current)) return undefined;
       }

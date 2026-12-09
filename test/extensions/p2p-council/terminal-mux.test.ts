@@ -136,7 +136,10 @@ const cases: { type: MuxType; paneId: string; closeArgs: string[]; inspectArgs: 
 function sendCalls(type: MuxType, paneId: string, payload: string): [MuxType, string[]][] {
   return type === 'rex'
     ? [['rex', ['send', '--submit', '-b', paneId, payload]]]
-    : [['tmux', ['send-keys', '-t', paneId, '-l', payload]], ['tmux', ['send-keys', '-t', paneId, 'Enter']]];
+    : [
+        ['tmux', ['send-keys', '-t', paneId, '-l', '--', payload]],
+        ['tmux', ['send-keys', '-t', paneId, 'Enter']],
+      ];
 }
 
 for (const { type, paneId, closeArgs, inspectArgs } of cases) {
@@ -198,6 +201,16 @@ for (const { type, paneId, closeArgs, inspectArgs } of cases) {
     });
   });
 }
+
+test('tmux sends literal text and Enter in separate invocations so TUIs submit reliably', async () => {
+  const { mux, run } = setup();
+  const text = '-n a;b;';
+  await mux.sendText({ mux: 'tmux', paneId: '%1', text });
+  expect(run.mock.calls).toEqual([
+    ['tmux', ['send-keys', '-t', '%1', '-l', '--', text]],
+    ['tmux', ['send-keys', '-t', '%1', 'Enter']],
+  ]);
+});
 
 test('tmux isPaneAlive rejects blank output and a different pane ID', async () => {
   for (const stdout of [' \n', '%2\n']) {

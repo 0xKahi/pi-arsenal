@@ -1,11 +1,11 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { homedir, userInfo } from 'node:os';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { realpath } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getAgentDir } from '@earendil-works/pi-coding-agent';
 import { EXTENSION_ID, type SubExtentionIds } from '../constants';
 
-const SHELL_VAR_REGEX = /\$\{([^}]+)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g;
 const PROMPT_FOLDER = 'prompts';
 const PACKAGE_NAME = '@0xkahi/pi-arsenal';
 
@@ -18,25 +18,24 @@ type FindConfigInput = { type: 'global' } | { type: 'project'; cwd: string };
 type FindArsenalConfigInput = { type: 'global'; path: string } | { type: 'project'; cwd: string; path: string };
 
 export class PathUtil {
-  /**
-   * Expand shell-style variables in a path string.
-   * Supports: `~`, `$HOME`, `$USER`, `$VAR`, `${VAR}`.
-   */
-  static expandPath(rawPath: string): string {
-    let result = rawPath;
+  private static packageRoot: string | undefined;
 
-    result = result.replace(SHELL_VAR_REGEX, (_match, braced, bare) => {
-      const name = braced ?? bare;
-      if (name === 'HOME') return homedir();
-      if (name === 'USER') return userInfo().username;
-      return process.env[name] ?? _match;
-    });
-
-    if (result === '~' || result.startsWith('~/') || result.startsWith('~\\')) {
-      result = path.join(homedir(), result.slice(1));
+  static resolveWorkspacePath(targetPath: string): string {
+    try {
+      return realpathSync(targetPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      return path.resolve(targetPath);
     }
+  }
 
-    return result;
+  static async resolveWorkspacePathAsync(targetPath: string): Promise<string> {
+    try {
+      return await realpath(targetPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      return path.resolve(targetPath);
+    }
   }
 
   static findFile(filePath: string): FileSearchResult {
@@ -77,15 +76,13 @@ export class PathUtil {
     }
   }
 
-  static findPiAuthConfig(): FileSearchResult {
-    return PathUtil.findFile(path.join(getAgentDir(), 'auth.json'));
-  }
-
   static findPromptFolder(extensionId: SubExtentionIds): FileSearchResult {
     return PathUtil.findFile(path.join(PathUtil.getPackageRoot(), PROMPT_FOLDER, extensionId));
   }
 
   private static getPackageRoot(): string {
+    if (PathUtil.packageRoot !== undefined) return PathUtil.packageRoot;
+
     let currentPath = path.dirname(fileURLToPath(import.meta.url));
 
     while (true) {
@@ -94,6 +91,7 @@ export class PathUtil {
       if (packageJsonPath.exists) {
         const packageJson = JSON.parse(readFileSync(packageJsonPath.path, 'utf8')) as { name?: string };
         if (packageJson.name === PACKAGE_NAME) {
+          PathUtil.packageRoot = currentPath;
           return currentPath;
         }
       }

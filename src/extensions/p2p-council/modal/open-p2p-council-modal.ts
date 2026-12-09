@@ -1,8 +1,7 @@
 import type { ExtensionContext, Theme } from '@earendil-works/pi-coding-agent';
-import { ConfigLoader } from '../../../config/config-loader.ts';
 import { createModalVim } from '../../../libs/mini-vim';
 import type { ModalComponentFactory, ModalLayout, ModalTab, ModalTabContext } from '../../../libs/modal';
-import { ListTab, ModalDialog, presentModal, VimNavigationScheme } from '../../../libs/modal';
+import { BODY_INDENT, fitLine, ListTab, ModalDialog, presentModal, VimNavigationScheme } from '../../../libs/modal';
 import { type P2pCouncilConfig, P2pCouncilConfigSchema } from '../../../schemas/p2p-council.config.schema.ts';
 import { ArsenalConfigStore } from '../../arsenal/config-store';
 import { ARSENAL_FEATURES } from '../../arsenal/features';
@@ -12,10 +11,9 @@ import type { P2pCouncilState } from '../p2p-council-state';
 import { type CouncilRegistry, type CouncilRegistryEntry, listLiveCouncils } from '../registry.util';
 import { CouncilDetailLayer } from './council-detail-layer';
 import { CreateCouncilLayer } from './create-council-layer';
-import { MemberRoleLayer } from './member-role-layer.ts';
 import { SetupTab } from './setup-tab.ts';
 
-export type CouncilListItem = { kind: 'council'; entry: CouncilRegistryEntry } | { kind: 'create' };
+type CouncilListItem = { kind: 'council'; entry: CouncilRegistryEntry } | { kind: 'create' };
 
 export type P2pCouncilModalResult = { action: 'close' };
 
@@ -34,7 +32,14 @@ export function buildCouncilModalFactory(
     store,
     onConfigError,
     p2pCouncilConfig = P2pCouncilConfigSchema.parse({}),
-  }: { cwd: string; store: ArsenalConfigStore; onConfigError?: (message: string) => void; p2pCouncilConfig?: P2pCouncilConfig },
+    loadLiveCouncils,
+  }: {
+    cwd: string;
+    store: ArsenalConfigStore;
+    onConfigError?: (message: string) => void;
+    p2pCouncilConfig?: P2pCouncilConfig;
+    loadLiveCouncils?: () => Promise<readonly CouncilRegistryEntry[]>;
+  },
   onConnectionChange?: (connected: boolean) => void,
 ): ModalComponentFactory<P2pCouncilModalResult> {
   return (tui, theme, keybindings, done, frame) => {
@@ -48,50 +53,40 @@ export function buildCouncilModalFactory(
       requestRender: () => tui.requestRender(),
     });
     let tabContext: ModalTabContext | undefined;
-    const closeModal = () => done({ action: 'close' });
+    let closed = false;
+    const closeModal = () => {
+      if (closed) return;
+      closed = true;
+      done({ action: 'close' });
+    };
     const defaultRole = () => resolveP2pIdentity(cwd).role ?? '';
-    const items: CouncilListItem[] = [...liveCouncils.map(entry => ({ kind: 'council' as const, entry })), { kind: 'create' as const }];
+    const toCouncilItem = (entry: CouncilRegistryEntry): CouncilListItem => ({ kind: 'council', entry });
+    const items: CouncilListItem[] = [...liveCouncils.map(toCouncilItem), { kind: 'create' }];
+    let listNotice = loadLiveCouncils ? 'Checking for live councils...' : undefined;
 
     const listTab = new ListTab<CouncilListItem>(theme, {
       label: 'Councils',
       items,
       renderRow: (item, selected) => renderRow(item, selected, state, theme),
-      emptyMessage: 'No councils registered yet - select "create new"',
+      footer: ({ width }) => (listNotice ? [fitLine(theme.fg('muted', `${BODY_INDENT}${listNotice}`), width)] : []),
       onConfirm: item => {
         if (item.kind === 'create') {
           const context = tabContext;
           if (!context) return;
-          // CreateCouncilLayer delegates the name submission to its state. Stage the
-          // role here without modifying the real state or completing the name layer.
-          const stageRole: P2pCouncilState['createCouncil'] = async (councilName, name) => {
-            const memberName = typeof name === 'string' ? name : name?.memberName;
-            context.pushLayer(
-              new MemberRoleLayer({
-                theme,
-                tui,
-                vim,
-                defaultRole: defaultRole(),
-                onSubmit: memberRole => state.createCouncil(councilName, { memberName, memberRole }),
-                onCancel: context.popLayer,
-                onAccepted: () => {
-                  context.popLayer();
-                  context.popLayer();
-                  onConnectionChange?.(true);
-                  closeModal();
-                },
-              }),
-            );
-            // Release MemberNameLayer's busy state but leave it mounted for Back.
-            return { success: false, error: '' };
-          };
-          const createState = new Proxy(state, {
-            get(target, key) {
-              if (key === 'createCouncil') return stageRole;
-              const value = Reflect.get(target, key);
-              return typeof value === 'function' ? value.bind(target) : value;
-            },
-          });
-          context.pushLayer(new CreateCouncilLayer(theme, tui, vim, createState, closeModal, undefined, context));
+          context.pushLayer(
+            new CreateCouncilLayer({
+              theme,
+              tui,
+              vim,
+              state,
+              context,
+              defaultRole,
+              onCreated: () => {
+                onConnectionChange?.(true);
+                closeModal();
+              },
+            }),
+          );
           return;
         }
         tabContext?.pushLayer(
@@ -139,10 +134,33 @@ export function buildCouncilModalFactory(
         return councilName ? `Current Council: ${councilName} (connected)` : 'Current Council: (none)';
       },
       cancelValue: { action: 'close' },
-      onComplete: done,
+      onComplete: closeModal,
     });
+
+    let listTimer: ReturnType<typeof setTimeout> | undefined;
+    if (loadLiveCouncils) {
+      // Let the dialog paint before discovery starts its synchronous registry scan.
+      listTimer = setTimeout(async () => {
+        if (closed) return;
+        try {
+          const entries = await loadLiveCouncils();
+          if (closed) return;
+          items.splice(0, items.length - 1, ...entries.map(toCouncilItem));
+          listTab.applyFilter('');
+          listNotice = undefined;
+        } catch {
+          if (closed) return;
+          listNotice = 'Could not list live councils.';
+        }
+        tui.requestRender();
+      }, 0);
+      listTimer.unref?.();
+    }
+
     return Object.assign(dialog, {
       dispose() {
+        closed = true;
+        clearTimeout(listTimer);
         settingsTab.dispose();
         vim.disposeAll();
         // A pending submit can still change the layer stack after the host closes the dialog.
@@ -162,27 +180,28 @@ function renderRow(item: CouncilListItem, selected: boolean, state: P2pCouncilSt
   return `${prefix}${styledLabel}${marker}`;
 }
 
-/** Host-facing entry point: lists live councils, then presents the modal. */
-export async function openP2pCouncilModal(
+/** Present the modal immediately while live councils are being discovered. */
+export function openP2pCouncilModal(
   ctx: ExtensionContext,
   state: P2pCouncilState,
   registry: CouncilRegistry,
   layout: ModalLayout,
+  p2pCouncilConfig: P2pCouncilConfig,
   onConnectionChange?: (connected: boolean) => void,
-  p2pCouncilConfig?: P2pCouncilConfig,
 ): Promise<P2pCouncilModalResult> {
-  const liveCouncils = await listLiveCouncils(registry);
-  if (p2pCouncilConfig === undefined) {
-    const loaded = ConfigLoader.load(ctx);
-    if (loaded.success) p2pCouncilConfig = loaded.config.p2p_council;
-  }
   return presentModal(
     ctx.ui,
     layout,
     buildCouncilModalFactory(
       state,
-      liveCouncils,
-      { cwd: ctx.cwd, store: new ArsenalConfigStore(ctx), onConfigError: message => ctx.ui.notify(message, 'warning'), p2pCouncilConfig },
+      [],
+      {
+        cwd: ctx.cwd,
+        store: new ArsenalConfigStore(ctx),
+        onConfigError: message => ctx.ui.notify(message, 'warning'),
+        p2pCouncilConfig,
+        loadLiveCouncils: () => listLiveCouncils(registry),
+      },
       onConnectionChange,
     ),
   );

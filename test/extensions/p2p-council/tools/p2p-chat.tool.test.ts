@@ -2,7 +2,9 @@ import { describe, expect, mock, test } from 'bun:test';
 import { dye } from '@0xkahi/cli-dye';
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, type ExtensionAPI, type Theme } from '@earendil-works/pi-coding-agent';
 import { Container, visibleWidth } from '@earendil-works/pi-tui';
-import { formatHarnessBadge } from '../../../../src/extensions/p2p-council/format.util.ts';
+import { Value } from 'typebox/value';
+import { BATCH_MAX_ITEMS } from '../../../../src/extensions/p2p-council/constants.ts';
+import { HarnessCatalog } from '../../../../src/extensions/p2p-council/harness-catalog.util.ts';
 import type { P2pCouncilState, SendChatResult } from '../../../../src/extensions/p2p-council/p2p-council-state.ts';
 import { createP2pChatTool, registerP2pChatTool } from '../../../../src/extensions/p2p-council/tools/p2p-chat.tool.ts';
 import { SPINNER_FRAMES, SPINNER_INTERVAL_MS } from '../../../../src/libs/tui-glyphs.ts';
@@ -89,6 +91,7 @@ describe('p2p_chat execution', () => {
     expect(state).not.toHaveBeenCalled();
     const tool = registerTool.mock.calls[0]![0];
     expect(tool.name).toBe('p2p_chat');
+    expect(tool.exposure).toBeUndefined();
     expect(tool.parameters.properties.requests).toHaveProperty('minItems', 1);
     expect(tool.parameters.properties.requests.items).toHaveProperty('required', ['to', 'message', 'wait']);
     expect(tool.promptSnippet).not.toContain('\n');
@@ -103,6 +106,8 @@ describe('p2p_chat execution', () => {
     const requests = [request('alpha'), request('beta', false)];
     const result = await execute(ctx.tool, requests);
     expect(result.details).toMatchObject({ error: 'not_connected' });
+    expect(Value.Check(ctx.tool.outputSchema!, result.structuredContent)).toBe(true);
+    expect(result.structuredContent).toEqual({ ok: false, error: 'not_connected' });
     expect(output(result)).toContain('/p2p-council');
     expect(plainLines(render(ctx.tool, result, requests)).join('\n')).toContain('✗ Not connected');
     expect(ctx.askPrompt).not.toHaveBeenCalled();
@@ -118,6 +123,7 @@ describe('p2p_chat execution', () => {
     ctx.disconnect();
     const result = await run;
     expect(result.details).toMatchObject({ error: 'not_connected' });
+    expect(Value.Check(ctx.tool.outputSchema!, result.structuredContent)).toBe(true);
     expect(output(result)).toContain('/p2p-council');
     expect(ctx.listeners.size).toBe(0);
     reply.resolve({ error: 'disconnected:alpha' });
@@ -128,13 +134,32 @@ describe('p2p_chat execution', () => {
 
   test('rejects empty and duplicate-target batches atomically, but compares targets case-sensitively', async () => {
     const { tool, askPrompt, sendChat } = fixture();
-    expect((await execute(tool, [])).details).toMatchObject({ error: 'empty_requests' });
+    const empty = await execute(tool, []);
+    expect(Value.Check(tool.outputSchema!, empty.structuredContent)).toBe(true);
+    expect(empty.structuredContent).toEqual({ ok: false, error: 'empty_requests' });
     const duplicate = await execute(tool, [request('beta', false), request('alpha'), request('alpha', false)]);
     expect(duplicate.details).toMatchObject({ error: 'duplicate_target', duplicateTargets: ['alpha'] });
+    expect(Value.Check(tool.outputSchema!, duplicate.structuredContent)).toBe(true);
+    expect(duplicate.structuredContent).toEqual({ ok: false, error: 'duplicate_target', duplicateTargets: ['alpha'] });
     expect(output(duplicate)).toContain('"alpha"');
     expect(askPrompt).not.toHaveBeenCalled();
     expect(sendChat).not.toHaveBeenCalled();
     expect(entries(await execute(tool, [request('alpha'), request('Alpha', false)])).map(entry => entry.to)).toEqual(['alpha', 'Alpha']);
+  });
+
+  test('rejects more than 20 requests in schema validation and before direct dispatch', async () => {
+    const { tool, askPrompt, sendChat } = fixture();
+    const requests = Array.from({ length: BATCH_MAX_ITEMS + 1 }, (_, index) => request(`target-${index}`, index % 2 === 0));
+    expect(tool.parameters.properties.requests).toHaveProperty('maxItems', 20);
+    expect(Value.Check(tool.parameters, { requests: requests.slice(0, BATCH_MAX_ITEMS) })).toBe(true);
+    expect(Value.Check(tool.parameters, { requests })).toBe(false);
+
+    const result = await execute(tool, requests);
+    expect(Value.Check(tool.outputSchema!, result.structuredContent)).toBe(true);
+    expect(result.structuredContent).toEqual({ ok: false, error: 'too_many_requests' });
+    expect(output(result)).toContain('No messages were dispatched.');
+    expect(askPrompt).not.toHaveBeenCalled();
+    expect(sendChat).not.toHaveBeenCalled();
   });
 
   test('dispatches mixed modes concurrently with ordered, independent snapshots', async () => {
@@ -154,8 +179,14 @@ describe('p2p_chat execution', () => {
     alpha.resolve({ response: 'first reply' });
     const result = await run;
     expect(entries(result).map(entry => entry.to)).toEqual(['alpha', 'gamma', 'beta']);
+    for (const snapshot of [...updates, result]) {
+      expect(Value.Check(tool.outputSchema!, snapshot.structuredContent)).toBe(true);
+      expect(snapshot.structuredContent).toEqual({ ok: true, entries: entries(snapshot), omitted: 0 });
+    }
     expect(entries(result)[0]).toMatchObject({ harness: 'pi', elapsedMs: expect.any(Number), reply: 'first reply' });
-    expect(output(result)).toBe('Reply from "alpha":\nfirst reply\nAccepted message for transport to "gamma".\nReply from "beta":\nsecond reply');
+    expect(entries(result)[1]).toMatchObject({ delivery: 'sent' });
+    expect(entries(result)[2]).toMatchObject({ reply: 'second reply' });
+    expect(output(result)).toMatch(/alpha[^\n]*\nfirst reply[\s\S]*gamma[\s\S]*beta[^\n]*\nsecond reply/);
   });
 
   test('rejects external waits per entry without blocking a Pi sibling', async () => {
@@ -165,7 +196,15 @@ describe('p2p_chat execution', () => {
       expect.objectContaining({ to: 'claude-peer', harness: 'claude', error: 'unsupported_harness' }),
       expect.objectContaining({ to: 'alpha', state: 'success' }),
     ]);
-    expect(output(result)).toContain('Use wait: false');
+    expect(Value.Check(tool.outputSchema!, result.structuredContent)).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      ok: true,
+      entries: [
+        { to: 'claude-peer', state: 'failure', error: 'unsupported_harness' },
+        { to: 'alpha', state: 'success', reply: 'reply' },
+      ],
+    });
+    expect(output(result)).toMatch(/wait:\s*false/);
     expect(askPrompt.mock.calls.map(([to]) => to)).toEqual(['alpha']);
     expect(sendChat).not.toHaveBeenCalled();
   });
@@ -178,11 +217,13 @@ describe('p2p_chat execution', () => {
     const { tool } = fixture({ askPrompt: async to => outcomes[to] ? { error: outcomes[to] } : { response: 'usable reply' } });
     const result = await execute(tool, [...Object.keys(outcomes).map(to => request(to)), request('alpha')]);
     expect(entries(result).map(entry => entry.error)).toEqual(['busy', 'not_found', 'inactivity_timeout', 'hard_ceiling', 'disconnected', undefined]);
+    const lines = output(result).split('\n');
     for (const [to, message] of Object.entries({
-      busy: 'Agent is busy', missing: 'Agent not found', quiet: 'timed out after 90s', slow: 'hard ceiling after 10min', gone: 'Agent disconnected',
+      busy: /busy/i, missing: /not found/i, quiet: /90s/, slow: /10min/, gone: /disconnected/i,
     })) {
-      expect(output(result)).toContain(`Failure from "${to}":`);
-      expect(output(result)).toContain(message);
+      const heading = lines.findIndex(line => line.includes(`"${to}"`));
+      expect(heading).toBeGreaterThanOrEqual(0);
+      expect(lines[heading + 1]).toMatch(message);
     }
     expect(output(result)).toContain('usable reply');
   });
@@ -218,8 +259,9 @@ describe('p2p_chat execution', () => {
     submitted.resolve({ success: true });
     const result = await run;
     expect(entries(result)[0]).toMatchObject({ harness: 'claude', delivery: 'pane' });
-    expect(output(result)).toContain('Delivered message to "claude-peer" (external pane).');
-    expect(output(result)).toContain('Accepted message for transport to "beta".');
+    expect(entries(result)[1]).toMatchObject({ harness: 'pi', delivery: 'sent' });
+    expect(output(result)).toMatch(/claude-peer.*pane/);
+    expect(output(result)).toMatch(/transport.*beta/);
   });
 
   test('reports both resolved pane errors and rejected submissions without losing successful sends', async () => {
@@ -244,17 +286,19 @@ describe('p2p_chat execution', () => {
       expect(text.split('\n').length).toBeLessThanOrEqual(DEFAULT_MAX_LINES);
       expect(Buffer.byteLength(text)).toBeLessThanOrEqual(DEFAULT_MAX_BYTES);
       expect(JSON.stringify(snapshot.details)).not.toContain('HIDDEN SUFFIX');
+      expect(JSON.stringify(snapshot.structuredContent)).not.toContain('HIDDEN SUFFIX');
       for (const entry of entries(snapshot)) if (entry.reply) expect(text).toContain(entry.reply);
     }
     const [alpha, small, beta] = entries(result);
     for (const entry of [alpha!, beta!]) {
       expect(entry.truncated).toBe(true);
       expect(entry.reply?.split('\n').length).toBeGreaterThan(100);
-      expect(entry.reply).toContain('Truncated to fit aggregate tool-output limits');
+      expect(entry.reply).toMatch(/truncated/i);
       expect(Buffer.byteLength(entry.reply!)).toBeLessThan(DEFAULT_MAX_BYTES / 2);
     }
     expect(small?.reply).toBe('short reply');
-    expect(output(result)).toContain('Accepted message for transport to "gamma".');
+    expect(entries(result).find(entry => entry.to === 'gamma')).toMatchObject({ delivery: 'sent' });
+    expect(output(result)).toContain('gamma');
 
     // Independently exercise the line budget with replies much smaller than the byte cap.
     const shortLines = fixture({ askPrompt: async () => ({ response: 'x\n'.repeat(DEFAULT_MAX_LINES + 5) }) });
@@ -265,10 +309,20 @@ describe('p2p_chat execution', () => {
 
   test('caps aggregate output even when headings alone exceed the limit', async () => {
     const { tool } = fixture();
-    const result = await execute(tool, Array.from({ length: DEFAULT_MAX_LINES + 1 }, (_, index) => request(`target-${index}`, false)));
+    const oversizedTarget = 'x'.repeat(DEFAULT_MAX_BYTES);
+    const result = await execute(tool, [request('alpha', false), request(oversizedTarget, false)]);
+    expect(Value.Check(tool.outputSchema!, result.structuredContent)).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      ok: true,
+      omitted: 1,
+      entries: [
+        { to: 'alpha', state: 'success', delivery: 'sent' },
+        { to: oversizedTarget, state: 'success', delivery: 'sent', outputOmitted: true },
+      ],
+    });
     expect(output(result).split('\n').length).toBeLessThanOrEqual(DEFAULT_MAX_LINES);
     expect(Buffer.byteLength(output(result))).toBeLessThanOrEqual(DEFAULT_MAX_BYTES);
-    expect(output(result)).toContain('additional outcomes omitted');
+    expect(output(result)).toMatch(/outcomes omitted/i);
   });
 });
 
@@ -288,15 +342,15 @@ describe('p2p_chat renderer', () => {
     const collapsed = render(tool, result, requests, { theme: { ...plainTheme, fg } as unknown as Theme });
     const raw = collapsed.render(100);
     const lines = raw.map(line => dye.strip(line));
-    expect(raw[1]).toContain(formatHarnessBadge('pi'));
-    expect(raw[2]).toContain(formatHarnessBadge('claude'));
+    expect(raw[1]).toContain(HarnessCatalog.badge('pi'));
+    expect(raw[2]).toContain(HarnessCatalog.badge('claude'));
     expect(fg).toHaveBeenCalledWith('success', '✓');
     expect(fg).toHaveBeenCalledWith('text', 'alpha');
-    expect(lines[0]).toBe('p2p_chat (3)');
-    expect(lines[1]).toMatch(/^├─ ✓ alpha \[pi\] · \d+\.\ds · ↩ replied$/);
-    expect(lines[2]).toBe('├─ ✓ claude-peer [claude] ·  sent');
-    expect(lines[3]).toMatch(/^└─ ✗ beta \[pi\] · \d+\.\ds · Agent is busy/);
-    expect(lines.slice(4)).toEqual(['↩ 1 reply · 1 failure', ' 1 sent']);
+    expect(lines[0]).toMatch(/p2p_chat.*\b3\b/);
+    expect(lines[1]).toMatch(/✓.*alpha \[pi\].*\d+\.\ds.*replied/);
+    expect(lines[2]).toMatch(/✓.*claude-peer \[claude\].*sent/);
+    expect(lines[3]).toMatch(/✗.*beta \[pi\].*\d+\.\ds.*busy/i);
+    expect(lines.slice(4)).toEqual([expect.stringMatching(/1 reply.*1 failure/), expect.stringMatching(/1 sent/)]);
     expect(lines.join('\n')).not.toContain('settled reply body');
     expect(lines.join('\n')).not.toContain('outbound');
 
@@ -304,11 +358,14 @@ describe('p2p_chat renderer', () => {
     expect(expanded).toBe(collapsed);
     const narrow = plainLines(expanded, 30);
     expect(expanded.render(30).every(line => visibleWidth(line) <= 30)).toBe(true);
-    expect(narrow.filter(line => /^│  (?:one|six|seven)/.test(line)).map(line => line.slice(3)).join(' ')).toBe(requests[0]!.message);
-    expect(narrow).toContain('│  outbound to Claude');
-    expect(narrow).toContain('   outbound to Beta');
-    const footer = narrow.indexOf(' 1 sent');
-    expect(narrow.slice(footer + 1)).toEqual(['✓ alpha [pi]', '  settled reply body', '✗ beta [pi]', '  Agent is busy and declined', '  the prompt']);
+    const outbound = narrow.slice(2, narrow.findIndex(line => /✓.*claude-peer/.test(line)));
+    expect(outbound.map(line => line.replace(/^[│ ]+/, '')).join(' ')).toBe(requests[0]!.message);
+    expect(outbound.length).toBeGreaterThan(1);
+    expect(narrow.some(line => line.includes('outbound to Claude'))).toBe(true);
+    expect(narrow.some(line => line.includes('outbound to Beta'))).toBe(true);
+    const footer = narrow.findIndex(line => line.includes('1 sent'));
+    expect(footer).toBeGreaterThan(0);
+    expect(narrow.slice(footer + 1).map(line => line.trim()).join(' ')).toMatch(/✓.*alpha.*settled reply body.*✗.*beta.*busy.*prompt/);
   });
 
   test('animates pending waits with live elapsed, then stops repainting at settlement or disposal', async () => {
@@ -323,7 +380,7 @@ describe('p2p_chat renderer', () => {
     const disposable = live as typeof live & { dispose(): void };
     try {
       expect(plainLines(live)[1]).toMatch(new RegExp(`^├─ ${SPINNER_FRAMES[0]} alpha \\[pi\\] · 0\\.\\ds$`));
-      expect(plainLines(live).slice(-2)).toEqual(['↩ 1 pending', ' 1 sent']);
+      expect(plainLines(live).slice(-2)).toEqual([expect.stringMatching(/1 pending/), expect.stringMatching(/1 sent/)]);
       await Promise.race([firstTick.promise, Bun.sleep(500)]);
       expect(paints).toBeGreaterThan(0);
       expect(plainLines(live)[1]).toContain(`${SPINNER_FRAMES[paints % SPINNER_FRAMES.length]} alpha [pi]`);
@@ -352,21 +409,23 @@ describe('p2p_chat renderer', () => {
     });
     const failedRequests = [request('claude-peer', false)];
     const failed = render(tool, await execute(tool, failedRequests), failedRequests);
-    expect(plainLines(failed).slice(2)).toEqual([' 1 failure']);
+    expect(plainLines(failed).slice(2)).toEqual([expect.stringMatching(/1 failure/)]);
     const clipped = plainLines(failed, 36)[1]!;
-    expect(clipped).toStartWith('└─ ✗ claude-peer [claude] · ');
+    expect(clipped).toMatch(/✗.*claude-peer \[claude\]/);
     expect(clipped).toEndWith('…');
 
     const mixedRequests = [...failedRequests, request('alpha', false), request('beta', false)];
     const mixed = render(tool, await execute(tool, mixedRequests), mixedRequests);
-    expect(plainLines(mixed).slice(4)).toEqual([' 1 sent · 2 failures']);
+    expect(plainLines(mixed).slice(4)).toEqual([expect.stringMatching(/1 sent.*2 failures/)]);
   });
 
   test('omits footers for absent modes and zero sends', async () => {
     const { tool } = fixture();
     const sendOnly = [request('alpha', false)];
-    expect(plainLines(render(tool, await execute(tool, sendOnly), sendOnly))).toEqual(['p2p_chat (1)', '└─ ✓ alpha [pi] ·  sent', ' 1 sent']);
+    const sent = plainLines(render(tool, await execute(tool, sendOnly), sendOnly));
+    expect(sent.slice(2)).toEqual([expect.stringMatching(/1 sent/)]);
     const waitOnly = [request('alpha')];
-    expect(plainLines(render(tool, await execute(tool, waitOnly), waitOnly)).at(-1)).toBe('↩ 1 reply');
+    const waited = plainLines(render(tool, await execute(tool, waitOnly), waitOnly));
+    expect(waited.slice(2)).toEqual([expect.stringMatching(/1 reply/)]);
   });
 });

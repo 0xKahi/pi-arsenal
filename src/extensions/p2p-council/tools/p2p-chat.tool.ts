@@ -1,47 +1,33 @@
-import { dye } from '@0xkahi/cli-dye';
-import type { AgentToolResult } from '@earendil-works/pi-agent-core';
-import {
-  DEFAULT_MAX_BYTES,
-  DEFAULT_MAX_LINES,
-  type ExtensionAPI,
-  type Theme,
-  type ToolDefinition,
-  truncateHead,
-} from '@earendil-works/pi-coding-agent';
-import { type Component, Container, truncateToWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui';
+import type { ExtensionAPI, ToolDefinition } from '@earendil-works/pi-coding-agent';
+import { Container } from '@earendil-works/pi-tui';
 import { Type } from 'typebox';
-import { SPINNER_INTERVAL_MS, STATUS_SYMBOLS, spinnerFrame, treeConnector, treeContinuation } from '../../../libs/tui-glyphs.ts';
-import { formatElapsed, formatHarnessBadge } from '../format.util.ts';
+import { BATCH_MAX_ITEMS, P2P_CHAT_TOOL_NAME } from '../constants.ts';
+import { HarnessCatalog } from '../harness-catalog.util.ts';
 import type { P2pCouncilState } from '../p2p-council-state.ts';
-import { notConnectedResult, type P2pStateSource, resolveState, textResult } from './tool-helpers.ts';
+import {
+  batchResult,
+  type ChatBatchDetails,
+  type ChatEntry,
+  type ChatRequest,
+  type ChatResult,
+  chatOutputSchema,
+  type EntryBase,
+} from './chat-batch-formatter.ts';
+import { ChatResultComponent } from './p2p-chat-result.component.ts';
+import { notConnectedResult, type P2pStateSource, resolveState, toolErrorResult } from './tool-helpers.ts';
 
-export const P2pChatToolName = 'p2p_chat';
-const SENT = '';
-const REPLIED = STATUS_SYMBOLS.replied;
-const TRUNCATION = '[Truncated to fit aggregate tool-output limits.]';
+export { ChatResultComponent } from './p2p-chat-result.component.ts';
 
-export const p2pChatSchema = Type.Object({
+const p2pChatSchema = Type.Object({
   requests: Type.Array(
     Type.Object({
       to: Type.String({ description: 'Target agent name (see p2p_ls)' }),
       message: Type.String({ description: 'Message or prompt to send' }),
       wait: Type.Boolean({ description: 'Wait for an idle Pi peer to reply; use false to send without waiting for a reply' }),
     }),
-    { minItems: 1, description: 'Ordered requests with one unique target per entry' },
+    { minItems: 1, maxItems: BATCH_MAX_ITEMS, description: 'Ordered requests with one unique target per entry' },
   ),
 });
-
-type ChatRequest = { to: string; message: string; wait: boolean };
-type EntryBase = { to: string; wait: boolean; harness: string; startedAt?: number; elapsedMs?: number };
-type ChatEntry = EntryBase &
-  (
-    | { state: 'pending' }
-    | { state: 'success'; reply: string; truncated?: boolean }
-    | { state: 'success'; delivery: 'sent' | 'pane' }
-    | { state: 'failure'; error: string; message: string }
-  );
-type ChatBatchDetails = { kind: 'batch'; entries: ChatEntry[]; omitted: number };
-type ChatResult = AgentToolResult<ChatBatchDetails | Record<string, unknown>>;
 
 export function registerP2pChatTool(pi: ExtensionAPI, state: P2pStateSource): void {
   pi.registerTool(createP2pChatTool(state));
@@ -49,7 +35,7 @@ export function registerP2pChatTool(pi: ExtensionAPI, state: P2pStateSource): vo
 
 export function createP2pChatTool(source: P2pStateSource): ToolDefinition<typeof p2pChatSchema, ChatResult['details']> {
   return {
-    name: P2pChatToolName,
+    name: P2P_CHAT_TOOL_NAME,
     label: 'p2p chat',
     description: 'Send messages to council peers concurrently, optionally waiting for replies from idle Pi peers.',
     promptSnippet: 'p2p_chat({requests: [{to, message, wait}]}): message council peers in parallel',
@@ -59,8 +45,12 @@ export function createP2pChatTool(source: P2pStateSource): ToolDefinition<typeof
       '`requests[].wait=true` requires an idle Pi peer; for external harnesses (e.g., claude, gemini), use `wait=false`.',
     ],
     parameters: p2pChatSchema,
+    outputSchema: chatOutputSchema,
     async execute(_toolCallId, { requests }, signal, onUpdate): Promise<ChatResult> {
-      if (!requests?.length) return textResult('p2p_chat requires at least one request. No messages were dispatched.', { error: 'empty_requests' });
+      if (!requests?.length) return toolErrorResult('p2p_chat requires at least one request. No messages were dispatched.', 'empty_requests');
+      if (requests.length > BATCH_MAX_ITEMS) {
+        return toolErrorResult(`p2p_chat supports at most ${BATCH_MAX_ITEMS} requests. No messages were dispatched.`, 'too_many_requests');
+      }
       const seen = new Set<string>();
       const duplicates = new Set<string>();
       for (const { to } of requests) {
@@ -69,22 +59,23 @@ export function createP2pChatTool(source: P2pStateSource): ToolDefinition<typeof
       }
       if (duplicates.size) {
         const targets = [...duplicates];
-        return textResult(`Duplicate p2p_chat targets: ${targets.map(name => JSON.stringify(name)).join(', ')}. No messages were dispatched.`, {
-          error: 'duplicate_target',
-          duplicateTargets: targets,
-        });
+        return toolErrorResult(
+          `Duplicate p2p_chat targets: ${targets.map(name => JSON.stringify(name)).join(', ')}. No messages were dispatched.`,
+          'duplicate_target',
+          { duplicateTargets: targets },
+        );
       }
 
       const state = resolveState(source);
       if (!state?.isConnected()) return notConnectedResult();
-      const harnesses = new Map(state.getRoster().map(({ identity }) => [identity.name, identity.harness]));
+      const identities = new Map(state.getRoster().map(({ identity }) => [identity.name, identity]));
       const startedAt = Date.now();
       const entries: ChatEntry[] = requests.map(({ to, wait }) => ({
         to,
         wait,
-        harness: harnesses.get(to) ?? 'pi',
+        harness: HarnessCatalog.harnessOf(identities.get(to)),
         state: 'pending',
-        startedAt: wait ? startedAt : undefined,
+        ...(wait ? { startedAt } : {}),
       }));
 
       // A connection can end before an external pane submission finishes. Don't wait for it or
@@ -197,206 +188,4 @@ function normalizeFailure(entry: EntryBase, error: string): ChatEntry {
   if (code === 'hard_ceiling') return failure(entry, code, `Prompt hit the hard ceiling after ${value ?? 'the configured limit'}`);
   if (code === 'disconnected') return failure(entry, code, 'Agent disconnected before replying');
   return failure(entry, entry.wait ? 'remote_error' : 'delivery_failed', error);
-}
-
-function heading(entry: ChatEntry): string {
-  const target = JSON.stringify(entry.to);
-  if (entry.state === 'pending') return `Pending: ${target}`;
-  if (entry.state === 'failure') return `Failure from ${target}:`;
-  if ('reply' in entry) return `Reply from ${target}:`;
-  return entry.delivery === 'pane' ? `Delivered message to ${target} (external pane).` : `Accepted message for transport to ${target}.`;
-}
-
-function body(entry: ChatEntry): string {
-  return entry.state === 'failure' ? entry.message : 'reply' in entry ? entry.reply : '';
-}
-
-function batchResult(rawEntries: ChatEntry[]): ChatResult {
-  const rows = rawEntries.map(entry => {
-    const title = heading(entry);
-    const text = body(entry);
-    return { entry, title, text, bytes: text ? Buffer.byteLength(text) + 1 : 0, lines: text ? text.split('\n').length : 0 };
-  });
-  const fullBytes = rows.reduce((sum, row) => sum + Buffer.byteLength(row.title) + row.bytes + 1, -1);
-  const fullLines = rows.reduce((sum, row) => sum + 1 + row.lines, 0);
-  let omitted = 0;
-  let entries: ChatEntry[];
-  if (fullBytes <= DEFAULT_MAX_BYTES && fullLines <= DEFAULT_MAX_LINES) {
-    entries = [...rawEntries];
-  } else {
-    let bytesLeft = DEFAULT_MAX_BYTES + 1; // Each row is charged a newline, including the first one.
-    let linesLeft = DEFAULT_MAX_LINES;
-    let count = 0;
-    // Reserve attribution and truncation markers before allocating space to any body.
-    for (const row of rows) {
-      const rowBytes = Buffer.byteLength(row.title) + 1 + (row.text ? Buffer.byteLength(TRUNCATION) + 1 : 0);
-      const rowLines = row.text ? 2 : 1;
-      const remaining = rows.length - count - 1;
-      const reserve = remaining ? Buffer.byteLength(omissionNotice(remaining)) + 1 : 0;
-      if (bytesLeft - rowBytes < reserve || linesLeft - rowLines < (remaining ? 1 : 0)) break;
-      bytesLeft -= rowBytes;
-      linesLeft -= rowLines;
-      count++;
-    }
-    const visible = rows.slice(0, count);
-    omitted = rows.length - count;
-    if (omitted) {
-      bytesLeft -= Buffer.byteLength(omissionNotice(omitted)) + 1;
-      linesLeft--;
-    }
-    const bytes = fairShares(
-      visible.map(row => row.bytes),
-      bytesLeft,
-    );
-    const lines = fairShares(
-      visible.map(row => row.lines),
-      linesLeft,
-    );
-    entries = visible.map(({ entry, text }, index) => {
-      if (!text) return entry;
-      const clipped = truncateHead(text, { maxBytes: Math.max(0, (bytes[index] ?? 0) - 1), maxLines: lines[index] ?? 0 });
-      if (!clipped.truncated) return entry;
-      const bounded = clipped.content ? `${clipped.content}\n${TRUNCATION}` : TRUNCATION;
-      if (entry.state === 'failure') return { ...entry, message: bounded };
-      return 'reply' in entry ? { ...entry, reply: bounded, truncated: true } : entry;
-    });
-  }
-  const blocks = entries.map(entry => (body(entry) ? `${heading(entry)}\n${body(entry)}` : heading(entry)));
-  if (omitted) blocks.push(omissionNotice(omitted));
-  return { content: [{ type: 'text', text: blocks.join('\n') }], details: { kind: 'batch', entries, omitted } };
-}
-
-function omissionNotice(count: number): string {
-  return `[Truncated: ${count} additional outcomes omitted to fit aggregate tool-output limits.]`;
-}
-
-/** Redistribute spare capacity from short bodies to the remaining bodies. */
-function fairShares(needs: number[], budget: number): number[] {
-  const shares = needs.map(() => 0);
-  let active = needs.map((need, index) => ({ need, index }));
-  while (active.length && budget > 0) {
-    const share = Math.max(1, Math.floor(budget / active.length));
-    active = active.filter(({ need, index }) => {
-      const allocated = shares[index] ?? 0;
-      const grant = Math.min(need - allocated, share, budget);
-      shares[index] = allocated + grant;
-      budget -= grant;
-      return allocated + grant < need;
-    });
-  }
-  return shares;
-}
-
-export class ChatResultComponent implements Component {
-  private entries?: ChatEntry[];
-  private omitted = 0;
-  private requests: ChatRequest[] = [];
-  private expanded = false;
-  private error?: string;
-  private frame = 0;
-  private timer?: ReturnType<typeof setInterval>;
-
-  public constructor(
-    private readonly theme: Pick<Theme, 'fg' | 'bold'>,
-    private readonly requestRender: () => void,
-  ) {}
-
-  public update(details: ChatBatchDetails | undefined, requests: ChatRequest[], expanded: boolean, isPartial: boolean, error?: string): void {
-    this.entries = details?.entries;
-    this.omitted = details?.omitted ?? 0;
-    this.requests = requests;
-    this.expanded = expanded;
-    this.error = error;
-    if (!isPartial || !this.entries?.some(entry => entry.wait && entry.state === 'pending')) {
-      this.dispose();
-    } else if (!this.timer) {
-      this.timer = setInterval(() => {
-        this.frame++;
-        this.requestRender();
-      }, SPINNER_INTERVAL_MS);
-      this.timer.unref?.();
-    }
-  }
-
-  public render(width: number): string[] {
-    const safeWidth = Math.max(1, width);
-    const { theme, omitted, entries = [] } = this;
-    const total = (this.entries?.length ?? this.requests.length) + omitted;
-    const lines: string[] = [];
-    const push = (line: string) => lines.push(truncateToWidth(line, safeWidth, '…'));
-    const wrap = (text: string, prefix: string, color: 'dim' | 'muted' | 'error') => {
-      const indent = safeWidth > prefix.length ? prefix : '';
-      for (const line of wrapTextWithAnsi(dye.strip(text), safeWidth - indent.length)) {
-        push(theme.fg('dim', indent) + theme.fg(color, line));
-      }
-    };
-    push(`${theme.fg('toolTitle', theme.bold(P2pChatToolName))} ${theme.fg('syntaxNumber', `(${total})`)}`);
-    if (this.error) wrap(`${STATUS_SYMBOLS.failure} ${this.error}`, '', 'error');
-    let replies = 0;
-    let waitFailures = 0;
-    let pending = 0;
-    let sent = 0;
-    let sentFailures = 0;
-    for (const [index, entry] of entries.entries()) {
-      const last = index === entries.length - 1 && omitted === 0;
-      const elapsed = entry.elapsedMs ?? (entry.state === 'pending' && entry.startedAt !== undefined ? Date.now() - entry.startedAt : undefined);
-      const status: string[] = [];
-      if (elapsed !== undefined) status.push(formatElapsed(elapsed));
-      if (entry.state === 'failure') {
-        if (entry.wait) waitFailures++;
-        else sentFailures++;
-        status.push(singleLine(entry.message));
-      } else if (entry.state === 'success') {
-        if (entry.wait) {
-          replies++;
-          status.push(`${REPLIED} replied`);
-        } else {
-          sent++;
-          status.push(`${SENT} sent`);
-        }
-      } else if (entry.wait) {
-        pending++;
-      }
-      push(
-        theme.fg('dim', treeConnector(last)) +
-          this.label(entry) +
-          (status.length ? theme.fg(entry.state === 'failure' ? 'error' : 'muted', ` · ${status.join(' · ')}`) : ''),
-      );
-      if (this.expanded) wrap(this.requests[index]?.message ?? '', treeContinuation(last), 'dim');
-    }
-    if (omitted) push(theme.fg('dim', `${treeConnector(true)}${omissionNotice(omitted)}`));
-    const counts = [
-      replies && `${replies} ${replies === 1 ? 'reply' : 'replies'}`,
-      waitFailures && `${waitFailures} ${waitFailures === 1 ? 'failure' : 'failures'}`,
-      pending && `${pending} pending`,
-    ].filter(Boolean);
-    if (counts.length) push(theme.fg('success', `${REPLIED} `) + theme.fg('muted', counts.join(' · ')));
-    const sendCounts = [sent && `${sent} sent`, sentFailures && `${sentFailures} ${sentFailures === 1 ? 'failure' : 'failures'}`].filter(Boolean);
-    if (sendCounts.length) push(theme.fg(sent ? 'success' : 'error', `${SENT} `) + theme.fg('muted', sendCounts.join(' · ')));
-    if (this.expanded) {
-      for (const entry of entries) {
-        if (entry.state !== 'failure' && !('reply' in entry)) continue;
-        push(this.label(entry));
-        wrap(body(entry), '  ', entry.state === 'failure' ? 'error' : 'muted');
-      }
-    }
-    return lines;
-  }
-
-  public invalidate(): void {}
-
-  public dispose(): void {
-    if (this.timer) clearInterval(this.timer);
-    this.timer = undefined;
-  }
-
-  private label(entry: ChatEntry): string {
-    const color = entry.state === 'pending' ? 'accent' : entry.state === 'success' ? 'success' : 'error';
-    const icon = entry.state === 'pending' ? spinnerFrame(this.frame) : STATUS_SYMBOLS[entry.state];
-    return `${this.theme.fg(color, icon)} ${this.theme.fg('text', singleLine(entry.to))} ${formatHarnessBadge(entry.harness)}`;
-  }
-}
-
-function singleLine(text: string): string {
-  return dye.strip(text).replace(/[\r\n\t]+/g, ' ');
 }
