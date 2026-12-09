@@ -1,3 +1,4 @@
 {
-  "packages": ["../", { "source": "npm:@0xkahi/pi-arsenal", "extensions": [], "skills": [], "prompts": [] }]
+  "packages": ["../", { "source": "npm:@0xkahi/pi-arsenal", "extensions": [], "skills": [], "prompts": [] }],
+  "skills": ["~/.jojo/skills/changeset-packages/"]
 }
