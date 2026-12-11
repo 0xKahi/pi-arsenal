@@ -6,7 +6,7 @@
       "name": "@0xkahi/pi-arsenal",
       "dependencies": {
         "@0xkahi/cli-dye": "^1.1.0",
-        "@0xkahi/pi-vim-keys": "^2.0.1",
+        "@0xkahi/pi-vim-keys": "^2.1.1",
         "ws": "^8.18.0",
         "yaml": "^2.5.1",
         "zod": "^4.4.3",
@@ -35,7 +35,7 @@
   "packages": {
     "@0xkahi/cli-dye": ["@0xkahi/cli-dye@1.1.0", "", {}, "sha512-bX8TRF7/ZbBMe7cUt1/Tj5tqKsuJYyMJMEQrRsaRyZ5JX0K2Y2oPZ/DR3hp9hmxZJbcgQQik1DDIaz1x0LNWxQ=="],
 
-    "@0xkahi/pi-vim-keys": ["@0xkahi/pi-vim-keys@2.0.1", "", { "dependencies": { "zod": "^4.4.3" }, "peerDependencies": { "@earendil-works/pi-ai": "*", "@earendil-works/pi-coding-agent": "*", "@earendil-works/pi-tui": "*" } }, "sha512-ZZM2CbxPamPSpYjCfETU+IttWqM6FWbYTwsJ/eytVlidYtgg0qp1kelqp6vxS56CIXsq/u4T6LOmgTPWzL3ANQ=="],
+    "@0xkahi/pi-vim-keys": ["@0xkahi/pi-vim-keys@2.1.1", "", { "dependencies": { "zod": "^4.4.3" }, "peerDependencies": { "@earendil-works/pi-ai": "*", "@earendil-works/pi-coding-agent": "*", "@earendil-works/pi-tui": "*" } }, "sha512-mPfdqzRXfN28RDCw6CTNvkwQDCYKNMFJefWEbBWz4PhQclmeNRRWUMivtyW19z4TlyXLMk+XM1ehETZ8ArWLxA=="],
 
     "@anthropic-ai/sdk": ["@anthropic-ai/sdk@0.129.0", "", { "dependencies": { "json-schema-to-ts": "^3.1.1", "standardwebhooks": "^1.0.0" }, "peerDependencies": { "zod": "^3.25.0 || ^4.0.0" }, "optionalPeers": ["zod"], "bin": { "anthropic-ai-sdk": "bin/cli" } }, "sha512-MH7LB20kNpGLUpPTe2OG5XvL/KhX8HUO9XyBaFjgFk6TLS4Xjt0VPIuMKywe7POKKPslX+QxSlVok9e+8kG5Nw=="],
 
