@@ -52,8 +52,10 @@ export class SetupTab implements ModalTab {
       '',
       title(`${HarnessCatalog.label('pi')} variants`),
       line(`default${piModel}${piReasoning}`),
-      ...Object.entries(config.variants.pi).map(([name, { provider, modelId, reasoning }]) =>
-        line(`${name}: ${provider}/${modelId}${reasoning === undefined ? '' : ` (reasoning: ${reasoning})`}`),
+      ...Object.entries(config.variants.pi).map(([name, { provider, modelId, reasoning, multiversePreset }]) =>
+        line(
+          `${name}: ${provider}/${modelId}${reasoning === undefined ? '' : ` (reasoning: ${reasoning})`}${multiversePreset === undefined ? '' : ` · multiversePreset: ${multiversePreset}`}`,
+        ),
       ),
       '',
       title(`${HarnessCatalog.label('claude')} variants`),

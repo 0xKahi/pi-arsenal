@@ -112,6 +112,26 @@ describe('SetupTab', () => {
     }
   });
 
+  test('distinguishes named and explicit baseline selectors from omission', () => {
+    const tab = new SetupTab(theme, {
+      config: P2pCouncilConfigSchema.parse({
+        variants: { pi: {
+          named: { provider: 'test', modelId: 'model', reasoning: 'high', multiversePreset: 'member-only' },
+          baseline: { provider: 'test', modelId: 'model', multiversePreset: 'default' },
+          omitted: { provider: 'test', modelId: 'model' },
+        } },
+      }),
+      detectedMux: undefined,
+      defaults: {},
+    });
+    expect(variantRows(tab.render(160), 'pi')).toEqual([
+      'default',
+      'named: test/model (reasoning: high) · multiversePreset: member-only',
+      'baseline: test/model · multiversePreset: default',
+      'omitted: test/model',
+    ]);
+  });
+
   test('fits the requested dimensions and does not react to input', () => {
     const tab = new SetupTab(miniVimTestTheme, { config, detectedMux: undefined, defaults: {} });
     const lines = tab.render(20, 3);

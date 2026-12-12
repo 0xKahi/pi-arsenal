@@ -48,6 +48,7 @@ function makeHost(cwd: string, mode: ExtensionContext['mode'] = 'tui') {
       },
     },
     registerMessageRenderer: () => {},
+    registerFlag: () => {},
     registerTool: () => {},
     getActiveTools: () => [],
     setActiveTools: () => {},

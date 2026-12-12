@@ -67,3 +67,18 @@ After activation, if a later session starts with `p2p_council` disabled, all han
 #### Scenario: Reload applies disabled configuration
 - **WHEN** a connected runtime is replaced and the replacement runtime loads with `p2p_council.enabled: false`
 - **THEN** the preserved connection is closed deliberately during replacement and no ghost process-scoped service remains
+
+### Requirement: Pi variant preset configuration
+Runtime validation and the published configuration schema SHALL support optional nonblank string `p2p_council.variants.pi.<name>.multiversePreset` while retaining required provider and modelId, optional reasoning, and whole-variant replacement. Validation SHALL NOT require a matching preset on the host.
+
+#### Scenario: Name resolved elsewhere
+- **WHEN** a valid Pi variant supplies a preset known only in the member workspace or the literal `default`
+- **THEN** validation accepts and preserves the selector
+
+#### Scenario: Invalid selector
+- **WHEN** a Pi variant specifies a non-string, empty or whitespace-only selector
+- **THEN** validation identifies the invalid field
+
+#### Scenario: Trusted replacement omits selector
+- **WHEN** a trusted project replaces a global Pi variant with one omitting multiversePreset
+- **THEN** the replacement does not inherit the global selector

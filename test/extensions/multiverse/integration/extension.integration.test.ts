@@ -84,6 +84,8 @@ describe('Multiverse activation against real session files', () => {
       registerCommand: (_name: string, spec: { handler: typeof command }) => {
         command = spec.handler;
       },
+      registerFlag: () => {},
+      getFlag: () => undefined,
       registerTool: (tool: typeof spawnTool) => {
         spawnTool = tool;
       },

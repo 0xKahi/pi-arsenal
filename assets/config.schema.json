@@ -122,6 +122,10 @@
                       "high",
                       "xhigh"
                     ]
+                  },
+                  "multiversePreset": {
+                    "type": "string",
+                    "pattern": "\\S"
                   }
                 },
                 "required": [

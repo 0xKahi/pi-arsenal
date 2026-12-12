@@ -35,6 +35,8 @@ const setup = () => {
     on: (eventName: string, handler: SessionStartHandler) => {
       if (eventName === 'session_start') handlers.push(handler);
     },
+    registerFlag: () => {},
+    getFlag: () => undefined,
     registerTool: () => {},
     registerCommand: () => {},
     getActiveTools: () => [],

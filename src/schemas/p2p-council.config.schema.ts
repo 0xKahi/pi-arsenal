@@ -8,6 +8,7 @@ export const PiVariantSchema = z.object({
   provider: z.string().min(1),
   modelId: z.string().min(1),
   reasoning: ReasoningLevelSchema.exclude(['max']).optional(),
+  multiversePreset: z.string().regex(/\S/, 'Must contain a non-whitespace character').optional(),
 });
 
 export type PiVariant = z.infer<typeof PiVariantSchema>;

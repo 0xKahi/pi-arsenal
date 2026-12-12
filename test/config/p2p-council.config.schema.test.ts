@@ -1,7 +1,19 @@
 import { describe, expect, it } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import { type P2pCouncilConfigPartial, P2pCouncilConfigPartialSchema, P2pCouncilConfigSchema } from '../../src/schemas/p2p-council.config.schema.ts';
 
 describe('P2P Council configuration schema', () => {
+  it('accepts the documented Pi variants and preserves selector omission', () => {
+    const docs = readFileSync(new URL('../../docs/p2p-council.md', import.meta.url), 'utf8');
+    const example = docs.match(/```json\n([\s\S]*?)\n```/)?.[1];
+    expect(example).toBeDefined();
+    const input = JSON.parse(example!);
+    const variants = P2pCouncilConfigSchema.parse(input.p2p_council).variants.pi;
+    expect(variants.reviewer?.multiversePreset).toBe('review-team');
+    expect(variants.baseline?.multiversePreset).toBe('default');
+    expect(variants.inherited).not.toHaveProperty('multiversePreset');
+  });
+
   it('defaults to no external harnesses and empty variant maps', () => {
     expect(P2pCouncilConfigSchema.parse({})).toEqual({
       enabled: false,
@@ -44,6 +56,21 @@ describe('P2P Council configuration schema', () => {
 
     expect(P2pCouncilConfigPartialSchema.parse(input)).toEqual(input);
     expect(P2pCouncilConfigSchema.parse(input)).toEqual({ enabled: false, layout: 'inline', ...input });
+  });
+
+  it.each(['member-only', 'default', '@lineup', '--lineup', ' lineup '])('preserves nonblank Pi preset selector %p without host lookup', multiversePreset => {
+    const variant = { provider: 'test', modelId: 'model', multiversePreset };
+    for (const schema of [P2pCouncilConfigSchema, P2pCouncilConfigPartialSchema]) {
+      expect(schema.parse({ variants: { pi: { selected: variant } } }).variants?.pi?.selected).toEqual(variant);
+    }
+  });
+
+  it.each(['', ' \t\n', 1, false, null, {}, []].map(value => [value]))('rejects invalid Pi preset selector %p at its field', multiversePreset => {
+    for (const schema of [P2pCouncilConfigSchema, P2pCouncilConfigPartialSchema]) {
+      const result = schema.safeParse({ variants: { pi: { selected: { provider: 'test', modelId: 'model', multiversePreset } } } });
+      expect(result.success).toBe(false);
+      expect(result.error?.issues[0]?.path).toEqual(['variants', 'pi', 'selected', 'multiversePreset']);
+    }
   });
 
   it.each([

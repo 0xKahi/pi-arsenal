@@ -37,6 +37,8 @@ const setup = (initialEntries: SessionEntry[] = [], persona: 'default' | 'megami
     on: (eventName: string, handler: (event: never, ctx: ExtensionContext) => unknown) => {
       handlers.set(eventName, [...(handlers.get(eventName) ?? []), handler]);
     },
+    registerFlag: () => {},
+    getFlag: () => undefined,
     registerTool: (tool: ToolDefinition<never, never>) => tools.push(tool),
     registerCommand: () => {},
     registerCustomEntryRenderer: (customType: string) => renderers.push(customType),

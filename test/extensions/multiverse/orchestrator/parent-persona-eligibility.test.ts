@@ -23,6 +23,8 @@ const setup = (enabled: boolean, enabledRoster = true) => {
       eventHandlers.push(handler);
       handlers.set(eventName, eventHandlers);
     },
+    registerFlag: () => {},
+    getFlag: () => undefined,
     registerTool: () => {},
     registerCommand: () => {},
     setActiveTools: () => {},

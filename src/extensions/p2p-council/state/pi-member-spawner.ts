@@ -108,6 +108,7 @@ export class PiMemberSpawner {
       if (variantConfig) {
         command.push('--provider', variantConfig.provider, '--model', variantConfig.modelId);
         if (variantConfig.reasoning) command.push('--thinking', variantConfig.reasoning);
+        if (variantConfig.multiversePreset !== undefined) command.push(`--multiversePreset=${variantConfig.multiversePreset}`);
       }
       const splitError = await this.enqueueSpawn(undefined, async () => {
         const beforeTarget = inactive();
