@@ -443,6 +443,8 @@ describe('Multiverse modal', () => {
       registerCommand: (_name: string, { handler }: { handler: typeof command }) => {
         command = handler;
       },
+      registerFlag: () => {},
+      getFlag: () => undefined,
       registerTool: () => undefined,
       getAllTools: () => ['read', 'spawn'].map(name => ({ name })),
       getActiveTools: () => activeTools,

@@ -121,7 +121,7 @@ describe('ConfigLoader', () => {
 
   it('merges trusted project variant maps and replaces entries with the same name', () => {
     const globalVariants = {
-      pi: { fast: { provider: 'openai', modelId: 'fast' }, shared: { provider: 'openai', modelId: 'old', reasoning: 'low' } },
+      pi: { fast: { provider: 'openai', modelId: 'fast', multiversePreset: 'member-only' }, shared: { provider: 'openai', modelId: 'old', reasoning: 'low', multiversePreset: 'global-lineup' } },
       claude: { fast: { effort: 'low' }, shared: { model: 'old', effort: 'high' } },
       gemini: { fast: { effort: 'low' }, shared: { model: 'old', effort: 'high' } },
     } as const;

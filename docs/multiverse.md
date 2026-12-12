@@ -127,7 +127,7 @@ In the example above, `smart` gives `fixer` only `"reasoning": "high"`. The fixe
 
 ### Parent action (`megamind`)
 
-The reserved entry `megamind` in a named preset is ordinary model settings (`provider`, `modelId`, `reasoning`, all optional) that also describes the **parent** session, the live Pi session running the orchestrator, in either persona. It is applied on an explicit confirmation of that named preset in the picker (`Enter`), and once automatically when a fresh parent session starts on a `defaultPreset` that names it:
+The reserved entry `megamind` in a named preset is ordinary model settings (`provider`, `modelId`, `reasoning`, all optional) that also describes the **parent** session, the live Pi session running the orchestrator, in either persona. It is applied on an explicit confirmation of that named preset in the picker (`Enter`), and once automatically when a fresh parent session selects it through `--multiversePreset` or `defaultPreset`, unless Pi received an explicit `--model`:
 
 - A missing `provider` or `modelId` takes the parent's current value, so `{ "modelId": "x" }` keeps the current provider. Omitted `reasoning` keeps the current level, as far as the new model supports it; a level the model cannot support is clamped by Pi.
 - Order: the model is looked up in the host model registry and switched first, then reasoning is set. A `reasoning`-only entry changes only the thinking level, with no model lookup or switch.
@@ -138,13 +138,42 @@ The reserved entry `megamind` in a named preset is ordinary model settings (`pro
 - Manual host model changes (Pi's own model picker or `/model`) are independent of presets: they change the model and reasoning of the next parent turn, and are never reverted or reapplied by a later reload or reopen.
 - Children spawned afterward that leave fields unset inherit the new parent model and reasoning. An explicitly configured child, such as `fixer` with its own `modelId`, keeps ordinary resolution. A child agent literally named `megamind` is also configured by this same entry through ordinary child resolution, so confirmation sets both the parent and that child.
 
-Example with the `smart` preset above: confirming `smart` in a parent switches the parent to `claude-opus-4-5` (current provider) at `high` reasoning, selects the lineup, and a later `fixer` spawn that has no model of its own runs on `claude-opus-4-5` with `high` reasoning. Setting `defaultPreset` to `smart` does the same once when a fresh parent session starts; existing sessions keep their recorded selection and parent model.
+Example with the `smart` preset above: confirming `smart` in a parent switches the parent to `claude-opus-4-5` (current provider) at `high` reasoning, selects the lineup, and a later `fixer` spawn that has no model of its own runs on `claude-opus-4-5` with `high` reasoning. Setting `defaultPreset` to `smart` does the same once when a fresh parent session starts without an explicit `--model`; existing sessions keep their recorded selection and parent model.
+
+### CLI precedence
+
+`--multiversePreset <name>` is a string flag recognized even when Multiverse is disabled. For each fresh enabled parent, including `/new` in the same process, the selector is resolved against that session's current configuration. It selects the child lineup independently of permission to change the host model.
+
+| Session / arguments | Effective lineup | Automatic parent action |
+| --- | --- | --- |
+| Fresh, selector omitted | Valid `defaultPreset`, else built-in baseline | Selected preset's `megamind`, if present |
+| Fresh, `--multiversePreset smart` | Configured `smart` | Selected preset's `megamind`, if present |
+| Fresh, `--multiversePreset default` | Built-in baseline, even with a configured preset named `default` | None |
+| Fresh, blank or unknown selector | Built-in baseline, with warning (not `defaultPreset`) | None |
+| Fresh, explicit `--model`, with or without selector | Same lineup rules above | None, including no reasoning changes |
+| Fresh, only `--models` | Same lineup rules above | Normal automatic action |
+| Existing / resume / reload / fork | Saved selection, or legacy configuration fallback | None; selector ignored |
+| Child or disabled Multiverse | Selector ignored | None; no selection record |
+
+Examples using the `smart` preset above:
+
+```sh
+pi --multiversePreset smart                          # smart lineup and parent action
+pi --model anthropic/claude-sonnet-4-5:low --multiversePreset smart
+# smart lineup; Pi's explicit host model and reasoning survive startup and /new
+pi --model anthropic/claude-sonnet-4-5 --thinking low --multiversePreset smart
+# same protection, including the explicit thinking level
+pi --multiversePreset default                        # baseline, not a named default
+pi --models 'anthropic/*' --multiversePreset smart    # scoped models do not suppress the action
+```
+
+Positional text containing `--model` is not an explicit model option. Pi handles missing flag values. Blank and unknown selector strings warn once per fresh session and record the baseline. Literal `default` is reserved only in the CLI selector: `defaultPreset: "default"` and the picker can still select a configured preset named `default`. Every fresh parent records exactly one effective initial selection, even if its automatic action fails or is suppressed. Manual picker confirmation remains independent and can apply the parent action despite CLI flags; a later `/new` resolves the process's original flags again. This is startup precedence, not a continuous model lock, and standalone `--thinking` precedence is unchanged.
 
 ### Selection is session-persistent
 
 The effective selection is recorded in the parent session and restored on reopen:
 
-- A fresh parent session starts on `defaultPreset` when it names an existing preset, otherwise on the built-in default, and records that selection (the built-in default is recorded distinctly from a configured preset named `default`).
+- A fresh parent session uses the CLI selector when supplied, otherwise `defaultPreset` when it names an existing preset, otherwise the built-in default, and records that selection (the built-in default is recorded distinctly from a configured preset named `default`).
 - Each successful explicit switch appends a new record. Failed or cancelled confirmations record nothing.
 - Starting, resuming, forking, switching to a session, or reloading restores the latest well-formed record, regardless of conversation branch; malformed or unsupported-version records are ignored. Changing `defaultPreset` later does not affect a session that has a record.
 - A session with no record (for example, created before persistence) initializes from configuration without writing a record.
@@ -162,7 +191,7 @@ Each `spawn` call captures the active preset and the composed per-agent settings
 
 ### Requested versus runtime model
 
-The picker shows configured intent, not a guarantee. It performs no authentication or availability probe. This applies to child rows; the parent action is different and is checked only when it runs: on confirmation, or once when a fresh parent session initializes from `defaultPreset`. At run time the effective configured child model is tried first and the parent model remains the fallback, so an unavailable or unauthenticated preset model falls back to the parent model — a preset does not add a retry of the underlying subagent model. Likewise the reasoning shown is the *requested* level; runtime clamps it to what the model actually chosen supports. Because fields are inherited individually, a partial override can produce a provider/model pair that does not exist; the parent fallback covers it.
+The picker shows configured intent, not a guarantee. It performs no authentication or availability probe. This applies to child rows; the parent action is different and is checked only when it runs: on confirmation, or once when a fresh parent session initializes from its CLI/configured preset without an explicit `--model`. At run time the effective configured child model is tried first and the parent model remains the fallback, so an unavailable or unauthenticated preset model falls back to the parent model — a preset does not add a retry of the underlying subagent model. Likewise the reasoning shown is the *requested* level; runtime clamps it to what the model actually chosen supports. Because fields are inherited individually, a partial override can produce a provider/model pair that does not exist; the parent fallback covers it.
 
 ## Durable children
 

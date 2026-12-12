@@ -1,4 +1,4 @@
-import type { ExtensionAPI, ExtensionContext, Skill } from '@earendil-works/pi-coding-agent';
+import { type ExtensionAPI, type ExtensionContext, parseArgs, type Skill } from '@earendil-works/pi-coding-agent';
 import type { ConfigProvider } from '../../config/config-loader.ts';
 import type { ModelConfig, ReasoningLevel } from '../../schemas/shared-config.schema.ts';
 import { DebugLoggerUtil } from '../../utils/debug-logger.util.ts';
@@ -27,6 +27,8 @@ const CODEMODE_TOOL_NAME = 'codemode';
 
 export interface MultiverseDependencies {
   config: ConfigProvider;
+  /** CLI arguments without the executable/script prefix; defaults to the current process. */
+  argv?: string[];
   agentDir?: string;
   roleState?: SessionRoleState;
   parentAgentState?: ParentAgentState;
@@ -52,6 +54,10 @@ interface MultiverseRuntime {
 }
 
 export function registerMultiverse(pi: ExtensionAPI, dependencies: MultiverseDependencies): MultiverseActivation {
+  pi.registerFlag('multiversePreset', {
+    type: 'string',
+    description: 'Multiverse preset for each fresh parent (default selects the built-in baseline)',
+  });
   const roleState = dependencies.roleState ?? new SessionRoleState();
   const parentAgentState = dependencies.parentAgentState ?? new ParentAgentState();
   const repository = dependencies.repository ?? new ChildSessionRepository();
@@ -251,8 +257,22 @@ function activateMultiverse(
     const restored = restorePresetSelection(entries);
     runtime.modelResolver.reset(settings, restored);
     if (!restored && isFreshSession(reason, entries)) {
+      const selector = pi.getFlag('multiversePreset');
+      if (typeof selector === 'string') {
+        if (selector === 'default') runtime.modelResolver.select({ kind: 'baseline' });
+        else if (selector.trim() && Object.hasOwn(settings.presets ?? {}, selector)) {
+          runtime.modelResolver.select({ kind: 'named', name: selector });
+        } else {
+          ctx.ui.notify(`multiverse: unknown or blank preset ${JSON.stringify(selector)}; using built-in default.`, 'warning');
+          runtime.modelResolver.select({ kind: 'baseline' });
+        }
+      }
       const selection = runtime.modelResolver.currentSelection();
-      await applyParentAction(ctx, runtime.modelResolver.presetOverride('megamind', selection));
+      // Pi reuses CLI options across runtime replacements, including /new. Suppress the entire
+      // automatic action (reasoning too), not manual confirmation or the selected child lineup.
+      if (parseArgs(dependencies.argv ?? process.argv.slice(2)).model === undefined) {
+        await applyParentAction(ctx, runtime.modelResolver.presetOverride('megamind', selection));
+      }
       recordSelection(selection);
     }
   };

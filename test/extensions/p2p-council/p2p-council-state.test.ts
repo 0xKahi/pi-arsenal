@@ -7,11 +7,13 @@ import { dirname, join } from 'node:path';
 import { WebSocket, WebSocketServer } from 'ws';
 import { FLUSH_DELAY_MS, PROMPT_INACTIVITY_MS } from '../../../src/extensions/p2p-council/constants.ts';
 import { getGeminiMcpBridgePath } from '../../../src/extensions/p2p-council/gemini-agy.util.ts';
+import { getGeminiPiDocsPath, renderGeminiPiDocs } from '../../../src/extensions/p2p-council/gemini-pi-docs.ts';
 import { P2pCouncilState, type P2pCouncilStateDeps } from '../../../src/extensions/p2p-council/p2p-council-state.ts';
 import { CouncilRegistry, type CouncilRegistryEntry, councilUrl, listLiveCouncils } from '../../../src/extensions/p2p-council/registry.util.ts';
 import type { ManageAddMemberSpec } from '../../../src/extensions/p2p-council/protocol.types.ts';
 import { type DetectedMux, TerminalMux } from '../../../src/extensions/p2p-council/terminal-mux.ts';
 import { createP2pChatTool } from '../../../src/extensions/p2p-council/tools/p2p-chat.tool.ts';
+import { renderPiDocs } from '../../../src/extensions/p2p-council/state/pi-docs.ts';
 import { P2pCouncilConfigSchema } from '../../../src/schemas/p2p-council.config.schema.ts';
 import { PathUtil } from '../../../src/utils/path.util.ts';
 import { waitFor } from './test-support.ts';
@@ -1114,6 +1116,15 @@ describe('P2pCouncilState', () => {
       '--allowedTools', 'mcp__p2p-council__*', '--append-system-prompt', expect.any(String),
     ]);
     const prompt = first?.command.at(-1);
+    expect(first?.command.filter(arg => arg === '--append-system-prompt')).toHaveLength(1);
+    expect(prompt?.split(renderPiDocs())).toHaveLength(2);
+    expect(prompt).toBe([
+      'You are member "worker-2" of the council "claude-council".',
+      'Your role: review patches',
+      'Use mcp__p2p-council__p2p_ls to list council members and mcp__p2p-council__p2p_chat({ requests: [{ to, message }] }) to message or reply to them.',
+      '',
+      renderPiDocs(),
+    ].join('\n'));
     for (const text of ['claude-council', 'worker-2', 'review patches', 'mcp__p2p-council__p2p_ls', 'mcp__p2p-council__p2p_chat']) {
       expect(prompt).toContain(text);
     }
@@ -1549,6 +1560,7 @@ describe('P2pCouncilState', () => {
       expect(existsSync(configPathForSplit())).toBe(false);
       expect(existsSync(settingsPath)).toBe(false);
       expectBridgeRegistered();
+      expect(readFileSync(getGeminiPiDocsPath(homeDir), 'utf8')).toBe(renderGeminiPiDocs(renderPiDocs()));
     }
 
     test('spawns agy with the variant, scoped private MCP settings, and an interactive prompt, then waits for MCP', async () => {
@@ -1583,6 +1595,10 @@ describe('P2pCouncilState', () => {
       expect(readFileSync(globalSettingsPath, 'utf8')).toBe(globalSettings);
 
       const split = mux.splitPane.mock.calls[0]?.[0];
+      expect(getGeminiPiDocsPath(homeDir)).toBe(join(homeDir, '.gemini/config/skills/pi-docs/SKILL.md'));
+      expect(existsSync(join(homeDir, '.gemini/config/rules'))).toBe(false);
+      expect(readFileSync(getGeminiPiDocsPath(homeDir), 'utf8')).toBe(renderGeminiPiDocs(renderPiDocs()));
+      expect(split?.command.at(-1)).not.toContain(renderPiDocs());
       expect(split).toMatchObject({ cwd, targetPaneId: '%0', mux: 'tmux' });
       expect(split?.command).toEqual([
         'env',
@@ -1609,6 +1625,47 @@ describe('P2pCouncilState', () => {
       expect(response.status).toBe(200);
       expect(await adding).toMatchObject({ results: [{ name: member, ok: true, harness: 'gemini', variant: 'review', cwd, paneId: '%1' }] });
       expect(mux.isPaneAlive).not.toHaveBeenCalled();
+    });
+
+    test.each(['kick', 'disconnect'] as const)('the global docs skill persists after %s', async action => {
+      const { host } = await start();
+      const originalSplit = mux.splitPane.getMockImplementation();
+      mux.splitPane.mockImplementation(async args => {
+        // Skill installation must precede even the pane-launch boundary.
+        expect(readFileSync(getGeminiPiDocsPath(homeDir), 'utf8')).toBe(renderGeminiPiDocs(renderPiDocs()));
+        return originalSplit!(args);
+      });
+      expect(await addGemini(host)).toMatchObject({ results: [{ ok: true }] });
+      const settingsPath = settingsPathForSplit();
+      if (action === 'kick') {
+        expect(await host.manageMembers({ action: 'kick', members: [{ name: member }] })).toMatchObject({ results: [{ ok: true }] });
+      } else host.disconnect();
+      expectGeminiFilesRemoved(settingsPath);
+    });
+
+    test('an unsafe Gemini skill fails only that member and cleans its registry config', async () => {
+      const { host } = await start();
+      const skillPath = getGeminiPiDocsPath(homeDir);
+      mkdirSync(dirname(skillPath), { recursive: true });
+      const victim = join(homeDir, 'user-skill.md');
+      writeFileSync(victim, 'keep user content');
+      symlinkSync(victim, skillPath);
+      const response = await host.manageMembers({
+        action: 'add',
+        members: [{ name: member, harness: 'gemini' }, { name: 'sibling', harness: 'claude' }],
+      }, {
+        config: P2pCouncilConfigSchema.parse({ externalHarnesses: ['gemini', 'claude'] }),
+        detectedMux: tmux,
+      });
+      expect(response).toMatchObject({ results: [
+        { name: member, ok: false, error: expect.stringContaining('Cannot install Gemini Pi documentation skill') },
+        { name: 'sibling', ok: true },
+      ] });
+      expect(registry.findMcpConfig(council, member)).toBeUndefined();
+      expect(readFileSync(victim, 'utf8')).toBe('keep user content');
+      expect(existsSync(`${skillPath}.lock`)).toBe(false);
+      expect(mux.splitPane).toHaveBeenCalledTimes(1);
+      expect(mux.splitPane.mock.calls[0]?.[0].command[0]).toBe('claude');
     });
 
     test('two Gemini members share the bridge but use distinct private MCP configs', async () => {

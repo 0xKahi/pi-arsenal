@@ -14,6 +14,7 @@ import {
   P2P_LS_TOOL_NAME,
 } from '../constants.ts';
 import { ensureGeminiMcpBridge, removeGeminiSessionSettings, writeGeminiSessionSettings } from '../gemini-agy.util.ts';
+import { ensureGeminiPiDocs } from '../gemini-pi-docs.ts';
 import { HarnessCatalog } from '../harness-catalog.util.ts';
 import { resolveClaudeDefaultModel, resolveGeminiDefaultModel } from '../harness-defaults.util.ts';
 import type { ChatMsg, ManageMemberResult, P2pIdentity, P2pStatus } from '../protocol.types.ts';
@@ -22,6 +23,7 @@ import type { DetectedMux } from '../terminal-mux.ts';
 import { type MemberRoster, tokenMatches } from './connection-helpers.ts';
 import type { HostSession } from './council-host.ts';
 import { manageFailure } from './manage-rpc.ts';
+import { renderPiDocs } from './pi-docs.ts';
 import type { PiMemberSpawner, SpawnResult } from './pi-member-spawner.ts';
 
 export type ChatDeliveryResult = { success: true } | { success: false; error: string };
@@ -234,6 +236,7 @@ export class ExternalMemberManager {
         if (variantConfig?.effort) command.push('--effort', variantConfig.effort);
         const trustedWorkspaceCwd = await getTrustedWorkspaceCwd(callerCwd, cwd);
         if (harness === 'gemini') {
+          await ensureGeminiPiDocs({ docs: renderPiDocs(), homeDir: this.geminiHomeDir });
           await ensureGeminiMcpBridge({ homeDir: this.geminiHomeDir });
           const settingsPath = geminiSettingsPath(configPath);
           await writeGeminiSessionSettings({ filePath: settingsPath, trustedWorkspaceCwd });
@@ -246,6 +249,8 @@ export class ExternalMemberManager {
         } else {
           prompt.push(
             `Use ${HarnessCatalog.mcpToolName(harness, P2P_LS_TOOL_NAME)} to list council members and ${HarnessCatalog.replyToolName(harness)}({ requests: [{ to, message }] }) to message or reply to them.`,
+            '',
+            renderPiDocs(),
           );
           command.push(
             '--mcp-config',

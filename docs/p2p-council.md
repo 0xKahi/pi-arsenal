@@ -34,7 +34,9 @@ Set `p2p_council` in [global or trusted-project configuration](../README.md#conf
     "externalHarnesses": ["claude", "gemini"],
     "variants": {
       "pi": {
-        "reviewer": { "provider": "anthropic", "modelId": "claude-sonnet-4", "reasoning": "high" }
+        "reviewer": { "provider": "anthropic", "modelId": "claude-sonnet-4", "reasoning": "high", "multiversePreset": "review-team" },
+        "baseline": { "provider": "anthropic", "modelId": "claude-sonnet-4", "multiversePreset": "default" },
+        "inherited": { "provider": "anthropic", "modelId": "claude-sonnet-4" }
       },
       "claude": {
         "reviewer": { "model": "sonnet", "effort": "high" }
@@ -50,7 +52,7 @@ Set `p2p_council` in [global or trusted-project configuration](../README.md#conf
 - `enabled` defaults to `false`. Enable it in each Pi session that should use the council.
 - `layout` is `"inline"` (default) or `"overlay"`.
 - `externalHarnesses` defaults to `[]`. Include `"claude"` to allow Claude Code, `"gemini"` to allow Gemini, or both. Pi is always allowed when the feature is enabled.
-- `variants.pi` maps names to Pi variants. Each needs non-empty `provider` and `modelId` strings. Optional `reasoning` is `off`, `minimal`, `low`, `medium`, `high`, or `xhigh`.
+- `variants.pi` maps names to Pi variants. Each needs non-empty `provider` and `modelId` strings. Optional `reasoning` is `off`, `minimal`, `low`, `medium`, `high`, or `xhigh`. Optional `multiversePreset` is a nonblank string resolved in the member's working directory, not checked against the host's presets. In the example, `reviewer` selects the member-local `review-team` lineup, `baseline` explicitly selects the baseline lineup with literal `default`, and `inherited` omits the selector and follows the member's configured `defaultPreset`. The built-in council `default` also omits the selector. A trusted-project replacement that omits `multiversePreset` does not inherit the global selector. **Setup** displays configured selectors separately as `multiversePreset: <value>`; omitted selectors have no such label.
 - `variants.claude` maps names to Claude variants. `model` is an optional non-empty string; `effort` is optional and accepts `low`, `medium`, `high`, `xhigh`, or `max`.
 - `variants.gemini` maps names to Gemini variants. `variants.gemini.<name>.model` is an optional model ID from `agy models`; `effort` is optional and accepts `"low"`, `"medium"`, `"high"`, `"xhigh"`, or `"max"`.
 - All three variant maps default to `{}`. The built-in `default` variant launches a harness without model or reasoning overrides. For Gemini, the council reads the top-level `model` (and `effort` if present) from `~/.gemini/antigravity-cli/settings.json` for the default display in **Setup**. It uses the configured default model for roster metadata when a variant omits `model`. These defaults are not passed as launch flags.
@@ -96,7 +98,7 @@ With the extension loaded and `p2p_council.enabled: true`, Pi can join a live co
 pi --council my-council --council-member-name worker --council-member-role "Review API changes"
 ```
 
-`--council` names the council. The optional `--council-member-name` and `--council-member-role` override the resolved identity (pass `--council-member-role ""` to clear the default role). A missing council results in a non-fatal warning. When launching Pi with a named variant, the host passes `provider` as `--provider`, `modelId` as `--model`, and `reasoning`, if set, as `--thinking`.
+`--council` names the council. The optional `--council-member-name` and `--council-member-role` override the resolved identity (pass `--council-member-role ""` to clear the default role). A missing council results in a non-fatal warning. When launching Pi with a named variant, the host passes `provider` as `--provider`, `modelId` as `--model`, and `reasoning`, if set, as `--thinking`. A configured selector is forwarded as one `--multiversePreset=<value>` argument (including names beginning with `@` or `-`). The member resolves its own lineup while retaining the variant's explicit model and reasoning at startup and `/new`, even if the preset requests another parent model. Update both host and member extensions before using this flag.
 
 ## Council tools
 
@@ -117,7 +119,7 @@ Call `p2p_ls` with no arguments. The Pi tool output includes `Your Role`, `Allow
 
 To add Claude Code members, allow `"claude"` in `externalHarnesses` and have the `claude` executable available in the multiplexer environment. The host serves a stateless Streamable HTTP MCP endpoint at `POST /mcp` on its loopback HTTP server. It requires a member-specific Bearer token and rejects requests with an `Origin` header.
 
-The host launches Claude with `--name`, an additive `--mcp-config` file (existing user and project MCP servers stay enabled), `--allowedTools "mcp__p2p-council__*"`, and `--append-system-prompt` with its council identity and role. A named Claude variant supplies `--model` and/or `--effort` when configured.
+The host launches Claude with `--name`, an additive `--mcp-config` file (existing user and project MCP servers stay enabled), `--allowedTools "mcp__p2p-council__*"`, and `--append-system-prompt` with its council identity and role. The same appended system prompt includes MCP instructions followed by exactly one copy of the installed Pi documentation guidance, with resolved README, docs, and examples paths. It contains no other Pi prompt sections, workspace instructions, or conversation content. The guidance says to read Pi documentation only when asked about the harness, SDK, extensions, themes, skills, or TUI; it grants no additional file permissions. A named Claude variant supplies `--model` and/or `--effort` when configured.
 
 The council MCP server offers only `p2p_ls` and `p2p_chat({ requests: [{ to, message }] })`. Claude's schema has no `wait` field: all requests are fire-and-forget. The batch must be non-empty and case-sensitive target names must be unique; invalid batches are rejected before dispatch. Valid entries dispatch concurrently and report per-target outcomes in input order.
 
@@ -129,7 +131,8 @@ To add Gemini members, allow `"gemini"` in `externalHarnesses` and make the Anti
 
 1. The host installs the shared stdio MCP bridge at `~/.arsenal/gemini-mcp-bridge.ts` and registers a single `mcpServers["p2p-council"]` entry in `~/.gemini/config/mcp_config.json`, preserving unrelated entries. The entry runs the shim with `bun` and contains no Bearer token.
 2. Each pane gets its own `P2P_COUNCIL_MCP_CONFIG`, pointing to a `0600` file in the council registry. The file contains that member's loopback `/mcp?member=…` URL and unique Bearer token, so sibling Gemini panes don't share credentials. Without a valid registry config, the bridge makes no network calls and returns `{ tools: [] }` for `tools/list`, as in a non-council `agy` session.
-3. The host passes a temporary `0600` file at `<configPath>.agy-settings` as `--settings`. It sets `permissions.allow` to `["mcp(p2p-council/p2p_ls)", "mcp(p2p-council/p2p_chat)"]`. It includes `trustedWorkspaces` with just the resolved member working directory only if that directory is the caller's working directory or a descendant.
+3. Before launching `agy`, the host installs the on-demand skill at `~/.gemini/config/skills/pi-docs/SKILL.md`. Its YAML frontmatter names it `pi-docs` and describes when to load it: "Use when the user asks about the Pi coding agent, its SDK, extensions, themes, skills, or TUI." The body is exactly Pi's stock documentation guidance, including the installed README, docs, and examples paths. Gemini discovers the skill description and loads the body on demand for relevant requests, rather than receiving an always-on rule. No project instructions or conversation content are copied, and the interactive prompt does not repeat the guidance. The skill grants no additional read permissions.
+4. The host passes a temporary `0600` file at `<configPath>.agy-settings` as `--settings`. It sets `permissions.allow` to `["mcp(p2p-council/p2p_ls)", "mcp(p2p-council/p2p_chat)"]`. It includes `trustedWorkspaces` with just the resolved member working directory only if that directory is the caller's working directory or a descendant.
 
 The launch command is:
 
@@ -141,7 +144,11 @@ The host passes `--model` and `--effort` only for fields set in a named variant.
 
 To send from Pi to Gemini, use `wait: false`. The host submits the attributed message to the pane with the reminder `(Reply using the p2p-council MCP p2p_chat tool.)`. A successful send confirms pane submission, not a reply.
 
-On kick, pane exit, or orderly council shutdown, the host attempts to remove the member's registry config and session settings. The global `p2p-council` entry and shim persist even after removing `"gemini"` from `externalHarnesses`. The bridge harmlessly returns `{ tools: [] }` in non-council sessions. To unregister it, run `agy mcp remove p2p-council`; you can then delete the shim manually. After unexpected host loss, a promoted Pi host reuses the same port and restores Gemini identities and Bearer tokens from the last roster and registry configs without relaunching panes.
+`pi-docs/SKILL.md` is a council-managed **globally available skill**, so unrelated `agy` sessions can also discover and load it on demand. The installer creates missing private `0700` directories, leaves identical bytes (and modification times) unchanged, and atomically replaces differing content with a private `0600` file, including any manual edits to this managed file. A bounded cross-process lock serializes updates and recovers abandoned locks. Unsafe symlinks or nonregular targets, including redirected directories in the skill path, fail only the affected member launch with the skill path in the error. Other skills and rules are untouched. Different Pi installations share this path: the last successful differing update wins.
+
+If an earlier version installed the always-on rule `~/.gemini/config/rules/PI_DOCS.md`, manually remove that legacy managed file after migrating to the skill to avoid duplicate or always-on guidance. The installer does **not** automatically remove old rules.
+
+On kick, pane exit, or orderly council shutdown, the host attempts to remove the member's registry config and session settings. The documentation skill, global `p2p-council` entry, and shim persist even after removing `"gemini"` from `externalHarnesses`. To remove the documentation skill, delete only `~/.gemini/config/skills/pi-docs/SKILL.md`; an enabled council recreates it on the next Gemini launch. The bridge harmlessly returns `{ tools: [] }` in non-council sessions. To unregister it, run `agy mcp remove p2p-council`; you can then delete the shim manually. After unexpected host loss, a promoted Pi host reuses the same port and restores Gemini identities and Bearer tokens from the last roster and registry configs without relaunching panes.
 
 ## Message delivery
 

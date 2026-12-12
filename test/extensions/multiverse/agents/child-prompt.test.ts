@@ -35,6 +35,8 @@ describe('child prompt policy', () => {
         eventHandlers.push(handler);
         handlers.set(eventName, eventHandlers);
       },
+      registerFlag: () => {},
+      getFlag: () => undefined,
       registerTool: () => {},
       registerCommand: () => {},
       getActiveTools: () => [],
