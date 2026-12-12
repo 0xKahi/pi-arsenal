@@ -1,5 +1,11 @@
 # @0xkahi/pi-arsenal
 
+## 0.10.2
+
+### Patch Changes
+
+- 1090723: Show live context usage and per-task model and thinking levels in Multiverse. Load child sessions on demand, preserve literal task prompts, and improve cancellation and error reporting.
+
 ## 0.10.1
 
 ### Patch Changes
