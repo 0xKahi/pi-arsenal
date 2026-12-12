@@ -34,7 +34,7 @@ Multiverse adds durable parent-owned subagents, initially shipping `explorer`, `
 - `defaultAgent`: `default` or `megamind`, restored by append-only `arsenal-parent-agent` entries.
 - `maxConcurrency`: one batch-wide pool, `1..10`, default `5`.
 - `subagents`: settings keyed by registered agent name; names without settings default to enabled with parent-model fallback. Configuration alone does not register an agent.
-- `defaultPreset`: optional name of the preset each session starts on. A name that matches no preset is not an error; the session simply starts on the built-in default.
+- `defaultPreset`: optional name of the preset a fresh parent session starts on. When it names a preset with a `megamind` entry, that parent action is also applied once on a fresh session. A name that matches no preset is not an error; the session simply starts on the built-in default. Once a session records its selection, `defaultPreset` no longer overrides it.
 - `presets`: optional map of preset name -> agent name -> partial model settings (`provider`, `modelId`, `reasoning`). Every field is optional, empty presets and empty agent entries are valid, and presets never register or enable an agent.
 - Nested global and trusted-project settings merge by name; invalid Multiverse settings disable only that feature.
 
@@ -127,26 +127,31 @@ In the example above, `smart` gives `fixer` only `"reasoning": "high"`. The fixe
 
 ### Parent action (`megamind`)
 
-The reserved entry `megamind` in a named preset is ordinary model settings (`provider`, `modelId`, `reasoning`, all optional) that also describes the **parent** session, the live Pi session running the orchestrator, in either persona. It is applied only on an explicit confirmation of that named preset in the picker (`Enter`):
+The reserved entry `megamind` in a named preset is ordinary model settings (`provider`, `modelId`, `reasoning`, all optional) that also describes the **parent** session, the live Pi session running the orchestrator, in either persona. It is applied on an explicit confirmation of that named preset in the picker (`Enter`), and once automatically when a fresh parent session starts on a `defaultPreset` that names it:
 
 - A missing `provider` or `modelId` takes the parent's current value, so `{ "modelId": "x" }` keeps the current provider. Omitted `reasoning` keeps the current level, as far as the new model supports it; a level the model cannot support is clamped by Pi.
 - Order: the model is looked up in the host model registry and switched first, then reasoning is set. A `reasoning`-only entry changes only the thinking level, with no model lookup or switch.
 - Confirming the already active preset applies it again, which is how you re-sync the parent after changing the model by hand.
-- Nothing is applied by the built-in `[default]`, by a preset with no `megamind` entry or an empty one, by `defaultPreset` at session start, reload or reopen, by persona switches, or by cancelling. Child sessions never apply it. Earlier parent settings are never restored automatically.
-- Switching lineups automatically (`defaultPreset` initialization) and switching the host model manually (this confirmation, or Pi's own model picker) are separate: the first changes only which child lineup is selected, the second changes the model and reasoning of the next parent turn.
+- Nothing is applied by the built-in `[default]`, by a preset with no `megamind` entry or an empty one, by reload, resume, fork, or reopening an existing session (including a CLI start that resumes one), by persona switches, or by cancelling. Child sessions never apply it or record a selection. Earlier parent settings are never restored automatically.
+- A session is fresh only when it starts as `startup` or `new`, has no selection record, and holds no conversation content (initial model or thinking-level metadata is tolerated).
+- If the parent action fails on confirmation, the user is notified and nothing changes: the previous lineup stays selected and no selection is recorded. If it fails at fresh startup, the user is notified, host settings stay unchanged, the child lineup is still selected, and the selection is recorded so it is not retried.
+- Manual host model changes (Pi's own model picker or `/model`) are independent of presets: they change the model and reasoning of the next parent turn, and are never reverted or reapplied by a later reload or reopen.
 - Children spawned afterward that leave fields unset inherit the new parent model and reasoning. An explicitly configured child, such as `fixer` with its own `modelId`, keeps ordinary resolution. A child agent literally named `megamind` is also configured by this same entry through ordinary child resolution, so confirmation sets both the parent and that child.
 
-Example with the `smart` preset above: confirming `smart` in a parent switches the parent to `claude-opus-4-5` (current provider) at `high` reasoning, selects the lineup, and a later `fixer` spawn that has no model of its own runs on `claude-opus-4-5` with `high` reasoning. Setting `defaultPreset` to `smart` instead only selects the lineup at startup; the parent model stays as it was until you confirm `smart`.
+Example with the `smart` preset above: confirming `smart` in a parent switches the parent to `claude-opus-4-5` (current provider) at `high` reasoning, selects the lineup, and a later `fixer` spawn that has no model of its own runs on `claude-opus-4-5` with `high` reasoning. Setting `defaultPreset` to `smart` does the same once when a fresh parent session starts; existing sessions keep their recorded selection and parent model.
 
-### Selection is session-local
+### Selection is session-persistent
 
-Selection lives in memory for the current parent session only:
+The effective selection is recorded in the parent session and restored on reopen:
 
-- Each session starts on `defaultPreset` when it names an existing preset, otherwise on the built-in default.
-- Starting, reopening, or switching to another session, and reloading the extension, all re-initialize selection from configuration. A manual switch is never restored.
-- Switching persona or navigating conversation branches inside the same live session does not reset the selected preset.
-- If the selected preset is removed from configuration, resolution and the picker fall back to the built-in default.
-- Nothing is written: no config file changes and no preference entry, unlike persona selection.
+- A fresh parent session starts on `defaultPreset` when it names an existing preset, otherwise on the built-in default, and records that selection (the built-in default is recorded distinctly from a configured preset named `default`).
+- Each successful explicit switch appends a new record. Failed or cancelled confirmations record nothing.
+- Starting, resuming, forking, switching to a session, or reloading restores the latest well-formed record, regardless of conversation branch; malformed or unsupported-version records are ignored. Changing `defaultPreset` later does not affect a session that has a record.
+- A session with no record (for example, created before persistence) initializes from configuration without writing a record.
+- Selection never carries over between sessions in the same process, and the hotkey and command always use the current session.
+- Switching persona or navigating conversation branches does not change the selected preset.
+- If the selected preset is removed from configuration, resolution and the picker fall back to the built-in default without rewriting the record.
+- Selection never writes config files. Child sessions neither read nor write records.
 
 ### When a switch takes effect
 
@@ -157,7 +162,7 @@ Each `spawn` call captures the active preset and the composed per-agent settings
 
 ### Requested versus runtime model
 
-The picker shows configured intent, not a guarantee. It performs no authentication or availability probe. This applies to child rows; the parent action is different and is checked only on confirmation. At run time the effective configured child model is tried first and the parent model remains the fallback, so an unavailable or unauthenticated preset model falls back to the parent model — a preset does not add a retry of the underlying subagent model. Likewise the reasoning shown is the *requested* level; runtime clamps it to what the model actually chosen supports. Because fields are inherited individually, a partial override can produce a provider/model pair that does not exist; the parent fallback covers it.
+The picker shows configured intent, not a guarantee. It performs no authentication or availability probe. This applies to child rows; the parent action is different and is checked only when it runs: on confirmation, or once when a fresh parent session initializes from `defaultPreset`. At run time the effective configured child model is tried first and the parent model remains the fallback, so an unavailable or unauthenticated preset model falls back to the parent model — a preset does not add a retry of the underlying subagent model. Likewise the reasoning shown is the *requested* level; runtime clamps it to what the model actually chosen supports. Because fields are inherited individually, a partial override can produce a provider/model pair that does not exist; the parent fallback covers it.
 
 ## Durable children
 
@@ -208,9 +213,9 @@ Read the `Parent (on confirm, requested)` line as the model and reasoning that p
 
 Rows show the values after field inheritance; unresolved fields say `inherits parent …` rather than inventing a value. Only available registered agents appear — a preset naming a disabled or unregistered agent adds no row and no spawn target — and an empty roster shows `No available agents.` instead of fabricated entries. A configured preset literally named `default` stays selectable and is distinguished as `[default] (configured)` from the built-in `[default] (built-in)`.
 
-Controls follow the rest of the modal: `Tab`/`Shift+Tab` cycle tabs, `j`/`k` (and page/first/last motions) move between presets, `Enter` activates the focused preset and closes the modal, `Esc` cancels and leaves the selection unchanged. When a preset's agent rows exceed the viewport, scrolling reaches every row. Preset switching is disabled in child sessions, where confirmation has no effect: the tab controls what the parent dispatches, not the current child's own model. Switching a preset changes no persona or agent availability, and changes the parent model or reasoning only through its explicit `megamind` parent action.
+Controls follow the rest of the modal: `Tab`/`Shift+Tab` cycle tabs, `j`/`k` (and page/first/last motions) move between presets, `Enter` activates the focused preset and closes the modal, `Esc` cancels and leaves the selection unchanged. When a preset's agent rows exceed the viewport, scrolling reaches every row. Preset switching is disabled in child sessions, where confirmation has no effect: the tab controls what the parent dispatches, not the current child's own model. Switching a preset changes no persona or agent availability, and changes the parent model or reasoning only through its `megamind` parent action, which runs on confirmation or once at fresh-session initialization.
 
-If the requested parent model cannot be found in the model registry, the host refuses it, or authorization is missing, the user gets an error notification (`parent model … was not found` or `could not switch parent … missing authorization or refused`), and the picker closes with no partial change: the parent keeps its prior model and reasoning, reasoning is not applied, and the previously active lineup stays selected. This failure handling applies only to the parent action; child runs keep the fallback described above.
+If the requested parent model cannot be found in the model registry, the host refuses it, or authorization is missing, the user gets an error notification (`parent model … was not found` or `could not switch parent … missing authorization or refused`), and the picker closes with no partial change: the parent keeps its prior model and reasoning, reasoning is not applied, and the previously active lineup stays selected and no selection is recorded. (At fresh-session startup the failure is notified too, but the initial lineup is kept and recorded.) This failure handling applies only to the parent action; child runs keep the fallback described above.
 
 The **Settings** tab shows Multiverse's effective on-disk state and config paths. It offers only the action that would change that state: **Enable** if disabled or **Disable** if enabled. With no trusted project override, that action writes the global `config.json`. A trusted project with no override also offers **Enable in this project** or **Disable in this project**, which writes the project `config.json`.
 

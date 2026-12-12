@@ -12,10 +12,12 @@ export const PI_VIM_KEY_EVENT_ID = piVimKeyEventId(COMMAND_NAME);
 export const SUBAGENT_IDENTITY_CUSTOM_TYPE = 'arsenal-subagent';
 export const PARENT_AGENT_CUSTOM_TYPE = 'arsenal-parent-agent';
 export const SPAWN_MANIFEST_CUSTOM_TYPE = 'arsenal-spawn-manifest';
+export const PRESET_SELECTION_CUSTOM_TYPE = 'arsenal-multiverse-preset';
 
 /** Versions for every durable Multiverse payload. */
 export const SUBAGENT_IDENTITY_VERSION = 1 as const;
 export const PARENT_AGENT_VERSION = 1 as const;
+export const PRESET_SELECTION_VERSION = 1 as const;
 export const CHILD_INTERACTION_VERSION = 1 as const;
 export const SPAWN_MANIFEST_VERSION = 1 as const;
 export const CHILD_SESSION_INDEX_VERSION = 1 as const;

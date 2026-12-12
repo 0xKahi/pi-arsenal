@@ -166,7 +166,9 @@ describe('Multiverse activation lifecycle', () => {
       },
     });
     bound = true;
-    const start = () => handlers.get('session_start')?.({} as never, ctx);
+    /** Fire session_start with a reason (absent by default, which is never fresh) against the given context. */
+    const start = (reason?: string, target: ExtensionContext = ctx) =>
+      handlers.get('session_start')?.({ type: 'session_start', reason } as never, target) as Promise<void> | undefined;
     const turn = (sections: Record<string, string> = {}) => {
       const event = { systemPrompt: 'HOST', systemPromptOptions: { sections: { ...sections } } };
       const result = handlers.get('before_agent_start')?.(event as never, ctx) as { systemPrompt?: string } | undefined;
@@ -237,9 +239,7 @@ describe('Multiverse activation lifecycle', () => {
     expect(available.activation.parentAgentState.getActive()).toBe('megamind');
 
     const unavailable = setup();
-    unavailable.setConfig(
-      MultiverseConfigSchema.parse({ enabled: true, defaultAgent: 'megamind', subagents: { researcher: { enabled: false } } }),
-    );
+    unavailable.setConfig(MultiverseConfigSchema.parse({ enabled: true, defaultAgent: 'megamind', subagents: { researcher: { enabled: false } } }));
     unavailable.start();
     expect(unavailable.activation.parentAgentState.getActive()).toBe('default');
     expect(unavailable.active()).not.toContain('spawn');
@@ -383,7 +383,7 @@ describe('Multiverse activation lifecycle', () => {
     expect(defaultTurn.sections.orchestrator_role).toBeUndefined();
   });
 
-  it('selects presets independently of persona, snapshots them per spawn call, and resets on session start', async () => {
+  it('selects presets independently of persona, snapshots them per spawn call, and restores the record on session start', async () => {
     const runtime = setup([], true, 'megamind');
     const settings = MultiverseConfigSchema.parse({
       enabled: true,
@@ -404,15 +404,20 @@ describe('Multiverse activation lifecycle', () => {
     runtime.setModalResult({ action: 'select-preset', selection: { kind: 'baseline' } });
     await runtime.command()?.handler('', runtime.ctx);
     expect(runtime.activation.parentAgentState.getActive()).toBe('megamind');
-    expect(runtime.entries).toHaveLength(entriesBefore);
+    expect(runtime.entries).toHaveLength(entriesBefore + 1);
+    expect(runtime.entries.at(-1)).toMatchObject({
+      customType: 'arsenal-multiverse-preset',
+      data: { version: 1, selection: { kind: 'baseline' } },
+    });
     await runtime.spawn();
     expect(runtime.executions[1]?.subagentModel('researcher')).toEqual({ provider: 'base', modelId: 'base-model', reasoning: 'low' });
     // The first call retains its composed settings after the selection changes.
     expect(runtime.executions[0]?.subagentModel('researcher')?.modelId).toBe('smart-model');
 
-    runtime.start();
+    // The recorded baseline survives a reload instead of re-reading defaultPreset.
+    await runtime.start('reload');
     await runtime.spawn();
-    expect(runtime.executions[2]?.subagentModel('researcher')?.modelId).toBe('smart-model');
+    expect(runtime.executions[2]?.subagentModel('researcher')?.modelId).toBe('base-model');
 
     // A selection whose configured entry disappears resolves to baseline, not defaultPreset.
     Object.assign(settings, {
@@ -429,11 +434,15 @@ describe('Multiverse activation lifecycle', () => {
   });
 
   describe('explicit parent model action', () => {
-    const configured = (runtime: ReturnType<typeof setup>, presets: Record<string, unknown>, defaultAgent: 'default' | 'megamind' = 'megamind') => {
+    const configured = async (
+      runtime: ReturnType<typeof setup>,
+      presets: Record<string, unknown>,
+      defaultAgent: 'default' | 'megamind' = 'megamind',
+    ) => {
       const settings = MultiverseConfigSchema.parse({ enabled: true, defaultAgent });
       Object.assign(settings, { presets });
       runtime.setConfig(settings);
-      runtime.start();
+      await runtime.start();
     };
     const confirm = async (runtime: ReturnType<typeof setup>, name: string) => {
       runtime.setModalResult({ action: 'select-preset', selection: { kind: 'named', name } });
@@ -443,7 +452,7 @@ describe('Multiverse activation lifecycle', () => {
     for (const persona of ['default', 'megamind'] as const) {
       it(`switches model before reasoning in the ${persona} persona and retains prior reasoning`, async () => {
         const runtime = setup([], true, persona);
-        configured(runtime, { smart: { megamind: { provider: 'two', modelId: 'big' }, fixer: { modelId: 'x' } } }, persona);
+        await configured(runtime, { smart: { megamind: { provider: 'two', modelId: 'big' }, fixer: { modelId: 'x' } } }, persona);
         await confirm(runtime, 'smart');
         expect(runtime.host.calls).toEqual(['model:two/big', 'level:low']);
         expect(runtime.host.level).toBe('low');
@@ -454,7 +463,7 @@ describe('Multiverse activation lifecycle', () => {
     it('applies explicit reasoning after the model and clamps via the host', async () => {
       const runtime = setup();
       runtime.host.clamp = () => 'medium';
-      configured(runtime, { smart: { megamind: { provider: 'two', modelId: 'big', reasoning: 'xhigh' } } });
+      await configured(runtime, { smart: { megamind: { provider: 'two', modelId: 'big', reasoning: 'xhigh' } } });
       await confirm(runtime, 'smart');
       expect(runtime.host.calls).toEqual(['model:two/big', 'level:xhigh']);
       expect(runtime.host.level).toBe('medium');
@@ -462,23 +471,24 @@ describe('Multiverse activation lifecycle', () => {
 
     it('applies reasoning alone without a model lookup or switch', async () => {
       const runtime = setup();
-      configured(runtime, { smart: { megamind: { reasoning: 'high' } } });
+      await configured(runtime, { smart: { megamind: { reasoning: 'high' } } });
       await confirm(runtime, 'smart');
       expect(runtime.host.calls).toEqual(['level:high']);
     });
 
     it('fills a missing provider from the live model', async () => {
       const runtime = setup();
-      configured(runtime, { smart: { megamind: { modelId: 'model' } } });
+      await configured(runtime, { smart: { megamind: { modelId: 'model' } } });
       await confirm(runtime, 'smart');
       expect(runtime.host.calls).toEqual(['model:one/model', 'level:low']);
     });
 
     it('reports lookup failure without touching the host or lineup', async () => {
       const runtime = setup();
-      configured(runtime, { smart: { megamind: { provider: 'nope', modelId: 'missing', reasoning: 'high' } } });
+      await configured(runtime, { smart: { megamind: { provider: 'nope', modelId: 'missing', reasoning: 'high' } } });
       await confirm(runtime, 'smart');
       expect(runtime.host.calls).toEqual([]);
+      expect(runtime.entries.filter(item => item.type === 'custom' && item.customType === 'arsenal-multiverse-preset')).toEqual([]);
       expect(runtime.notifications.join('\n')).toContain('nope/missing');
       expect(runtime.turn().contribution).toBeDefined();
       runtime.setModalResult({ action: 'close' });
@@ -487,7 +497,7 @@ describe('Multiverse activation lifecycle', () => {
     it('reports host refusal or missing authorization before reasoning or lineup', async () => {
       const runtime = setup();
       runtime.host.refuse = true;
-      configured(runtime, { smart: { researcher: { modelId: 'x' }, megamind: { provider: 'two', modelId: 'big', reasoning: 'high' } } });
+      await configured(runtime, { smart: { researcher: { modelId: 'x' }, megamind: { provider: 'two', modelId: 'big', reasoning: 'high' } } });
       await confirm(runtime, 'smart');
       expect(runtime.host.calls).toEqual(['model:two/big']);
       expect(runtime.host.level).toBe('low');
@@ -498,7 +508,7 @@ describe('Multiverse activation lifecycle', () => {
 
     it('leaves the host untouched for baseline and entries without parent fields', async () => {
       const runtime = setup();
-      configured(runtime, { smart: { fixer: { modelId: 'x' } }, blank: { megamind: {} } });
+      await configured(runtime, { smart: { fixer: { modelId: 'x' } }, blank: { megamind: {} } });
       await confirm(runtime, 'smart');
       await confirm(runtime, 'blank');
       runtime.setModalResult({ action: 'select-preset', selection: { kind: 'baseline' } });
@@ -508,7 +518,7 @@ describe('Multiverse activation lifecycle', () => {
 
     it('reapplies on explicit reconfirmation of the already active preset', async () => {
       const runtime = setup();
-      configured(runtime, { smart: { megamind: { reasoning: 'high' } } });
+      await configured(runtime, { smart: { megamind: { reasoning: 'high' } } });
       await confirm(runtime, 'smart');
       await confirm(runtime, 'smart');
       expect(runtime.host.calls).toEqual(['level:high', 'level:high']);
@@ -527,11 +537,11 @@ describe('Multiverse activation lifecycle', () => {
     };
     const presets = { smart: { megamind: { provider: 'two', modelId: 'big', reasoning: 'high' } } };
 
-    it('does not call host setters on initialization or reload with defaultPreset, but does on explicit reconfirmation', async () => {
+    it('does not call host setters for existing sessions with defaultPreset, but does on explicit reconfirmation', async () => {
       const runtime = setup();
       withPresets(runtime, presets, { defaultPreset: 'smart' });
-      runtime.start();
-      runtime.start();
+      await runtime.start();
+      await runtime.start('reload');
       expect(runtime.host.calls).toEqual([]);
       await confirmNamed(runtime, 'smart');
       expect(runtime.host.calls).toEqual(['model:two/big', 'level:high']);
@@ -540,7 +550,7 @@ describe('Multiverse activation lifecycle', () => {
     it('leaves host settings untouched on persona switches, cancellation, and baseline selection', async () => {
       const runtime = setup([], true, 'default');
       withPresets(runtime, presets, { defaultPreset: 'smart' });
-      runtime.start();
+      await runtime.start();
       for (const result of [{ action: 'select', agent: 'megamind' }, { action: 'select', agent: 'default' }, { action: 'close' }]) {
         runtime.setModalResult(result);
         await runtime.command()?.handler('', runtime.ctx);
@@ -553,12 +563,13 @@ describe('Multiverse activation lifecycle', () => {
     it('ignores a synthetic confirmation in a child session, including after reload', async () => {
       const runtime = setup([identity()]);
       withPresets(runtime, presets);
-      runtime.start();
+      await runtime.start();
       await confirmNamed(runtime, 'smart');
-      runtime.start();
+      await runtime.start();
       await confirmNamed(runtime, 'smart');
       expect(runtime.host.calls).toEqual([]);
       expect(runtime.host.level).toBe('low');
+      expect(runtime.entries).toHaveLength(1);
     });
 
     it('gives later spawns the new fallback model and reasoning while fixer and a custom megamind child resolve normally', async () => {
@@ -570,7 +581,7 @@ describe('Multiverse activation lifecycle', () => {
           fixer: { provider: 'fix', modelId: 'fix-model', reasoning: 'low' },
         },
       });
-      runtime.start();
+      await runtime.start();
       await runtime.spawn('researcher');
       expect(runtime.executions[0]?.model.id).toBe('model');
       expect(runtime.executions[0]?.thinkingLevel).toBe('low');
@@ -587,6 +598,195 @@ describe('Multiverse activation lifecycle', () => {
       expect(next?.subagentModel('megamind')).toEqual({ provider: 'two', modelId: 'big', reasoning: 'high' });
       // The earlier snapshot is unchanged.
       expect(runtime.executions[0]?.subagentModel('fixer')).toEqual({});
+    });
+  });
+
+  describe('preset selection persistence', () => {
+    const TYPE = 'arsenal-multiverse-preset';
+    const presets = {
+      smart: { researcher: { modelId: 'smart-model' }, megamind: { provider: 'two', modelId: 'big', reasoning: 'high' } },
+      fast: { researcher: { modelId: 'fast-model' } },
+      plain: { researcher: { modelId: 'plain-model' }, megamind: {} },
+      default: { researcher: { modelId: 'literal-default-model' } },
+    };
+    const entry = (id: string, fields: object) => ({ id, parentId: null, timestamp: '', ...fields }) as SessionEntry;
+    const record = (selection: unknown, version = 1) => entry('r', { type: 'custom', customType: TYPE, data: { version, selection } });
+    const named = (name: string) => record({ kind: 'named', name });
+    const message = entry('m', { type: 'message', message: { role: 'user', content: 'hi', timestamp: 0 } });
+    const metadata = [
+      entry('a', { type: 'model_change', provider: 'one', modelId: 'model' }),
+      entry('b', { type: 'thinking_level_change', thinkingLevel: 'low' }),
+      entry('c', { type: 'session_info', name: 'seeded' }),
+    ];
+    const withDefault = (runtime: ReturnType<typeof setup>, defaultPreset?: string) => {
+      const settings = MultiverseConfigSchema.parse({ enabled: true, defaultAgent: 'megamind' });
+      Object.assign(settings, { presets, defaultPreset });
+      runtime.setConfig(settings);
+    };
+    const records = (runtime: ReturnType<typeof setup>) =>
+      runtime.entries.filter(item => item.type === 'custom' && item.customType === TYPE).map(item => (item as { data: unknown }).data);
+    const researcherModel = async (runtime: ReturnType<typeof setup>) => {
+      await runtime.spawn();
+      return runtime.executions.at(-1)?.subagentModel('researcher')?.modelId;
+    };
+    const confirm = async (runtime: ReturnType<typeof setup>, selection: unknown) => {
+      runtime.setModalResult({ action: 'select-preset', selection });
+      await runtime.command()?.handler('', runtime.ctx);
+    };
+
+    it('applies the configured parent action once for a fresh session and records it', async () => {
+      const runtime = setup([...metadata]);
+      withDefault(runtime, 'smart');
+      await runtime.start('new');
+      expect(runtime.host.calls).toEqual(['model:two/big', 'level:high']);
+      expect(records(runtime)).toEqual([{ version: 1, selection: { kind: 'named', name: 'smart' } }]);
+      expect(await researcherModel(runtime)).toBe('smart-model');
+
+      await runtime.start('startup');
+      await runtime.start('reload');
+      expect(runtime.host.calls).toEqual(['model:two/big', 'level:high']);
+      expect(records(runtime)).toHaveLength(1);
+    });
+
+    it('keeps the lineup and still records when the fresh parent action fails', async () => {
+      const runtime = setup();
+      runtime.host.refuse = true;
+      withDefault(runtime, 'smart');
+      await runtime.start('startup');
+      expect(runtime.host.calls).toEqual(['model:two/big']);
+      expect(runtime.host.level).toBe('low');
+      expect(runtime.notifications.join('\n')).toContain('missing authorization or refused');
+      expect(records(runtime)).toEqual([{ version: 1, selection: { kind: 'named', name: 'smart' } }]);
+      expect(await researcherModel(runtime)).toBe('smart-model');
+
+      // The record prevents a retry on the next start.
+      await runtime.start('startup');
+      expect(runtime.host.calls).toEqual(['model:two/big']);
+      expect(records(runtime)).toHaveLength(1);
+    });
+
+    it.each([
+      ['no defaultPreset', undefined, { kind: 'baseline' }],
+      ['unknown defaultPreset', 'nope', { kind: 'baseline' }],
+      ['preset without parent fields', 'plain', { kind: 'named', name: 'plain' }],
+    ])('records the initial selection without a host action: %s', async (_label, defaultPreset, selection) => {
+      const runtime = setup();
+      withDefault(runtime, defaultPreset);
+      await runtime.start('startup');
+      expect(runtime.host.calls).toEqual([]);
+      expect(records(runtime)).toEqual([{ version: 1, selection }]);
+    });
+
+    it.each([
+      ['reload', 'reload', []],
+      ['resume', 'resume', []],
+      ['fork', 'fork', []],
+      ['startup resuming messages', 'startup', [message]],
+    ])('never auto-applies or records for a legacy session: %s', async (_label, reason, seeded) => {
+      const runtime = setup([...seeded]);
+      withDefault(runtime, 'smart');
+      await runtime.start(reason);
+      expect(runtime.host.calls).toEqual([]);
+      expect(records(runtime)).toEqual([]);
+      expect(await researcherModel(runtime)).toBe('smart-model');
+    });
+
+    it('restores the latest well-formed record over config without acting or writing', async () => {
+      const seeded = [named('smart'), named('fast'), record({ kind: 'named', name: '' }), record({ kind: 'baseline' }, 2)];
+      const runtime = setup(seeded);
+      withDefault(runtime, 'smart');
+      await runtime.start('startup');
+      expect(await researcherModel(runtime)).toBe('fast-model');
+      expect(runtime.host.calls).toEqual([]);
+      expect(records(runtime)).toHaveLength(4);
+    });
+
+    it('restores a recorded baseline distinctly from the configured default, and falls back for a removed preset', async () => {
+      const baseline = setup([record({ kind: 'baseline' })]);
+      withDefault(baseline, 'default');
+      await baseline.start('resume');
+      expect(await researcherModel(baseline)).toBeUndefined();
+
+      const removed = setup([named('gone')]);
+      withDefault(removed, 'smart');
+      await removed.start('resume');
+      expect(await researcherModel(removed)).toBeUndefined();
+      expect(records(removed)).toHaveLength(1);
+    });
+
+    it('ignores malformed-only records and initializes from config', async () => {
+      const runtime = setup([record({ kind: 'named' }), record({ kind: 'baseline' }, 2)]);
+      withDefault(runtime, 'fast');
+      await runtime.start('resume');
+      expect(await researcherModel(runtime)).toBe('fast-model');
+      expect(records(runtime)).toHaveLength(2);
+    });
+
+    it('does not read, write, or apply anything for child or disabled sessions', async () => {
+      const child = setup([identity()]);
+      withDefault(child, 'smart');
+      await child.start('startup');
+      expect(child.host.calls).toEqual([]);
+      expect(records(child)).toEqual([]);
+
+      const disabled = setup([], false);
+      const settings = MultiverseConfigSchema.parse({ enabled: false });
+      Object.assign(settings, { presets, defaultPreset: 'smart' });
+      disabled.setConfig(settings);
+      await disabled.start('startup');
+      expect(disabled.host.calls).toEqual([]);
+      expect(disabled.entries).toEqual([]);
+    });
+
+    it('records a manual switch only after success and nothing on failure or cancel', async () => {
+      const runtime = setup();
+      withDefault(runtime);
+      await runtime.start('resume');
+      runtime.setModalResult({ action: 'close' });
+      await runtime.command()?.handler('', runtime.ctx);
+      expect(records(runtime)).toEqual([]);
+
+      await confirm(runtime, { kind: 'named', name: 'smart' });
+      expect(records(runtime)).toEqual([{ version: 1, selection: { kind: 'named', name: 'smart' } }]);
+
+      await confirm(runtime, { kind: 'named', name: 'fast' });
+      expect(records(runtime)).toHaveLength(2);
+
+      runtime.host.refuse = true;
+      await confirm(runtime, { kind: 'named', name: 'smart' });
+      expect(records(runtime)).toHaveLength(2);
+      expect(await researcherModel(runtime)).toBe('fast-model');
+
+      await confirm(runtime, { kind: 'baseline' });
+      expect(records(runtime).at(-1)).toEqual({ version: 1, selection: { kind: 'baseline' } });
+    });
+
+    it('refreshes the hotkey context and does not leak selection between sessions', async () => {
+      const runtime = setup([named('smart')]);
+      withDefault(runtime, 'fast');
+      await runtime.start('startup');
+      expect(await researcherModel(runtime)).toBe('smart-model');
+
+      let opened = 0;
+      const second = Object.create(runtime.ctx, {
+        sessionManager: { value: { getEntries: () => [], getBranch: () => [], getSessionId: () => 'second' } },
+        ui: {
+          value: {
+            notify: () => {},
+            custom: () => {
+              opened++;
+              return Promise.resolve({ action: 'close' });
+            },
+          },
+        },
+      }) as ExtensionContext;
+      await runtime.start('resume', second);
+      runtime.vimHandlers.get(PI_VIM_KEY_EVENT_ID)?.();
+      await Bun.sleep(0);
+      expect(opened).toBe(1);
+      expect(runtime.modalOpenCount()).toBe(0);
+      // The second session has no record, so it initializes from config instead of inheriting smart.
+      expect(await researcherModel(runtime)).toBe('fast-model');
     });
   });
 

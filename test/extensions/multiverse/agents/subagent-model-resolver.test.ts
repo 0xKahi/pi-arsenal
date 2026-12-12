@@ -109,6 +109,19 @@ describe('SubAgentModelResolver', () => {
     expect(resolver.currentSelection()).toEqual({ kind: 'baseline' });
   });
 
+  it('restores a selection over the configured default and falls back for removed presets', () => {
+    const settings = config({ defaultPreset: 'smart', presets: { smart: {}, fast: {} } });
+    const resolver = new SubAgentModelResolver(settings);
+    resolver.reset(settings, { kind: 'named', name: 'fast' });
+    expect(resolver.currentSelection()).toEqual({ kind: 'named', name: 'fast' });
+    resolver.reset(settings, { kind: 'baseline' });
+    expect(resolver.currentSelection()).toEqual({ kind: 'baseline' });
+    resolver.reset(config({ defaultPreset: 'smart', presets: { smart: {} } }), { kind: 'named', name: 'fast' });
+    expect(resolver.currentSelection()).toEqual({ kind: 'baseline' });
+    resolver.reset(settings);
+    expect(resolver.currentSelection()).toEqual({ kind: 'named', name: 'smart' });
+  });
+
   it('refreshes the settings model a discovered user agent resolves from', () => {
     const resolver = new SubAgentModelResolver(
       config({ subagents: { explorer: { enabled: true, model: { provider: 'user-provider', modelId: 'user-model', reasoning: 'high' } } } }),
