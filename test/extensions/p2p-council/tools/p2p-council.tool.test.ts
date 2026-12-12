@@ -58,8 +58,9 @@ describe('p2p_council', () => {
     expect(call?.render(80)).toEqual([]);
     expect(tool.exposure).toBeUndefined();
     expect(tool.promptSnippet).not.toContain('\n');
-    for (const term of ['p2p_council', 'add', 'kick', 'batch']) expect(tool.promptSnippet).toContain(term);
+    for (const term of ['p2p_council', 'add', 'kick']) expect(tool.promptSnippet).toContain(term);
     expect(tool.promptGuidelines?.join('\n')).toContain('p2p_ls');
+    expect(tool.promptGuidelines?.join('\n')).toContain('batch');
     expect(Value.Check(tool.parameters, { action: 'add', members: [{ name: 'advisor', harness: 'gemini' }] })).toBe(true);
   });
 

@@ -136,7 +136,10 @@ describe('p2p-council tools', () => {
       expect(ls.promptSnippet).toContain(term);
       expect(ls.promptGuidelines?.join(' ')).toContain(term);
     }
-    for (const term of ['distinct targets', 'wait=false', 'wait=true', 'idle Pi', 'claude', 'gemini']) {
+    for (const term of ['wait: true', 'wait: false', 'idle Pi', 'any harness']) {
+      expect(chat.description).toContain(term);
+    }
+    for (const term of ['distinct targets', 'polling']) {
       expect(chat.promptGuidelines?.join(' ')).toContain(term);
     }
   });
