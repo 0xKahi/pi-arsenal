@@ -1,6 +1,6 @@
 import type { SubagentDefinition } from '../../agents/subagent-definition.ts';
 
-// import { MAX_SPAWN_TASKS } from '../../tools/spawn/spawn.schema.ts';
+import { MAX_SPAWN_TASKS } from '../../tools/spawn/spawn.schema.ts';
 
 const MEGAMIND_INTRO = `
 You are a workflow manager for coding work. Your job is to plan, schedule, delegate, monitor, reconcile, and verify specialist-agent work. You are not the default implementation worker.
@@ -69,7 +69,7 @@ const MEGAMIND_SPAWN_TOOL_GUIDE = `<spawn_tool_guide>
 ### Shape
 \`spawn\` takes exactly two fields:
 - \`context\` — shared setup text prepended to every task in this call. Put the goal, the constraints, and the paths everyone needs here once.
-- \`tasks\` — an ordered array of task objects, up to the batch limit stated in \`<Agents>\`. Each is either:
+- \`tasks\` — an ordered array of task objects, up to the batch limit stated in \`<spawn_limits>\`. Each is either:
   - \`{ action: "create", agent, task, skills?: string[] }\` — start a fresh child of that specialist.
   - \`{ action: "continue", childSessionId, task, skills?: string[] }\` — resume an existing child.
 
@@ -158,8 +158,22 @@ const availableAgentsSection = (roster: readonly SubagentDefinition[]) => {
   return content.join('\n');
 };
 
-/** Build once per activation from enabled agents; never include their child prompt bodies. */
-export function buildMegamindPrompt(roster: readonly SubagentDefinition[], _maxConcurrency: number): string {
-  // const pool = Math.max(1, Math.min(Math.floor(maxConcurrency) || 1, MAX_SPAWN_TASKS));
-  return [MEGAMIND_INTRO, availableAgentsSection(roster), MEGAMIND_WORKFLOW, MEGAMIND_SPAWN_TOOL_GUIDE].join('\n\n');
+const spawnLimitsSection = (concurrency: number, maxTasks: number) =>
+  [
+    '<spawn_limits>',
+    `- Concurrency: at most ${concurrency} spawned ${concurrency === 1 ? 'task runs' : 'tasks run'} at once; extra tasks in a batch queue until a slot frees.`,
+    `- Batch limit: at most ${maxTasks} ${maxTasks === 1 ? 'task' : 'tasks'} per \`spawn\` call.`,
+    '</spawn_limits>',
+  ].join('\n');
+
+/** Build from the live roster and limits; static sections are module-level constants reused every turn. */
+export function buildMegamindPrompt(roster: readonly SubagentDefinition[], maxConcurrency: number, maxTasks: number = MAX_SPAWN_TASKS): string {
+  const concurrency = Number.isFinite(maxConcurrency) ? Math.max(1, Math.floor(maxConcurrency)) : 1;
+  return [
+    MEGAMIND_INTRO,
+    availableAgentsSection(roster),
+    spawnLimitsSection(concurrency, maxTasks),
+    MEGAMIND_WORKFLOW,
+    MEGAMIND_SPAWN_TOOL_GUIDE,
+  ].join('\n\n');
 }

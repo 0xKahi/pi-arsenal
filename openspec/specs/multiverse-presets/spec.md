@@ -25,39 +25,63 @@ For each registered agent, supplied fields in the selected named preset SHALL ov
 - **WHEN** a user selects the built-in default after a named preset
 - **THEN** all preset overrides are removed and original subagent settings remain unchanged
 
-### Requirement: Non-persistent preset selection
-Each parent session SHALL initialize its active preset from a valid `defaultPreset`, or the built-in default otherwise. Explicit switches SHALL remain in memory for that session only and SHALL NOT write configuration or persist a preset-selection preference. Starting, reopening, switching to a different session, or reloading the extension SHALL initialize selection from configuration again. Parent-persona switches and conversation-branch navigation within the same live session SHALL NOT reset it. If the selected preset no longer exists in current configuration, its effective selection SHALL be the built-in default.
+### Requirement: Session-persistent preset selection
+A parent session's effective preset selection SHALL be recorded in the session and restored when the session is started, resumed, forked, switched to, or reloaded. A fresh parent session SHALL initialize from a valid `defaultPreset`, or the built-in default otherwise, and record that initial effective selection. Each successful explicit switch SHALL record the new selection. Selection SHALL NOT write configuration. Persona switches and conversation-branch navigation SHALL NOT change it.
 
 #### Scenario: Configured initial preset
-- **WHEN** a parent session starts with `defaultPreset: "smart"` and a configured smart preset
-- **THEN** smart is initially active
+- **WHEN** a fresh parent session starts with `defaultPreset: "smart"` and a configured smart preset
+- **THEN** smart is initially active and that selection is recorded in the session
 
 #### Scenario: No configured initial preset
-- **WHEN** defaultPreset is absent or does not name a configured preset
-- **THEN** the built-in default is initially active
+- **WHEN** a fresh parent session starts and defaultPreset is absent or does not name a configured preset
+- **THEN** the built-in default is initially active and that baseline selection is recorded
 
-#### Scenario: Reopening does not restore a manual switch
-- **WHEN** a user selects a different preset and later reopens the session
-- **THEN** selection initializes from current configuration rather than the earlier manual choice
+#### Scenario: Reopening restores a manual switch
+- **WHEN** a user successfully selects a different preset and later reopens, resumes, or reloads the session
+- **THEN** the recorded selection is active rather than the one named by the current `defaultPreset`
+
+#### Scenario: Recorded baseline differs from a named default
+- **WHEN** a session recorded the built-in default and the configuration names or contains a preset called `default`, or has a `defaultPreset`
+- **THEN** restoring activates the built-in default and not the configured preset
+
+#### Scenario: Latest well-formed entry wins independent of branch
+- **WHEN** a session contains several selection records on different conversation branches, including later malformed or unsupported-version records
+- **THEN** the most recently appended well-formed supported record is restored regardless of the active branch
+
+#### Scenario: Legacy session without a record
+- **WHEN** an existing parent session has no selection record
+- **THEN** selection initializes from current configuration, as it did before persistence, and nothing is recorded by that restoration
+
+#### Scenario: Malformed record only
+- **WHEN** the only selection records are malformed or of an unsupported version
+- **THEN** they are ignored and selection initializes from current configuration
 
 #### Scenario: Same-process session transition
 - **WHEN** a user changes to a different parent session without restarting the process
-- **THEN** the previous session's in-memory choice is not carried into the new session
+- **THEN** the previous session's selection is not carried into the new session
 
 #### Scenario: Persona or branch change
 - **WHEN** a parent changes persona or navigates its conversation branch in the same live session
 - **THEN** its selected preset remains unchanged
 
 #### Scenario: Selected preset removed
-- **WHEN** the configuration provider no longer contains the selected preset
-- **THEN** subsequent model resolution and the preset picker use the built-in default
+- **WHEN** the recorded or in-memory selected preset is no longer present in current configuration
+- **THEN** subsequent model resolution and the preset picker use the built-in default, and the session is not rewritten by that fallback
 
 ### Requirement: Preset picker
-The Presets tab SHALL list a built-in `[default]` option first and every configured named preset. It SHALL mark exactly the effective active selection with `(active)` and initially focus it. Each preset SHALL display the available registered agents beneath its heading with modelId, provider, and reasoning previews after field inheritance. The preview SHALL distinguish unresolved parent inheritance rather than invent values, and SHALL NOT claim successful authentication or runtime availability. A configured preset named `default` SHALL remain separately selectable and visibly distinguishable from the built-in default.
+The Presets tab SHALL list a built-in `[default]` option first, then every configured preset, mark exactly the effective active selection with `(active)`, and initially focus it. Each preset SHALL list available agents one per line as `<agent>: <modelId> <thinking meter> <level> (<provider>)` after inheritance, for example `explorer: model ▮▮▮▮▯▯ high (provider)`. Previews SHALL show unresolved parent inheritance instead of inventing values and SHALL NOT claim authentication or availability.
 
 #### Scenario: Sparse preset preview
 - **WHEN** smart overrides only explorer and fixer retains its baseline settings
 - **THEN** smart's preview shows both available agents with their respective effective model configurations
+
+#### Scenario: Preview line format
+- **WHEN** an agent's effective configuration is model `model`, reasoning `high`, provider `provider`
+- **THEN** its preview line reads `explorer: model ▮▮▮▮▯▯ high (provider)` with the shared thinking meter styling
+
+#### Scenario: Unresolved inheritance is not invented
+- **WHEN** an agent's model or reasoning is inherited from a parent that the picker cannot resolve
+- **THEN** the line states the inheritance and shows no fabricated model, meter fill, or provider
 
 #### Scenario: No named presets
 - **WHEN** presets is absent or empty
@@ -75,35 +99,67 @@ The Presets tab SHALL list a built-in `[default]` option first and every configu
 - **WHEN** a preset references an unavailable provider or model
 - **THEN** the picker can display its configured values without authenticating, opening a child, or promising that the model will run
 
+#### Scenario: Only visible rows are rendered
+- **WHEN** the preset list exceeds the modal height or the terminal is resized or the theme changes
+- **THEN** only the visible rows are laid out, and cached preview lines follow the new width and theme
+
 ### Requirement: Preset switching interaction
-Parent sessions SHALL allow preset selection through the modal's existing Vim navigation and confirmation behavior. Successful confirmation SHALL activate the focused preset and close the modal without changing parent persona or agent availability. Only an explicit named preset confirmation can apply a parent model action. Cancel SHALL leave selection unchanged. Child sessions SHALL show preset selection as disabled and confirmation SHALL have no effect. Long lists and agent previews SHALL remain navigable within the available terminal dimensions.
+Parent sessions SHALL allow preset selection through the modal's existing Vim navigation and confirmation. Successful confirmation SHALL activate and record the focused preset and close the modal without changing persona or agent availability; a named preset's parent model action applies on confirmation. Cancel SHALL leave selection unchanged. Child sessions SHALL show selection as disabled with no effect. Long lists SHALL remain navigable within the terminal.
 
 #### Scenario: Parent selects a named preset
 - **WHEN** a parent focuses smart and confirms
-- **THEN** smart becomes active, the modal closes, and the next modal opening marks smart active
+- **THEN** smart becomes active and is recorded, the modal closes, and the next modal opening marks smart active
+
+#### Scenario: Failed confirmation records nothing
+- **WHEN** a parent confirms a named preset whose parent model action fails
+- **THEN** the previous selection remains active, no selection record is appended, and the user is notified
 
 #### Scenario: Cancel picker
 - **WHEN** a user moves focus to another preset and cancels
-- **THEN** the previously active preset remains active
+- **THEN** the previously active preset remains active and nothing is recorded
 
 #### Scenario: Child attempts a switch
 - **WHEN** a child session opens the Presets tab and confirms an option
-- **THEN** switching is visibly disabled and no preset or child model is changed
+- **THEN** switching is visibly disabled and no preset, child model, or selection record is changed
 
 #### Scenario: Long picker
 - **WHEN** presets and agent rows exceed the terminal viewport
 - **THEN** users can navigate all preset choices, inspect their agent rows, and confirm the focused preset without overflowing the modal bounds
 
-### Requirement: Explicit parent model action
-Confirming a named preset in a parent session SHALL apply its supplied `megamind` fields to the current host session immediately, independently of persona. Missing provider and model ID SHALL use their current parent values. Omitted reasoning SHALL retain the current level subject to host model limits. Automatic lineup selection SHALL NOT apply a parent action.
+### Requirement: Parent model action
+A named preset's supplied `megamind` fields SHALL be applied to the current host session as a parent model action, independently of persona, on explicit confirmation and once when a fresh parent session initializes from `defaultPreset`. Missing provider and model ID SHALL use their current parent values. Omitted reasoning SHALL retain the current level subject to host model limits. Both entry points SHALL share the same behavior and failure semantics.
 
 #### Scenario: Switch the parent and children together
 - **WHEN** a parent in either persona confirms a preset with megamind and fixer entries
 - **THEN** the next parent turn uses the requested parent settings and subsequent fixer spawns use their existing child resolution with the selected preset
 
-#### Scenario: Configured initial selection
-- **WHEN** a session starts, reopens, switches or reloads with a named defaultPreset containing megamind
-- **THEN** the child lineup initializes without changing the host model or reasoning; explicitly confirming that same active name applies its parent action
+#### Scenario: Fresh session applies the configured parent action once
+- **WHEN** a fresh parent session starts with a named defaultPreset containing megamind
+- **THEN** the child lineup is selected, the parent model and reasoning are applied once, and the selection is recorded
+
+#### Scenario: Fresh startup applies no action without parent fields
+- **WHEN** a fresh parent session starts with the built-in default, an unknown defaultPreset, or a named preset with a missing or empty megamind entry
+- **THEN** the host model and reasoning remain unchanged
+
+#### Scenario: Existing sessions never auto-apply
+- **WHEN** a session is resumed, forked, reloaded, or started from a Pi invocation that resumes an existing session, or already has a selection record or conversation content
+- **THEN** the recorded or configured lineup initializes without changing the host model or reasoning
+
+#### Scenario: Initial model metadata does not make a session existing
+- **WHEN** a new session's only content is initial model or reasoning metadata and it has no selection record
+- **THEN** it is treated as fresh and its configured parent action applies once
+
+#### Scenario: Child sessions never auto-apply
+- **WHEN** a child session starts, with or without a defaultPreset containing megamind
+- **THEN** no parent action is applied and no selection record is created
+
+#### Scenario: Reconfirmation reapplies
+- **WHEN** a parent explicitly confirms the already active named preset
+- **THEN** its parent action is applied again
+
+#### Scenario: Manual model change is preserved
+- **WHEN** a user changes the host model or reasoning manually after initialization
+- **THEN** later reloads or reopenings do not reapply the preset's parent action
 
 #### Scenario: No restoration
 - **WHEN** the parent changes persona, confirms the built-in default, or confirms a preset with a missing or empty megamind entry
@@ -113,9 +169,13 @@ Confirming a named preset in a parent session SHALL apply its supplied `megamind
 - **WHEN** the parent confirms a preset whose megamind entry supplies reasoning alone
 - **THEN** only the parent thinking level changes, within the current model's supported levels
 
-#### Scenario: Unavailable model
-- **WHEN** the requested parent model cannot be resolved or selected
-- **THEN** the user is notified and the previous parent settings and active lineup remain unchanged
+#### Scenario: Unavailable model on confirmation
+- **WHEN** a manual confirmation requests a parent model that cannot be resolved or selected
+- **THEN** the user is notified and the previous parent settings, active lineup, and recorded selection remain unchanged
+
+#### Scenario: Unavailable model at fresh startup
+- **WHEN** the fresh-session parent action cannot be resolved or selected
+- **THEN** the user is notified, the host settings remain unchanged, the selected child lineup is retained, and the selection is still recorded so it is not retried on later starts
 
 ### Requirement: Parent action preview
 A named preset with parent fields SHALL display a separately labeled parent action preview, distinct from any child row. Inspection SHALL NOT change session state or claim that the model is available.
@@ -123,3 +183,25 @@ A named preset with parent fields SHALL display a separately labeled parent acti
 #### Scenario: Inspect without applying
 - **WHEN** a user highlights a named preset containing megamind
 - **THEN** the picker identifies which model and reasoning confirmation would request for the parent without applying them
+
+### Requirement: Preset selection record
+Each recorded selection SHALL be a versioned, non-rendered session entry identifying either the built-in default or a named preset, and SHALL be stored by append order alongside the existing parent-persona record.
+
+#### Scenario: Record is not shown to the user or model
+- **WHEN** a selection is recorded
+- **THEN** it does not appear as a conversation message or in the model's context
+
+#### Scenario: Unsupported version
+- **WHEN** a record declares a version this release does not support
+- **THEN** it is ignored and earlier supported records remain eligible
+
+### Requirement: Session context refresh
+Each session start SHALL refresh the context used by Multiverse commands and the Pi Vim hotkey, and selection state SHALL belong to the current session only.
+
+#### Scenario: Hotkey after a session change
+- **WHEN** a user changes sessions in the same process and presses the Pi Vim hotkey
+- **THEN** the modal opens against the new session's context and selection
+
+#### Scenario: No leak into a fresh session
+- **WHEN** a user selects a preset in one session and then starts a new session in the same process
+- **THEN** the new session initializes independently from its own record or configuration

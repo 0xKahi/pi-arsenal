@@ -80,3 +80,19 @@ describe('runWithGlobalConcurrency', () => {
     ]);
   });
 });
+
+describe('runWithGlobalConcurrency error formatting', () => {
+  it('keeps nested causes and sanitizes plain-object rejections', async () => {
+    const results = await runWithGlobalConcurrency(['cause', 'object'], 2, async task => {
+      if (task === 'cause') throw new Error('outer', { cause: new Error('inner reason') });
+      throw { message: 'plain\u001b[31m failure' };
+    });
+
+    expect(results[0]).toMatchObject({ status: 'rejected' });
+    expect((results[0] as { error: string }).error).toContain('inner reason');
+    const second = (results[1] as { error: string }).error;
+    expect(second).toContain('plain');
+    expect(second).not.toContain('[object Object]');
+    expect(second).not.toContain('\u001b');
+  });
+});

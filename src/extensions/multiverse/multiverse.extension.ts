@@ -5,6 +5,7 @@ import { DebugLoggerUtil } from '../../utils/debug-logger.util.ts';
 import { emitSetAgentNameEvent } from '../../utils/emit-set-agentName-event.util.ts';
 import { PathUtil } from '../../utils/path.util.ts';
 import { PiToolManager } from '../../utils/pi-tool-manager.util.ts';
+import { isFreshSession, recordPresetSelection, restorePresetSelection } from './agents/preset-selection.ts';
 import { SessionRoleState } from './agents/session-role-state.ts';
 import type { SubagentDefinition } from './agents/subagent-definition.ts';
 import { type PresetSelection, SubAgentModelResolver } from './agents/subagent-model-resolver.ts';
@@ -16,10 +17,11 @@ import { openMultiverseModal } from './modal/open-multiverse-modal.ts';
 import { buildMegamindPrompt } from './orchestrator/orchestrator-prompts/megamind.ts';
 import { type ParentAgent, ParentAgentState } from './orchestrator/parent-agent.ts';
 import type { runSpawn } from './orchestrator/spawn-orchestrator.ts';
-import { latestChildInteraction } from './results/child-interaction.ts';
+import { indexLatestInteractions } from './results/child-interaction.ts';
 import { ChildAdmissionRegistry } from './runtime/child-admission.ts';
 import { ChildSessionRepository } from './runtime/child-session-repository.ts';
-import { createSpawnTool, SPAWN_TOOL_NAME } from './tools/spawn/spawn.tool.ts';
+import { createSpawnTool, SPAWN_TOOL_NAME, SpawnLiveRegistry } from './tools/spawn/spawn.tool.ts';
+import { formatError } from './ui/index.ts';
 
 const CODEMODE_TOOL_NAME = 'codemode';
 
@@ -55,14 +57,16 @@ export function registerMultiverse(pi: ExtensionAPI, dependencies: MultiverseDep
   const repository = dependencies.repository ?? new ChildSessionRepository();
   const admission = new ChildAdmissionRegistry();
   const subAgents = new SubAgentRegistry();
-  // Selection is deliberately extension-local: session starts reset it and switches never append entries.
+  // Selection is restored from the session record on each start; explicit switches append a record.
   const modelResolver = new SubAgentModelResolver(dependencies.config.getMultiverse());
   // Discovery and registration are deferred to activation so the project agents directory and trust
   // status can resolve against the session's working directory, which does not exist at factory load.
   const runtime: MultiverseRuntime = { roleState, parentAgentState, subAgents, modelResolver, parentSkills: new Map() };
 
+  const liveSpawnRows = new SpawnLiveRegistry();
   pi.registerTool(
     createSpawnTool({
+      liveComponents: liveSpawnRows,
       // Reuse the registry, but read the current model, configuration, and parent branch for each call.
       getExecutionContext: ctx => {
         const settings = dependencies.config.getMultiverse();
@@ -92,7 +96,14 @@ export function registerMultiverse(pi: ExtensionAPI, dependencies: MultiverseDep
           subagentReasoning: name => agentModel(name)?.reasoning,
           getSubAgent: name => subAgents.getSubAgent(name),
           parentSkills: () => parentSkills,
-          resolveContinuation: id => latestChildInteraction(ctx.sessionManager.getBranch(), id),
+          // One pass over the branch as it is for this call, built lazily so later batches re-read it.
+          resolveContinuation: (() => {
+            let index: ReturnType<typeof indexLatestInteractions> | undefined;
+            return (id: string) => {
+              index ??= indexLatestInteractions(ctx.sessionManager.getBranch());
+              return index.get(id);
+            };
+          })(),
         };
       },
       availableAgents: () => subAgents.availableSubAgents.map(agent => agent.name),
@@ -103,27 +114,36 @@ export function registerMultiverse(pi: ExtensionAPI, dependencies: MultiverseDep
     }),
   );
 
-  // Pi hosts create a fresh extension instance per session switch, fork, and reload, so today this
-  // fires once per instance. The SDK still permits `bindExtensions()` to run more than once, and a
-  // second activation would double-register the prompt hook, command, and key listener.
-  let activated = false;
-  pi.on('session_start', (_event, ctx) => {
+  // Pi discards in-flight tool rows at session boundaries without disposing them; stop their timers.
+  // `/tree` rebuilds the chat without a shutdown, so session_tree (and, defensively, session_start) also dispose.
+  const disposeLiveRows = () => liveSpawnRows.disposeAll();
+  pi.on('session_shutdown', disposeLiveRows);
+  pi.on('session_tree', disposeLiveRows);
+
+  // Discovery, command, key, and prompt hooks are installed once; per-session state is rebuilt on every start.
+  let startSession: ((reason: string | undefined, ctx: ExtensionContext) => Promise<void>) | undefined;
+  pi.on('session_start', async (event, ctx) => {
+    liveSpawnRows.disposeAll();
     const settings = dependencies.config.getMultiverse();
-    modelResolver.reset(settings);
     if (!settings.enabled) {
+      modelResolver.reset(settings);
       PiToolManager.removeActive(pi, [SPAWN_TOOL_NAME]);
       return;
     }
-    if (activated) return;
-    activated = true;
-    activateMultiverse(pi, dependencies, runtime, ctx);
+    startSession ??= activateMultiverse(pi, dependencies, runtime, ctx);
+    await startSession(event.reason, ctx);
   });
 
   return { roleState, parentAgentState };
 }
 
 /** Install enabled-only command, key-event, prompt, and activation behavior. */
-function activateMultiverse(pi: ExtensionAPI, dependencies: MultiverseDependencies, runtime: MultiverseRuntime, initialCtx: ExtensionContext): void {
+function activateMultiverse(
+  pi: ExtensionAPI,
+  dependencies: MultiverseDependencies,
+  runtime: MultiverseRuntime,
+  initialCtx: ExtensionContext,
+): (reason: string | undefined, ctx: ExtensionContext) => Promise<void> {
   const { roleState, parentAgentState, subAgents } = runtime;
   let latestCtx = initialCtx;
 
@@ -154,33 +174,88 @@ function activateMultiverse(pi: ExtensionAPI, dependencies: MultiverseDependenci
     }
   }
 
-  const entries = initialCtx.sessionManager.getEntries();
-  const role = roleState.classify(entries);
-  if (role.kind !== 'parent') {
-    let childError: string | undefined;
-    if (role.kind === 'invalid-child') childError = role.error;
-    else {
-      const registered = subAgents.getSubAgent(role.identity.agent);
-      if (registered?.enabled) {
-        runtime.registeredSubAgentSession = registered.agent;
-        emitSetAgentNameEvent(pi, { name: registered.agent.name, color: registered.agent.color, delay: 10 }); //delay as not to conflict with pi-qol own session_start event
-      } else {
-        childError = `Subagent "${role.identity.agent}" is ${registered ? 'disabled' : 'not registered'}.`;
+  //--- Internal Session Logic END ---
+
+  // Pi's setModel resets reasoning, so capture the prior level first and reapply it afterwards.
+  const applyParentAction = async (ctx: ExtensionContext, override: ReturnType<SubAgentModelResolver['presetOverride']>): Promise<boolean> => {
+    if (!override) return true;
+    const prior = pi.getThinkingLevel();
+    if (override.provider !== undefined || override.modelId !== undefined) {
+      // Fill a missing half of the pair from the live host.
+      const provider = override.provider ?? ctx.model?.provider;
+      const modelId = override.modelId ?? ctx.model?.id;
+      let target: ReturnType<ExtensionContext['modelRegistry']['find']>;
+      try {
+        target = provider && modelId ? ctx.modelRegistry.find(provider, modelId) : undefined;
+      } catch {
+        target = undefined;
+      }
+      if (!target) {
+        ctx.ui.notify(`multiverse: parent model ${provider ?? '?'}/${modelId ?? '?'} was not found; parent settings unchanged.`, 'error');
+        return false;
+      }
+      let switched = false;
+      try {
+        switched = await pi.setModel(target);
+      } catch {}
+      if (!switched) {
+        ctx.ui.notify(
+          `multiverse: could not switch parent to ${provider}/${modelId} (missing authorization or refused); parent settings unchanged.`,
+          'error',
+        );
+        return false;
       }
     }
-    PiToolManager.overrideActive(pi, runtime.registeredSubAgentSession?.tools ?? []);
-    if (childError) initialCtx.ui.notify(`pi-arsenal: ${childError}`, 'error');
-  } else {
-    const preferred = parentAgentState.restore(entries, config.defaultAgent);
+    // Pi clamps the level to what the current model supports.
+    const switchedModel = override.provider !== undefined || override.modelId !== undefined;
+    const level = override.reasoning ?? (switchedModel ? prior : undefined);
+    if (level !== undefined) pi.setThinkingLevel(level as ReturnType<ExtensionAPI['getThinkingLevel']>);
+    return true;
+  };
+
+  const recordSelection = (selection: PresetSelection): void => {
+    recordPresetSelection(selection, (customType, data) => pi.appendEntry(customType, data));
+  };
+
+  const startSession = async (reason: string | undefined, ctx: ExtensionContext): Promise<void> => {
+    latestCtx = ctx;
+    runtime.registeredSubAgentSession = undefined;
+    const settings = dependencies.config.getMultiverse();
+    const entries = ctx.sessionManager.getEntries();
+    const role = roleState.classify(entries);
+    if (role.kind !== 'parent') {
+      let childError: string | undefined;
+      if (role.kind === 'invalid-child') childError = role.error;
+      else {
+        const registered = subAgents.getSubAgent(role.identity.agent);
+        if (registered?.enabled) {
+          runtime.registeredSubAgentSession = registered.agent;
+          emitSetAgentNameEvent(pi, { name: registered.agent.name, color: registered.agent.color, delay: 10 }); //delay as not to conflict with pi-qol own session_start event
+        } else {
+          childError = `Subagent "${role.identity.agent}" is ${registered ? 'disabled' : 'not registered'}.`;
+        }
+      }
+      PiToolManager.overrideActive(pi, runtime.registeredSubAgentSession?.tools ?? []);
+      if (childError) ctx.ui.notify(`pi-arsenal: ${childError}`, 'error');
+      runtime.modelResolver.reset(settings);
+      return;
+    }
+    const preferred = parentAgentState.restore(entries, settings.defaultAgent);
     const active = preferred === 'megamind' && roster.length > 0 ? 'megamind' : 'default';
 
     parentAgentState.setActive(active);
     if (active === 'megamind') PiToolManager.addActive(pi, [SPAWN_TOOL_NAME]);
     else PiToolManager.removeActive(pi, [SPAWN_TOOL_NAME]);
-    if (!roster.length) initialCtx.ui.notify('pi-arsenal: No enabled valid Multiverse subagent is available; using Default.', 'warning');
+    if (!roster.length) ctx.ui.notify('pi-arsenal: No enabled valid Multiverse subagent is available; using Default.', 'warning');
     emitSetAgentNameEvent(pi, { name: active, color: active === 'megamind' ? AGENT_COLORS.megamind : undefined, delay: 10 }); //delay as not to conflict with pi-qol own session_start event
-  }
-  //--- Internal Session Logic END ---
+    const restored = restorePresetSelection(entries);
+    runtime.modelResolver.reset(settings, restored);
+    if (!restored && isFreshSession(reason, entries)) {
+      const selection = runtime.modelResolver.currentSelection();
+      await applyParentAction(ctx, runtime.modelResolver.presetOverride('megamind', selection));
+      recordSelection(selection);
+    }
+  };
 
   pi.on('before_agent_start', event => {
     if (runtime.registeredSubAgentSession) {
@@ -249,13 +324,12 @@ function activateMultiverse(pi: ExtensionAPI, dependencies: MultiverseDependenci
       };
     };
 
-    let childSessions: ChildSessionSnapshot[] = [];
-    try {
-      childSessions = buildChildSessionSnapshots(ctx.sessionManager.getBranch(), {
+    // Snapshots load lazily, once, when the Child sessions tab is first activated.
+    const childSessions = (): ChildSessionSnapshot[] =>
+      buildChildSessionSnapshots(ctx.sessionManager.getBranch(), {
         findContextWindow: (provider, model) => ctx.modelRegistry.find(provider, model)?.contextWindow,
         definitionSkills: name => subAgents.getSubAgent(name)?.agent.skills,
       });
-    } catch {}
     const result = await openMultiverseModal(
       ctx,
       {
@@ -276,42 +350,9 @@ function activateMultiverse(pi: ExtensionAPI, dependencies: MultiverseDependenci
     if (result.action === 'select') selectParentAgent(result.agent);
     // Keep preset selection parent-only even if a stale or synthetic modal result is returned.
     if (result.action === 'select-preset' && roleState.get().kind === 'parent') {
-      const override = runtime.modelResolver.presetOverride('megamind', result.selection);
-      if (override) {
-        // Pi's setModel resets reasoning, so capture the prior level first and reapply it afterwards.
-        const prior = pi.getThinkingLevel();
-        if (override.provider !== undefined || override.modelId !== undefined) {
-          // Fill a missing half of the pair from the live host.
-          const provider = override.provider ?? ctx.model?.provider;
-          const modelId = override.modelId ?? ctx.model?.id;
-          let target: ReturnType<ExtensionContext['modelRegistry']['find']>;
-          try {
-            target = provider && modelId ? ctx.modelRegistry.find(provider, modelId) : undefined;
-          } catch {
-            target = undefined;
-          }
-          if (!target) {
-            ctx.ui.notify(`multiverse: parent model ${provider ?? '?'}/${modelId ?? '?'} was not found; preset not applied.`, 'error');
-            return;
-          }
-          let switched = false;
-          try {
-            switched = await pi.setModel(target);
-          } catch {}
-          if (!switched) {
-            ctx.ui.notify(
-              `multiverse: could not switch parent to ${provider}/${modelId} (missing authorization or refused); preset not applied.`,
-              'error',
-            );
-            return;
-          }
-        }
-        // Pi clamps the level to what the current model supports.
-        const switchedModel = override.provider !== undefined || override.modelId !== undefined;
-        const level = override.reasoning ?? (switchedModel ? prior : undefined);
-        if (level !== undefined) pi.setThinkingLevel(level as ReturnType<ExtensionAPI['getThinkingLevel']>);
-      }
+      if (!(await applyParentAction(ctx, runtime.modelResolver.presetOverride('megamind', result.selection)))) return;
       runtime.modelResolver.select(result.selection);
+      recordSelection(result.selection);
     }
   };
 
@@ -330,7 +371,9 @@ function activateMultiverse(pi: ExtensionAPI, dependencies: MultiverseDependenci
   pi.events.on(PI_VIM_KEY_EVENT_ID, () => {
     if (latestCtx.mode !== 'tui') return;
     void openModal(latestCtx).catch(error => {
-      latestCtx.ui.notify(`multiverse: failed to open modal: ${error instanceof Error ? error.message : String(error)}`, 'error');
+      latestCtx.ui.notify(`multiverse: failed to open modal: ${formatError(error)}`, 'error');
     });
   });
+
+  return startSession;
 }

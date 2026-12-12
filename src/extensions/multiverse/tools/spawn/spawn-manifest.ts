@@ -54,7 +54,13 @@ export interface SpawnManifest {
   };
 }
 
-export function summarizeTelemetry(interactions: readonly ChildInteraction[], durationMs: number, model?: string): ChildTelemetry {
+/**
+ * Batch totals. The batch `model` is set only when every interaction ran on the same model;
+ * a mixed batch has no batch-level label (each task's own telemetry names its model).
+ */
+export function summarizeTelemetry(interactions: readonly ChildInteraction[], durationMs: number): ChildTelemetry {
+  const models = new Set(interactions.map(interaction => interaction.telemetry.model));
+  const model = models.size === 1 ? [...models][0] : undefined;
   return interactions.reduce<ChildTelemetry>(
     (total, interaction) => ({
       model: total.model,

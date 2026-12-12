@@ -1,5 +1,5 @@
 import { copyToClipboard, type Theme } from '@earendil-works/pi-coding-agent';
-import { stripTerminalSequences, visibleWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui';
+import { visibleWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui';
 import {
   BlockListLayer,
   BlockNavigator,
@@ -15,15 +15,11 @@ import {
 import type { ChildSessionSnapshot } from '../child-sessions/child-session-projection.ts';
 import { buildSpendLineSegments } from '../child-sessions/child-session-summary.ts';
 import type { TranscriptBlock } from '../child-sessions/transcript-blocks.ts';
+import { UNKNOWN_VALUE } from '../constants.ts';
+import { formatError, formatSkillsLine, renderContextMeter, renderThinkingMeter, sanitizeSingleLine, sanitizeTerminalText } from '../ui/index.ts';
 
-const safe = (text: string) =>
-  [...stripTerminalSequences(text)]
-    .filter(character => {
-      const code = character.codePointAt(0) ?? 0;
-      return (code >= 0x20 && code !== 0x7f) || character === '\n' || character === '\t';
-    })
-    .join('');
-const field = (text: string) => safe(text).replace(/[\r\n\t]/g, ' ');
+const safe = sanitizeTerminalText;
+const field = sanitizeSingleLine;
 const expandTabs = (line: string) => {
   let column = 0;
   return line
@@ -62,53 +58,97 @@ function entryHeader(theme: Theme, timestamp: string | null | undefined, crumbs:
   return cells.join(' ');
 }
 
+export type ChildSessionsSource = readonly ChildSessionSnapshot[] | (() => readonly ChildSessionSnapshot[]);
+
+const INDENT = '      ';
+
 export class ChildSessionsTab implements ModalTab {
   public readonly label = 'Child Sessions';
   private readonly navigator = new BlockNavigator();
   private context?: ModalTabContext;
+  private loaded?: readonly ChildSessionSnapshot[];
+  private readonly rowCache = new Map<number, string[]>();
+  private layout?: ReturnType<typeof layoutPreviewBlocks>;
 
+  /** `sessions` may be a loader; it runs once, on first activation (or first use). */
   public constructor(
     private readonly theme: Theme,
-    private readonly sessions: readonly ChildSessionSnapshot[],
+    private readonly source: ChildSessionsSource,
     private readonly copy: CopyCallback = copyToClipboard,
     private readonly requestRender?: () => void,
   ) {}
 
+  private get sessions(): readonly ChildSessionSnapshot[] {
+    if (this.loaded) return this.loaded;
+    const source = this.source;
+    try {
+      this.loaded = typeof source === 'function' ? source() : source;
+    } catch {
+      this.loaded = [];
+    }
+    return this.loaded;
+  }
+
   public attach(context: ModalTabContext): void {
     this.context = context;
+  }
+  /** Host theme switches keep the theme object, so drop styled rows. */
+  public invalidate(): void {
+    this.rowCache.clear();
+  }
+  public onActivate(): void {
+    void this.sessions;
   }
   public handleInput(_data: string): void {}
   public hints(): Hint[] {
     return this.sessions.length === 0 ? [] : [['Enter', 'Transcript']];
   }
 
-  public render(width: number, height: number | undefined): string[] {
-    if (this.sessions.length === 0) return [fitLine(this.theme.fg('muted', '  No child sessions on this branch.'), width)];
+  private rowHeight(session: ChildSessionSnapshot): number {
+    return session.grantedSkills?.length ? 6 : 5;
+  }
 
-    const rows = this.sessions.map(session => {
-      const summary = session.status === 'available' ? session.summary : undefined;
-      const spend = summary
-        ? buildSpendLineSegments(summary)
-            .map(segment => this.theme.fg(segment.tone, segment.text))
-            .join(' ')
-        : this.theme.fg('dim', '?');
-      const lines = [
-        entryHeader(this.theme, session.lastUsed, [session.agent], session.status === 'unavailable' ? 'unavailable' : undefined),
-        `      ${this.theme.fg('muted', field(session.childSessionId))}`,
-      ];
-      if (session.grantedSkills?.length) {
-        const list = `[${session.grantedSkills.map(field).join(', ')}]`;
-        lines.push(
-          `      ${this.theme.fg('toolDiffAdded', '+')}${this.theme.fg('muted', ' skills')}${this.theme.fg('dim', ' · ')}${this.theme.fg('muted', list)}`,
-        );
-      }
-      lines.push(
-        `      ${this.theme.fg('dim', `${field(summary?.provider ?? '—')}/${field(summary?.model ?? '—')} (thinking: ${field(summary?.thinkingLevel ?? '—')})`)}`,
-        `      ${spend}`,
-      );
-      return lines;
-    });
-    const layout = layoutPreviewBlocks(rows.map(row => row.length));
+  private buildRow(session: ChildSessionSnapshot): string[] {
+    const theme = this.theme;
+    const summary = session.status === 'available' ? session.summary : undefined;
+    const spend = summary
+      ? buildSpendLineSegments(summary)
+          .map(segment => theme.fg(segment.tone, segment.text))
+          .join(' ')
+      : '';
+    const lines = [
+      entryHeader(theme, session.lastUsed, [session.agent], session.status === 'unavailable' ? 'unavailable' : undefined),
+      `${INDENT}${theme.fg('muted', field(session.childSessionId))}`,
+    ];
+    const skills = formatSkillsLine(session.grantedSkills, theme);
+    if (skills) lines.push(`${INDENT}${skills}`);
+    const known = (value: string | undefined) => (value && value !== '—' ? value : undefined);
+    const provider = known(summary?.provider);
+    const model = known(summary?.model);
+    const name = provider || model ? `${provider ?? UNKNOWN_VALUE}/${model ?? UNKNOWN_VALUE}` : `${UNKNOWN_VALUE}/${UNKNOWN_VALUE}`;
+    lines.push(
+      `${INDENT}${renderThinkingMeter({ model: name, level: known(summary?.thinkingLevel) ?? UNKNOWN_VALUE }, theme)}`,
+      `${INDENT}${renderContextMeter(summary ? { percent: summary.contextPercent, window: summary.contextWindow } : undefined, theme)}`,
+      `${INDENT}${spend || theme.fg('dim', '?')}`,
+    );
+    return lines;
+  }
+
+  private row(index: number): string[] {
+    let row = this.rowCache.get(index);
+    if (!row) {
+      row = this.buildRow(this.sessions[index] as ChildSessionSnapshot);
+      this.rowCache.set(index, row);
+    }
+    return row;
+  }
+
+  public render(width: number, height: number | undefined): string[] {
+    const sessions = this.sessions;
+    if (sessions.length === 0) return [fitLine(this.theme.fg('muted', '  No child sessions on this branch.'), width)];
+
+    this.layout ??= layoutPreviewBlocks(sessions.map(session => this.rowHeight(session)));
+    const layout = this.layout;
     const showScroll = height !== undefined && height > 1 && layout.lines.length > height;
     const visible = Math.max(1, (height ?? layout.lines.length) - (showScroll ? 1 : 0));
     this.navigator.setExtent(layout, visible);
@@ -116,7 +156,7 @@ export class ChildSessionsTab implements ModalTab {
     const lines = layout.lines.slice(this.navigator.offset, this.navigator.offset + visible).map(ref => {
       if (!ref) return fitLine('', width);
       const gutter = ref.lineIndex === 0 ? (ref.blockIndex === this.navigator.selected ? this.theme.fg('accent', '→ ') : '  ') : '';
-      return fitLine(gutter + (rows[ref.blockIndex]?.[ref.lineIndex] ?? ''), width);
+      return fitLine(gutter + (this.row(ref.blockIndex)[ref.lineIndex] ?? ''), width);
     });
     if (showScroll)
       lines.push(
@@ -159,7 +199,7 @@ export class ChildSessionsTab implements ModalTab {
       try {
         transcript = session.getTranscriptBlocks();
       } catch (error) {
-        session = { ...session, status: 'unavailable', reason: error instanceof Error ? error.message : String(error) };
+        session = { ...session, status: 'unavailable', reason: formatError(error) };
       }
     }
     const blocks: TranscriptBlock[] =

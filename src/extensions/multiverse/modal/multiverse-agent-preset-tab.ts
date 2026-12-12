@@ -3,6 +3,7 @@ import type { Hint, ModalTab, NavigationAction } from '../../../libs/modal';
 import { fitLine } from '../../../libs/modal';
 import type { ModelConfig, ReasoningLevel } from '../../../schemas/shared-config.schema.ts';
 import type { PresetSelection } from '../agents/subagent-model-resolver.ts';
+import { renderThinkingMeter, sanitizeSingleLine } from '../ui/index.ts';
 
 export interface MultiverseAgentPresetTabState {
   selection: PresetSelection;
@@ -25,6 +26,11 @@ export class PresetsTab implements ModalTab {
   private scrollOffset = 0;
   private lastHeight = 1;
   private preserveHeadingContext = false;
+  private readonly optionStarts: number[] = [];
+  private readonly bodyCounts: number[] = [];
+  private readonly totalRows: number;
+  private readonly rowCache = new Map<number, string>();
+  private cachedWidth: number | undefined;
 
   public constructor(
     private readonly theme: Theme,
@@ -33,6 +39,14 @@ export class PresetsTab implements ModalTab {
     private readonly onConfirm: (selection: PresetSelection) => void,
   ) {
     this.options = state.options;
+    let rows = 0;
+    for (const option of this.options) {
+      const body = (this.parentParts(option).length > 0 ? 1 : 0) + Math.max(1, option.agents.length);
+      this.optionStarts.push(rows);
+      this.bodyCounts.push(body);
+      rows += 1 + body;
+    }
+    this.totalRows = rows;
     this.selected = Math.max(
       0,
       this.options.findIndex(option => sameSelection(option.selection, state.selection)),
@@ -48,9 +62,8 @@ export class PresetsTab implements ModalTab {
       return;
     }
     if (this.options.length === 1) {
-      const option = this.options[0];
-      if (option === undefined) return;
-      const { bodyHeight, maxOffset } = this.singlePresetViewport(this.lastHeight, this.bodyLines(option).length);
+      if (this.options[0] === undefined) return;
+      const { bodyHeight, maxOffset } = this.singlePresetViewport(this.lastHeight, this.bodyLength(0));
       if (action === 'step-back') this.scrollOffset = Math.max(0, this.scrollOffset - 1);
       if (action === 'step-forward') this.scrollOffset = Math.min(maxOffset, this.scrollOffset + 1);
       if (action === 'page-back') this.scrollOffset = Math.max(0, this.scrollOffset - bodyHeight);
@@ -85,7 +98,7 @@ export class PresetsTab implements ModalTab {
       this.preserveHeadingContext = false;
     } else {
       this.preserveHeadingContext = true;
-      const maxOffset = Math.max(0, this.allLines(1).length - Math.max(1, this.lastHeight - 1));
+      const maxOffset = Math.max(0, this.totalLines() - Math.max(1, this.lastHeight - 1));
       if (action === 'step-back' || action === 'page-back' || action === 'first')
         this.scrollOffset = Math.max(0, action === 'page-back' ? this.scrollOffset - Math.max(1, this.lastHeight - 1) : 0);
       if (action === 'step-forward' || action === 'page-forward' || action === 'last')
@@ -93,37 +106,45 @@ export class PresetsTab implements ModalTab {
     }
   }
 
+  /** Host theme/size change: drop width- and theme-dependent rows, never data. */
+  public invalidate(): void {
+    this.cachedWidth = undefined;
+    this.rowCache.clear();
+  }
+
   public hints(): Hint[] {
     return this.disabled ? [['Enter', 'Disabled']] : [['Enter', 'Switch']];
   }
 
   public render(width: number, height: number | undefined): string[] {
-    const viewport = Math.max(1, height ?? this.allLines(width).length);
+    const viewport = Math.max(1, height ?? this.totalLines());
     this.lastHeight = viewport;
     if (this.options.length === 1) return this.renderSinglePreset(width, viewport);
-    const lines = this.allLines(width);
-    const showOverflow = lines.length > viewport;
+    const total = this.totalLines();
+    const showOverflow = total > viewport;
     const listHeight = showOverflow ? Math.max(1, viewport - 1) : viewport;
     const selectedHeading = this.headingLineIndex(this.selected);
-    if (!this.preserveHeadingContext) this.keepHeadingVisible(selectedHeading, listHeight, lines.length);
-    const visible = lines.slice(this.scrollOffset, this.scrollOffset + listHeight);
+    if (!this.preserveHeadingContext) this.keepHeadingVisible(selectedHeading, listHeight, total);
+    const visible = this.visibleLines(this.scrollOffset, listHeight, width);
     if (showOverflow) {
-      visible.push(this.theme.fg('dim', `  (${this.scrollOffset + 1}-${Math.min(lines.length, this.scrollOffset + listHeight)}/${lines.length})`));
+      visible.push(fitLine(this.theme.fg('dim', `  (${this.scrollOffset + 1}-${Math.min(total, this.scrollOffset + listHeight)}/${total})`), width));
     }
-    return visible.map(line => fitLine(line, width));
+    return visible;
   }
 
   private renderSinglePreset(width: number, height: number): string[] {
     const option = this.options[0];
     if (option === undefined) return [];
-    const body = this.bodyLines(option);
-    const { bodyHeight, maxOffset, showOverflow } = this.singlePresetViewport(height, body.length);
+    const bodyLength = this.bodyLength(0);
+    const { bodyHeight, maxOffset, showOverflow } = this.singlePresetViewport(height, bodyLength);
     this.scrollOffset = Math.min(this.scrollOffset, maxOffset);
-    const lines = [this.renderHeading(option, true), ...body.slice(this.scrollOffset, this.scrollOffset + bodyHeight)];
+    const lines = [this.lineAt(0, width), ...this.visibleLines(1 + this.scrollOffset, bodyHeight, width)];
     if (showOverflow && height > 1) {
-      lines.push(this.theme.fg('dim', `  (${this.scrollOffset + 1}-${Math.min(body.length, this.scrollOffset + bodyHeight)}/${body.length})`));
+      lines.push(
+        fitLine(this.theme.fg('dim', `  (${this.scrollOffset + 1}-${Math.min(bodyLength, this.scrollOffset + bodyHeight)}/${bodyLength})`), width),
+      );
     }
-    return lines.map(line => fitLine(line, width));
+    return lines;
   }
 
   private singlePresetViewport(height: number, bodyLength: number): { bodyHeight: number; maxOffset: number; showOverflow: boolean } {
@@ -132,54 +153,97 @@ export class PresetsTab implements ModalTab {
     return { bodyHeight, maxOffset: Math.max(0, bodyLength - bodyHeight), showOverflow };
   }
 
-  private allLines(width: number): string[] {
-    const lines: string[] = [];
-    for (let index = 0; index < this.options.length; index++) {
-      const option = this.options[index];
-      if (option === undefined) continue;
-      lines.push(this.renderHeading(option, index === this.selected));
-      lines.push(...this.bodyLines(option));
+  private totalLines(): number {
+    return this.totalRows;
+  }
+
+  /** Row count of one option body (parent line + agent lines or the empty-roster line). */
+  private bodyLength(index: number): number {
+    return this.bodyCounts[index] ?? 0;
+  }
+
+  private ensureWidth(width: number): void {
+    if (this.cachedWidth === width) return;
+    this.cachedWidth = width;
+    this.rowCache.clear();
+  }
+
+  /** One fitted row by global index; only rows the viewport asks for are built. */
+  private lineAt(row: number, width: number): string {
+    this.ensureWidth(width);
+    let optionIndex = 0;
+    for (let low = 0, high = this.optionStarts.length - 1; low <= high; ) {
+      const mid = (low + high) >> 1;
+      if ((this.optionStarts[mid] ?? 0) <= row) {
+        optionIndex = mid;
+        low = mid + 1;
+      } else high = mid - 1;
     }
-    return lines.map(line => fitLine(line, width));
+    const option = this.options[optionIndex];
+    if (option === undefined) return '';
+    const bodyIndex = row - (this.optionStarts[optionIndex] ?? 0) - 1;
+    if (bodyIndex < 0) return fitLine(this.renderHeading(option, optionIndex === this.selected), width);
+    const cached = this.rowCache.get(row);
+    if (cached !== undefined) return cached;
+    const line = fitLine(this.bodyRow(option, bodyIndex), width);
+    this.rowCache.set(row, line);
+    return line;
   }
 
-  private bodyLines(option: PresetOption): string[] {
-    return [...this.parentLines(option), ...this.agentLines(option)];
+  private visibleLines(start: number, count: number, width: number): string[] {
+    const end = Math.min(this.totalLines(), start + count);
+    const lines: string[] = [];
+    for (let row = Math.max(0, start); row < end; row++) lines.push(this.lineAt(row, width));
+    return lines;
   }
 
-  private parentLines(option: PresetOption): string[] {
+  private bodyRow(option: PresetOption, index: number): string {
+    const parent = this.parentLine(option);
+    if (parent !== undefined) {
+      if (index === 0) return parent;
+      index -= 1;
+    }
+    if (option.agents.length === 0) return this.theme.fg('muted', '    No available agents.');
+    const agent = option.agents[index];
+    return agent === undefined ? '' : this.agentLine(option, agent);
+  }
+
+  private parentParts(option: PresetOption): string[] {
     const override = option.parentOverride;
     if (override === undefined) return [];
     const parts: string[] = [];
     if (override.provider !== undefined || override.modelId !== undefined) {
       const modelId = override.modelId ?? this.state.parentModel?.id ?? 'current model';
       const provider = override.provider ?? this.state.parentModel?.provider ?? 'current provider';
-      parts.push(`model ${safeText(modelId)} (${safeText(provider)})`);
+      parts.push(`model ${sanitizeSingleLine(modelId)} (${sanitizeSingleLine(provider)})`);
     }
-    if (override.reasoning !== undefined) parts.push(`reasoning ${safeText(override.reasoning)}`);
-    if (parts.length === 0) return [];
-    return [this.theme.fg('warning', `    Parent (on confirm, requested): ${parts.join(' / ')}`)];
+    if (override.reasoning !== undefined) parts.push(`reasoning ${sanitizeSingleLine(override.reasoning)}`);
+    return parts;
   }
 
-  private agentLines(option: PresetOption): string[] {
-    if (option.agents.length === 0) return [this.theme.fg('muted', '    No available agents.')];
+  private parentLine(option: PresetOption): string | undefined {
+    const parts = this.parentParts(option);
+    return parts.length === 0 ? undefined : this.theme.fg('warning', `    Parent (on confirm, requested): ${parts.join(' / ')}`);
+  }
+
+  /** `agent: model ▮▮▮▮▯▯ high (provider)`; unresolved parts state the inheritance instead of inventing values. */
+  private agentLine(option: PresetOption, agent: PresetOption['agents'][number]): string {
     const override = option.parentOverride;
-    return option.agents.map(agent => {
-      // Children inherit the parent as it would be after confirmation.
-      const modelId = agent.model.modelId ?? override?.modelId ?? this.state.parentModel?.id ?? 'inherits parent model';
-      const provider = agent.model.provider ?? override?.provider ?? this.state.parentModel?.provider ?? 'inherits parent provider';
-      const reasoning = agent.model.reasoning ?? override?.reasoning ?? this.state.parentReasoning ?? 'inherits parent reasoning';
-      return this.theme.fg(
-        'muted',
-        `    ${safeText(agent.name)}: ${safeText(modelId)} (${safeText(provider)}) / requested reasoning: ${safeText(reasoning)}`,
-      );
-    });
+    // Children inherit the parent as it would be after confirmation.
+    const modelId = agent.model.modelId ?? override?.modelId ?? this.state.parentModel?.id;
+    const provider = agent.model.provider ?? override?.provider ?? this.state.parentModel?.provider;
+    const reasoning = agent.model.reasoning ?? override?.reasoning ?? this.state.parentReasoning;
+    const unresolved = (what: string) => this.theme.fg('muted', `inherits parent ${what}`);
+    const parts = [
+      modelId !== undefined ? renderThinkingMeter({ model: modelId }, this.theme) : unresolved('model'),
+      reasoning !== undefined ? renderThinkingMeter({ level: reasoning }, this.theme) : unresolved('reasoning'),
+      provider !== undefined ? renderThinkingMeter({ provider }, this.theme) : this.theme.fg('muted', '(inherits parent provider)'),
+    ];
+    return `    ${this.theme.fg('muted', `${sanitizeSingleLine(agent.name)}:`)} ${parts.join(' ')}`;
   }
 
   private headingLineIndex(optionIndex: number): number {
-    let index = 0;
-    for (const option of this.options.slice(0, optionIndex)) index += 1 + this.parentLines(option).length + Math.max(1, option.agents.length);
-    return index;
+    return this.optionStarts[optionIndex] ?? 0;
   }
 
   private keepHeadingVisible(heading: number, height: number, lineCount: number): void {
@@ -198,7 +262,7 @@ export class PresetsTab implements ModalTab {
           : '[default]'
         : option.selection.name === 'default'
           ? '[default] (configured)'
-          : `[${safeText(option.selection.name)}]`;
+          : `[${sanitizeSingleLine(option.selection.name)}]`;
     const styledLabel = selected ? this.theme.fg('accent', label) : label;
     const activeMarker = active ? this.theme.fg('success', ' (active)') : '';
     const disabledMarker = this.disabled ? this.theme.fg('dim', ' (disabled)') : '';
@@ -208,13 +272,4 @@ export class PresetsTab implements ModalTab {
 
 function sameSelection(left: PresetSelection, right: PresetSelection): boolean {
   return left.kind === right.kind && (left.kind !== 'named' || right.kind !== 'named' || left.name === right.name);
-}
-
-function safeText(value: string): string {
-  let output = '';
-  for (const character of value) {
-    const code = character.codePointAt(0) ?? 0;
-    output += code < 0x20 || code === 0x7f ? ' ' : character;
-  }
-  return output;
 }

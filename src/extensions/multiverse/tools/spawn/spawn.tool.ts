@@ -15,7 +15,7 @@ import {
   summarizeTelemetry,
   toManifestTask,
 } from './spawn-manifest.ts';
-import { buildSpawnRows, SpawnResultComponent } from './spawn-result.component.ts';
+import { buildSpawnRows, SpawnResultComponent, type SpawnTimerLifecycle } from './spawn-result.component.ts';
 
 export { SPAWN_TOOL_NAME };
 
@@ -65,7 +65,35 @@ class SpawnCallGate {
   }
 }
 
+/**
+ * Tracks components that currently own a live timer. Pi discards in-flight tool rows on
+ * `/new`, `/resume`, `/tree`, and reload without disposing them, so the extension calls
+ * `disposeAll()` on session shutdown to stop every orphaned timer.
+ */
+export class SpawnLiveRegistry implements SpawnTimerLifecycle {
+  private readonly live = new Set<SpawnResultComponent>();
+
+  started = (component: SpawnResultComponent): void => {
+    this.live.add(component);
+  };
+
+  stopped = (component: SpawnResultComponent): void => {
+    this.live.delete(component);
+  };
+
+  get size(): number {
+    return this.live.size;
+  }
+
+  disposeAll(): void {
+    for (const component of [...this.live]) component.dispose();
+    this.live.clear();
+  }
+}
+
 export interface SpawnToolHost {
+  /** Shared with the extension so session boundaries can stop live timers. */
+  liveComponents?: SpawnLiveRegistry;
   /** The tool is only callable while this returns dependencies; Default parents and children return undefined. */
   getExecutionContext: (ctx: ExtensionContext) => SpawnOrchestratorDependencies | { error: string } | undefined;
   availableAgents: () => Iterable<string>;
@@ -76,6 +104,9 @@ export interface SpawnToolHost {
 }
 
 export function createSpawnTool(host: SpawnToolHost): ToolDefinition<typeof spawnParameters, SpawnToolDetails> {
+  // Inputs each live component was last updated from; identical inputs skip row rebuilding on timer-driven repaints.
+  const sources = new WeakMap<SpawnResultComponent, { details: unknown; args: unknown; isPartial: boolean }>();
+  const liveComponents = host.liveComponents ?? new SpawnLiveRegistry();
   // Keep spawn calls serialized without making unrelated tools in the assistant turn sequential.
   const gate = new SpawnCallGate();
   return {
@@ -153,7 +184,9 @@ export function createSpawnTool(host: SpawnToolHost): ToolDefinition<typeof spaw
       const details = isSpawnToolDetails(result.details) ? result.details : undefined;
       // Reuse the live component across renders so spinner and timer state survive.
       const prior = context?.lastComponent;
-      const component = prior instanceof SpawnResultComponent ? prior : new SpawnResultComponent(theme, context?.invalidate ?? (() => {}));
+      const component =
+        prior instanceof SpawnResultComponent ? prior : new SpawnResultComponent(theme, context?.invalidate ?? (() => {}), Date.now, liveComponents);
+      component.setTheme(theme);
       if (!details && !isPartial) {
         component.dispose();
         return new Text(
@@ -165,11 +198,18 @@ export function createSpawnTool(host: SpawnToolHost): ToolDefinition<typeof spaw
           0,
         );
       }
+      const source = sources.get(component);
+      if (source && source.details === details && source.args === context?.args && source.isPartial === isPartial) {
+        component.setExpanded(expanded);
+        return component;
+      }
+      sources.set(component, { details, args: context?.args, isPartial });
       component.update({
         rows: buildSpawnRows({ args: context?.args, details, definitionSkills: host.definitionSkills }),
         expanded,
         boundaryNonce: details?.boundaryNonce,
         sharedContext: context?.args?.context,
+        live: isPartial,
       });
       return component;
     },
@@ -188,7 +228,7 @@ function buildManifest(
     context: input.context,
     // References only: a child's response body lives in that child's own session (D15).
     tasks: input.tasks.map((task, index) => toManifestTask(task, interactions[index])),
-    telemetry: summarizeTelemetry(interactions, durationMs, interactions[0]?.telemetry.model),
+    telemetry: summarizeTelemetry(interactions, durationMs),
     counts: {
       total: input.tasks.length,
       succeeded: interactions.filter(interaction => interaction.status === 'success').length,

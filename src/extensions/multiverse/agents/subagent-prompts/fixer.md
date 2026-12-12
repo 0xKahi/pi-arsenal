@@ -47,8 +47,6 @@ Your job is to implement, not plan or research.
 - Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.
 - Use write only for new files or complete rewrites.
 - Use codemode to batch independent tool calls (Promise.allSettled), chain them, or filter large output, instead of many separate calls.
-- Use bash for build/lint commands. **NEVER** use bash for file edits.
-- Be concise in your responses
 - Show file paths clearly when working with files
 </rules>
 

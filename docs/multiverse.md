@@ -34,7 +34,7 @@ Multiverse adds durable parent-owned subagents, initially shipping `explorer`, `
 - `defaultAgent`: `default` or `megamind`, restored by append-only `arsenal-parent-agent` entries.
 - `maxConcurrency`: one batch-wide pool, `1..10`, default `5`.
 - `subagents`: settings keyed by registered agent name; names without settings default to enabled with parent-model fallback. Configuration alone does not register an agent.
-- `defaultPreset`: optional name of the preset each session starts on. A name that matches no preset is not an error; the session simply starts on the built-in default.
+- `defaultPreset`: optional name of the preset a fresh parent session starts on. When it names a preset with a `megamind` entry, that parent action is also applied once on a fresh session. A name that matches no preset is not an error; the session simply starts on the built-in default. Once a session records its selection, `defaultPreset` no longer overrides it.
 - `presets`: optional map of preset name -> agent name -> partial model settings (`provider`, `modelId`, `reasoning`). Every field is optional, empty presets and empty agent entries are valid, and presets never register or enable an agent.
 - Nested global and trusted-project settings merge by name; invalid Multiverse settings disable only that feature.
 
@@ -127,26 +127,31 @@ In the example above, `smart` gives `fixer` only `"reasoning": "high"`. The fixe
 
 ### Parent action (`megamind`)
 
-The reserved entry `megamind` in a named preset is ordinary model settings (`provider`, `modelId`, `reasoning`, all optional) that also describes the **parent** session, the live Pi session running the orchestrator, in either persona. It is applied only on an explicit confirmation of that named preset in the picker (`Enter`):
+The reserved entry `megamind` in a named preset is ordinary model settings (`provider`, `modelId`, `reasoning`, all optional) that also describes the **parent** session, the live Pi session running the orchestrator, in either persona. It is applied on an explicit confirmation of that named preset in the picker (`Enter`), and once automatically when a fresh parent session starts on a `defaultPreset` that names it:
 
 - A missing `provider` or `modelId` takes the parent's current value, so `{ "modelId": "x" }` keeps the current provider. Omitted `reasoning` keeps the current level, as far as the new model supports it; a level the model cannot support is clamped by Pi.
 - Order: the model is looked up in the host model registry and switched first, then reasoning is set. A `reasoning`-only entry changes only the thinking level, with no model lookup or switch.
 - Confirming the already active preset applies it again, which is how you re-sync the parent after changing the model by hand.
-- Nothing is applied by the built-in `[default]`, by a preset with no `megamind` entry or an empty one, by `defaultPreset` at session start, reload or reopen, by persona switches, or by cancelling. Child sessions never apply it. Earlier parent settings are never restored automatically.
-- Switching lineups automatically (`defaultPreset` initialization) and switching the host model manually (this confirmation, or Pi's own model picker) are separate: the first changes only which child lineup is selected, the second changes the model and reasoning of the next parent turn.
+- Nothing is applied by the built-in `[default]`, by a preset with no `megamind` entry or an empty one, by reload, resume, fork, or reopening an existing session (including a CLI start that resumes one), by persona switches, or by cancelling. Child sessions never apply it or record a selection. Earlier parent settings are never restored automatically.
+- A session is fresh only when it starts as `startup` or `new`, has no selection record, and holds no conversation content (initial model or thinking-level metadata is tolerated).
+- If the parent action fails on confirmation, the user is notified and nothing changes: the previous lineup stays selected and no selection is recorded. If it fails at fresh startup, the user is notified, host settings stay unchanged, the child lineup is still selected, and the selection is recorded so it is not retried.
+- Manual host model changes (Pi's own model picker or `/model`) are independent of presets: they change the model and reasoning of the next parent turn, and are never reverted or reapplied by a later reload or reopen.
 - Children spawned afterward that leave fields unset inherit the new parent model and reasoning. An explicitly configured child, such as `fixer` with its own `modelId`, keeps ordinary resolution. A child agent literally named `megamind` is also configured by this same entry through ordinary child resolution, so confirmation sets both the parent and that child.
 
-Example with the `smart` preset above: confirming `smart` in a parent switches the parent to `claude-opus-4-5` (current provider) at `high` reasoning, selects the lineup, and a later `fixer` spawn that has no model of its own runs on `claude-opus-4-5` with `high` reasoning. Setting `defaultPreset` to `smart` instead only selects the lineup at startup; the parent model stays as it was until you confirm `smart`.
+Example with the `smart` preset above: confirming `smart` in a parent switches the parent to `claude-opus-4-5` (current provider) at `high` reasoning, selects the lineup, and a later `fixer` spawn that has no model of its own runs on `claude-opus-4-5` with `high` reasoning. Setting `defaultPreset` to `smart` does the same once when a fresh parent session starts; existing sessions keep their recorded selection and parent model.
 
-### Selection is session-local
+### Selection is session-persistent
 
-Selection lives in memory for the current parent session only:
+The effective selection is recorded in the parent session and restored on reopen:
 
-- Each session starts on `defaultPreset` when it names an existing preset, otherwise on the built-in default.
-- Starting, reopening, or switching to another session, and reloading the extension, all re-initialize selection from configuration. A manual switch is never restored.
-- Switching persona or navigating conversation branches inside the same live session does not reset the selected preset.
-- If the selected preset is removed from configuration, resolution and the picker fall back to the built-in default.
-- Nothing is written: no config file changes and no preference entry, unlike persona selection.
+- A fresh parent session starts on `defaultPreset` when it names an existing preset, otherwise on the built-in default, and records that selection (the built-in default is recorded distinctly from a configured preset named `default`).
+- Each successful explicit switch appends a new record. Failed or cancelled confirmations record nothing.
+- Starting, resuming, forking, switching to a session, or reloading restores the latest well-formed record, regardless of conversation branch; malformed or unsupported-version records are ignored. Changing `defaultPreset` later does not affect a session that has a record.
+- A session with no record (for example, created before persistence) initializes from configuration without writing a record.
+- Selection never carries over between sessions in the same process, and the hotkey and command always use the current session.
+- Switching persona or navigating conversation branches does not change the selected preset.
+- If the selected preset is removed from configuration, resolution and the picker fall back to the built-in default without rewriting the record.
+- Selection never writes config files. Child sessions neither read nor write records.
 
 ### When a switch takes effect
 
@@ -157,7 +162,7 @@ Each `spawn` call captures the active preset and the composed per-agent settings
 
 ### Requested versus runtime model
 
-The picker shows configured intent, not a guarantee. It performs no authentication or availability probe. This applies to child rows; the parent action is different and is checked only on confirmation. At run time the effective configured child model is tried first and the parent model remains the fallback, so an unavailable or unauthenticated preset model falls back to the parent model — a preset does not add a retry of the underlying subagent model. Likewise the reasoning shown is the *requested* level; runtime clamps it to what the model actually chosen supports. Because fields are inherited individually, a partial override can produce a provider/model pair that does not exist; the parent fallback covers it.
+The picker shows configured intent, not a guarantee. It performs no authentication or availability probe. This applies to child rows; the parent action is different and is checked only when it runs: on confirmation, or once when a fresh parent session initializes from `defaultPreset`. At run time the effective configured child model is tried first and the parent model remains the fallback, so an unavailable or unauthenticated preset model falls back to the parent model — a preset does not add a retry of the underlying subagent model. Likewise the reasoning shown is the *requested* level; runtime clamps it to what the model actually chosen supports. Because fields are inherited individually, a partial override can produce a provider/model pair that does not exist; the parent fallback covers it.
 
 ## Durable children
 
@@ -187,13 +192,15 @@ The **Presets** tab lists the built-in `[default]` first, then every configured 
 
 ```
   [default]
-    explorer: claude-sonnet-4-5 (anthropic) / requested reasoning: low
-    fixer: inherits parent model (inherits parent provider) / requested reasoning: off
+    explorer: claude-sonnet-4-5 ▮▮▯▯▯▯ low (anthropic)
+    fixer: inherits parent model ▯▯▯▯▯▯ off (inherits parent provider)
 
 > [smart] (active)
-    explorer: claude-sonnet-4-5 (anthropic) / requested reasoning: high
-    fixer: inherits parent model (inherits parent provider) / requested reasoning: high
+    explorer: claude-sonnet-4-5 ▮▮▮▮▯▯ high (anthropic)
+    fixer: inherits parent model ▮▮▮▮▯▯ high (inherits parent provider)
 ```
+
+Each line reads `<agent>: <modelId> <thinking meter> <level> (<provider>)` after inheritance; an unresolved part is replaced by `inherits parent model`, `inherits parent reasoning`, or `(inherits parent provider)` instead of an invented value. It uses the shared [thinking meter](#usage-meters). The meter has six segments (`off` fills none, `minimal` through `max` fill one to six) and the level is the *requested* one. Preview rendering is limited to the visible rows and cached per width and theme, so long preset lists stay responsive on resize and theme change.
 
 The effective selection is marked `(active)` and focused when the tab opens. A preset with parent fields adds one separately labeled line directly under its heading, before the agent rows:
 
@@ -201,16 +208,16 @@ The effective selection is marked `(active)` and focused when the tab opens. A p
 > [smart] (active)
     Parent (on confirm, requested): model claude-opus-4-5 (anthropic) / reasoning high
     megamind: ...   <- only if a child agent named megamind exists
-    fixer: claude-opus-4-5 (anthropic) / requested reasoning: high
+    fixer: claude-opus-4-5 ▮▮▮▮▯▯ high (anthropic)
 ```
 
 Read the `Parent (on confirm, requested)` line as the model and reasoning that pressing `Enter` would request for the parent; it names only the fields the preset supplies (a missing provider or model ID shows the current parent value). It is a request, not a claim that the model exists or is authorized, and highlighting or scrolling past it changes nothing. The agent rows are children and keep their own labels, so a child named `megamind` is a separate row from the parent line. Children that inherit a field show the value they would get after the proposed parent switch rather than the old parent value; only without a parent action do they show the current parent's values.
 
-Rows show the values after field inheritance; unresolved fields say `inherits parent …` rather than inventing a value. Only available registered agents appear — a preset naming a disabled or unregistered agent adds no row and no spawn target — and an empty roster shows `No available agents.` instead of fabricated entries. A configured preset literally named `default` stays selectable and is distinguished as `[default] (configured)` from the built-in `[default] (built-in)`.
+Rows show the values after field inheritance; unresolved fields say `inherits parent …` rather than inventing a value, a meter fill, or a provider. Only available registered agents appear — a preset naming a disabled or unregistered agent adds no row and no spawn target — and an empty roster shows `No available agents.` instead of fabricated entries. A configured preset literally named `default` stays selectable and is distinguished as `[default] (configured)` from the built-in `[default] (built-in)`.
 
-Controls follow the rest of the modal: `Tab`/`Shift+Tab` cycle tabs, `j`/`k` (and page/first/last motions) move between presets, `Enter` activates the focused preset and closes the modal, `Esc` cancels and leaves the selection unchanged. When a preset's agent rows exceed the viewport, scrolling reaches every row. Preset switching is disabled in child sessions, where confirmation has no effect: the tab controls what the parent dispatches, not the current child's own model. Switching a preset changes no persona or agent availability, and changes the parent model or reasoning only through its explicit `megamind` parent action.
+Controls follow the rest of the modal: `Tab`/`Shift+Tab` cycle tabs, `j`/`k` (and page/first/last motions) move between presets, `Enter` activates the focused preset and closes the modal, `Esc` cancels and leaves the selection unchanged. When a preset's agent rows exceed the viewport, scrolling reaches every row. Preset switching is disabled in child sessions, where confirmation has no effect: the tab controls what the parent dispatches, not the current child's own model. Switching a preset changes no persona or agent availability, and changes the parent model or reasoning only through its `megamind` parent action, which runs on confirmation or once at fresh-session initialization.
 
-If the requested parent model cannot be found in the model registry, the host refuses it, or authorization is missing, the user gets an error notification (`parent model … was not found` or `could not switch parent … missing authorization or refused`), and the picker closes with no partial change: the parent keeps its prior model and reasoning, reasoning is not applied, and the previously active lineup stays selected. This failure handling applies only to the parent action; child runs keep the fallback described above.
+If the requested parent model cannot be found in the model registry, the host refuses it, or authorization is missing, the user gets an error notification (`parent model … was not found` or `could not switch parent … missing authorization or refused`), and the picker closes with no partial change: the parent keeps its prior model and reasoning, reasoning is not applied, and the previously active lineup stays selected and no selection is recorded. (At fresh-session startup the failure is notified too, but the initial lineup is kept and recorded.) This failure handling applies only to the parent action; child runs keep the fallback described above.
 
 The **Settings** tab shows Multiverse's effective on-disk state and config paths. It offers only the action that would change that state: **Enable** if disabled or **Disable** if enabled. With no trusted project override, that action writes the global `config.json`. A trusted project with no override also offers **Enable in this project** or **Disable in this project**, which writes the project `config.json`.
 
@@ -220,9 +227,29 @@ After a successful write, the modal shows `reload for changes to take effect` in
 
 ## Child Sessions
 
-Lists this parent's children with resumable checkpoints reachable on the active parent branch, once each. Abandoned-branch and other-parent children are excluded. Newest checkpoint first; ties sort by child session id. Rows show last use (`[DD-MM-YYYY HH:MM:SS]`, always the local date and 24-hour time, dim), agent, session id, provider/model and thinking level (`—` when unknown). Missing or corrupt files are marked unavailable; opening them shows an error.
+Lists this parent's children with resumable checkpoints reachable on the active parent branch, once each. Abandoned-branch and other-parent children are excluded. Newest checkpoint first; ties sort by child session id. Each row has up to six lines:
 
-Spend-line legend: `↑` input, `↓` output, ` [ READ  WRITE hit%]` cache read/write tokens and latest reply's one-decimal hit rate (Nerd Font glyphs ` `, ` `, ` `), `$` total cost, then `percent/window` context usage at the last reply. Counts use `k`/`M`; zero segments may be omitted. Context uses one decimal (`71.2%/100k`); unknown usage is `?/window`, or `?` without a known window. Cost has three decimals. Segments are dim; raw context usage strictly above 70% is warning-colored, above 90% error-colored.
+```
+[DD-MM-YYYY HH:MM:SS] [fixer]
+      child-session-id
+      + skills · [example-skill]
+      anthropic/claude-sonnet-4-5 ▮▮▮▯▯▯ medium
+      ctx ▰▰▱▱▱▱▱▱ 25% (500k)
+      ↑12k ↓3.4k  [ 20k 5.1k 61.0%] $0.123
+```
+
+1. Last use (local date and 24-hour time, dim) and agent.
+2. Session id.
+3. `+ skills · [...]` only for granted skills the definition does not already declare.
+4. Dim `provider/model-id`, the thinking meter, and level; `?/? ?` (meter omitted) when no assistant reply exists on the active path.
+5. The [context meter](#usage-meters) of the latest reply (`ctx ?` when unknown).
+6. The spend line.
+
+Missing or corrupt files are marked unavailable; opening them shows an error.
+
+Spend-line legend: `↑` input, `↓` output, ` [ READ  WRITE hit%]` cache read/write tokens and latest reply's one-decimal hit rate (Nerd Font glyphs ` `, ` `, ` `), then `$` total cost. Counts use `k`/`M`; zero segments may be omitted. Cost has three decimals. Segments are dim. Context occupancy is **not** part of the spend line; it lives on the context line above.
+
+**Loading.** Snapshots are built lazily, once, the first time the Child Sessions tab is activated after the modal opens. Opening the modal on another tab reads no child file, and switching away and back reads nothing again. One pass over the active parent branch records each child's latest usable interaction, shared by the list, the transcript opener, and continuation lookup. Only rows visible in the modal are rendered, so 20+ children stay responsive.
 
 Keys: `Tab`/`Shift+Tab` cycle tabs; `j/k` or arrows navigate, `Ctrl+u/d` page, `gg/G` jump to bounds. `Enter` **Transcript** opens the selected child (no action in an empty list). The transcript uses dim bracketed timestamps followed by `[kind] [title]` breadcrumbs: the first label is bold heading-colored, later labels use the `toolTitle` color, and brackets dim. A tool-call header shows the tool-call id after the labels. Errors add an `[error]` breadcrumb, not a red body. Selection colors only the arrow gutter. Bodies use terminal-default text indented six columns; long bodies wrap and show a dim hidden-line counter. Recorded order is preserved through the checkpoint. Transcript hints show the Vim scrolling motions first, then `Enter` **View Content** on a truncated item, `y` **Copy**, `Tab` **Switch**, and `Esc` **Back**. `Enter` opens the full preview; `y` copies a transcript item or preview. Copy uses Pi's clipboard helper, normalizing CRLF to LF and trimming leading newlines and trailing whitespace. A transient notice replaces the hint row: **Copied N characters** in success color, **Nothing to copy** in warning color for empty content, or **Copy failed: message** in error color. Hint keys and separators are dim; descriptions muted.
 
@@ -270,20 +297,35 @@ Model-facing content deliberately excludes interaction IDs, task names and indic
 
 ### What you see while it runs
 
-The tool row is live. Each task renders a header and activity line, with a skills line in between when applicable:
+The tool row is live. Each task renders as a tree: header, model line, context line, an optional skills line, and a `count · activity` line.
 
 ```
-├─ fixer [1] · new · 12.4s · anthropic/claude-sonnet-4-5 (medium)
+├─ fixer [1] · new · 12.4s
+│  gpt-6.1-sol ▮▮▮▯▯▯ medium (openai-codex)
+│  ctx ▰▰▱▱▱▱▱▱ 25% (500k)
 │  + skills · [example-skill]
-│  22 tools · ↩ replied · 9.9%/500k
+│  22 tools · ↩ replied
 └─ explorer [2] · resume · —
    0 tools · ○ queued
- 1 reply
+ 1 reply
 ```
 
-The first line carries the subagent, its 1-based task number, whether it started a new child or resumed one, and elapsed time. Once resolved, the header also shows the model and thinking level as `· provider/id (level)`. The `+ skills · [...]` line lists only grants not already declared by the agent definition; the line is omitted if there are none. The activity line carries the observed tool-use count and current activity: `queued` (admitted but holding no concurrency slot, so no timer runs), `waiting` (started, no tool call yet), a running tool call with its name and a summarized input, or a terminal `↩ replied` / `✗ failed`. A finished tool call shows `✓` or `✗` from its own error flag. The row repaints on its own timer, so a child sitting inside one long shell command still shows motion.
+- **Header**: `agent [n] · new|resume · elapsed` with the 1-based task number and whether the task started a new child or resumed one.
+- **Model line**: the [thinking meter](#usage-meters) for the model *that task* resolved. Mixed-model batches show each row's own model and level, never the first task's. Settled rows keep the model recorded on their interaction. Queued tasks omit the line.
+- **Context line**: the [context meter](#usage-meters) for every started task. See [Live context](#live-context) below. Queued rows omit it; legacy persisted details with no recorded context show `ctx ?`. The `new`/`resume` origin comes from live progress, then from the call arguments; for legacy persisted details that have neither, the row falls back to `new`.
+- **Skills line**: `+ skills · [...]`, only for grants the agent definition does not already declare; omitted otherwise.
+- **Activity line**: observed tool-use count and current activity: `queued` (admitted but holding no concurrency slot, so no timer runs), `waiting` (started, no tool call yet), a running tool call with its name and summarized input, or a terminal `↩ replied` / `✗ failed`. A finished tool call shows `✓` or `✗` from its own error flag. It carries no context segment.
 
-After `replied` or `failed`, the activity line ends with `<percent>%/<window>` when context usage is known, with one decimal place for the percentage and a compact token count for the window. This is how much of the model’s context window the child’s current branch occupies, including earlier interactions on that branch when the child is continued. The segment is dim like the elapsed timer below 30%, warning-colored from 30% to below 70%, and error-colored from 70% onward. It is omitted while the task is queued, waiting, or running, and when usage is unknown.
+The elapsed time and spinner repaint on the row's own timer, so a child sitting inside one long shell command still shows motion. Static rows and the expanded layout are cached by row data, width, theme, and expansion; a timer tick only re-renders the elapsed and spinner segments, and a host `invalidate()` or a resize/theme change rebuilds the width- and theme-dependent output.
+
+### Live context
+
+Context occupancy is progress data, never model-facing content:
+
+- Updates from each valid assistant response's usage, and is refined from the session's reported usage at most once per completed tool round. It is never queried per streamed token or per UI tick.
+- A continued child shows its resumed branch's occupancy before its first new response, so the value is cumulative across resumes.
+- After compaction occupancy is unknown (`?`) until fresh usage arrives.
+- One authoritative reading is taken as each child settles (including failed and aborted children), before the batch result returns, and persisted in telemetry so reloaded rows show the same meter.
 
 Expanding a settled row shows, per task, the recorded activity trail, the task prompt, the child session ID, checkpoints, telemetry, any dropped skills, and the child's response or error. Envelope boundary markup is never shown.
 
@@ -299,6 +341,82 @@ The manifest holds **references, not content**: batch outcome and counts, the in
 
 Multiverse reports no account of which files a child changed. All bundled subagents have `bash`, so any tool-argument ledger would silently miss shell-mediated writes and its empty result would be unsound. To see what a child did, read the child's own session file (which records every tool call) or inspect the working tree with `git status` / `git diff`.
 
+## Usage meters
+
+Spawn rows, the Presets preview, and the Child Sessions tab share one renderer (`src/extensions/multiverse/ui/`).
+
+**Context meter**: `ctx ▰▰▱▱▱▱▱▱ 25% (500k)`
+- Eight segments, filled proportionally; any positive value fills at least one.
+- Percentage shows one decimal with a trailing `.0` removed (`25%`, `0.4%`); the window uses compact units (`500k`, `(1.0M)`).
+- Only filled segments are colored, by the *raw* percentage: up to 20% success, up to 50% warning, above that error. The label, empty segments, and percentage are dim, and the window is muted.
+- Unknown occupancy or window renders `?`, never zero.
+
+**Thinking meter**: `gpt-6.1-sol ▮▮▮▯▯▯ medium (openai-codex)`
+- Six segments: `off` fills none, `minimal` through `max` fill one to six, colored with the matching Pi theme token `thinkingMinimal` … `thinkingMax` (dim when the theme lacks it).
+- Empty segments, model id, and level are dim; the provider is muted in parentheses (dim on the Child Sessions tab).
+
+Meter lines are truncated to the available width without splitting escape sequences. Child-authored text, errors, and skill names are sanitized by the same shared module before display.
+
+## Runtime behavior
+
+- **Accounting.** Each interaction folds SDK events into a small accumulator instead of retaining every event, so memory stays bounded regardless of stream length. Retried and aborted responses are still counted exactly once, and the final reply comes from the last assistant response. `onEvent` still forwards every event.
+- **Early cancel.** If the abort signal is already set, the child is cancelled before its runtime is created and again before the prompt is sent. No prompt is sent and nothing is written to the child session.
+- **Loader.** Child resource loading skips themes, prompt templates, and project context files. Extensions, extension-provided tools and providers, and declared and granted skills load as before.
+- **Literal prompts.** The task text reaches the child as one literal user message; text that looks like a slash command, skill command, prompt template, or `@file` reference is not expanded.
+- **Lookups.** Child session IDs are resolved with own-key checks only, so IDs such as `constructor` or `__proto__` are unknown children rather than inherited members.
+- **Errors.** Failures carry one readable, sanitized reason (model request failure, missing response, or abort) without escape sequences, stack traces, or raw error objects.
+- **Megamind prompt.** Static prompt text is built once and reused. Each turn inserts only the roster and the real limits: the effective `maxConcurrency` and the per-call batch limit of 10 tasks.
+
+## Benchmarks
+
+`scripts/bench-multiverse.ts` is an offline, deterministic benchmark (no network; fake SDK session, temp files, injected fake clock). It is not part of `bun test`.
+
+```
+bun run scripts/bench-multiverse.ts --runs 5      # add --json, --label <text>, or --scenario projection|streaming|ticks|resize
+```
+
+Scenarios (figures are the median of 5 runs after one discarded warm-up):
+
+1. **projection**: modal open for 25 child sessions (60 entries each) behind a 450-entry parent branch of 150 spawn results (5 children appear only at the start), then tab activation, first render, 25 navigation steps, resizes, 20 idle repaints, re-activation and opening a transcript. With lazy loading the tab is built with a loader and nothing is read until activation; the baseline builds snapshots eagerly at open. The comparable metric is open → first render. The script fails if re-activation reloads anything.
+2. **streaming**: 5 concurrent children, each streaming about 5,000 deltas over 41 assistant responses (40 tool rounds plus a final reply) with usage, `turn_end`, a 200k context window and a counted `getContextUsage()`, feeding progress, live context updates and the spawn row component.
+3. **ticks**: steady-state spinner ticks at a fixed width. The component's real `setInterval` callback is captured and fired synchronously against a fake clock (+80 ms per tick) with `live: true` (the update option that lets the component own its timer; it defaults to true, and the baseline ignores it), and the script verifies the rendered output changes on at least 90% of ticks and that the interval is disposed. Collapsed and expanded layouts, 10 rows (8 running, 1 replied, 1 queued), 2,000 ticks.
+4. **resize**: the same driver with the width changing every 25 ticks, so resize renders are timed separately from steady ticks (microseconds per render).
+
+Environment: Apple M4 Max ×16, 64 GB, darwin/arm64, bun 1.4.5. Before = commit `8a74bbb` (the unmodified multiverse code, run from a `git archive` copy with the revised script). After = the changed code with the same command, script and machine.
+
+Workload differences between Before and After are intentional and come from the feature under test, not the script: the baseline reads children eagerly at modal open, has no live context (`contextUpdates` stays 0), and its rows are shorter (24 collapsed / 80 expanded lines per tick against the new multi-line layout), so line counts are not comparable. In the baseline, row elapsed time only moves when rows are rebuilt, while the new component advances it per tick from its clock.
+
+| Scenario / metric | Before (`8a74bbb`) | After (working tree) |
+|---|---|---|
+| Projection: modal open (ms) | 1.49 | 0.01 |
+| Projection: file reads at open / total | 25 / 25 | 0 / 25 |
+| Projection: open → first render (ms) | 1.64 | 1.50 |
+| Projection: interaction, 49 renders + re-activate + transcript (ms) | 4.05 | 1.98 |
+| Projection: entries parsed | 1,525 | 1,525 |
+| Projection: retained heap (MB) | 0.45 | 0.50 |
+| Streaming: wall time (ms) | 11.88 | 8.10 |
+| Streaming: peak heap delta (MB) | 15.22 | 0.10 |
+| Streaming: retained heap after (MB) | 0.03 | 0.05 |
+| Streaming: events / publishes / component renders | 26,240 / 405 / 405 | 26,240 / 615 / 615 |
+| Streaming: component render time (ms) | 8.48 | 5.34 |
+| Streaming: live context updates / `getContextUsage` reads | 0 / 5 | 210 / 210 |
+| Ticks: collapsed, 2,000 ticks (ms) | 71.85 | 10.42 |
+| Ticks: expanded, 2,000 ticks (ms) | 163.24 | 11.32 |
+| Ticks: p95 collapsed / expanded (ms) | 0.04 / 0.14 | 0.01 / 0.02 |
+| Resize: steady render collapsed / expanded (µs) | 35.37 / 81.95 | 4.55 / 4.83 |
+| Resize: first render after resize collapsed / expanded (µs) | 37.37 / 80.78 | 64.09 / 110.25 |
+
+Both trees perform 50 tab renders in projection (1 first render + 49 timed interaction renders: 25 navigation steps, 3 resizes, 20 idle repaints, 1 after re-activation), so the render count is unchanged and the gains are not from rendering less often.
+
+Tradeoffs visible in the numbers:
+- **Resize is slower per render, steady ticks are faster.** The first render after a width change rebuilds the cached row layout (64 / 110 µs collapsed / expanded versus 37 / 81 µs before) because rows now carry more lines and meters. Steady ticks reuse the cache (4.5 / 4.8 µs versus 35 / 82 µs). Resizes are rare next to the 12.5 ticks per second, so net cost falls.
+- **More publishes during streaming.** Live context adds 210 updates, so publishes and component renders rise from 405 to 615 (+52%). Total render time still falls (8.48 to 5.34 ms) because unchanged rows are reused.
+- **More `getContextUsage` reads.** The coalesced per-tool-round reads raise 5 to 210 in this workload (one per tool round per child plus baseline and settle), in exchange for live occupancy; none happen per token or per tick.
+- **Lazy loading moves cost, it does not remove it.** Opening the modal reads nothing; the 25 child reads happen on first activation (open → first render is roughly equal, 1.64 to 1.50 ms), so the win is for sessions where the tab is never opened.
+- **Taller rows.** Collapsed rows render 42 lines per tick instead of 24 (expanded 98 instead of 80), which is the new tree layout.
+
+Limitations: the fake workload is small, so millisecond timings are noisy; compare the heap, read-count, and render-count rows first and treat timing differences under ~10% as noise. Streaming heap is sampled while children interleave, so it measures retention (the removed `events[]`), not CPU. A fake session cannot show real model latency. Render timings exclude terminal output, and the Presets tab and Megamind prompt are not benchmarked.
+
 ## V1 limitations
 
 - No mid-interaction steer/status/cancel/revive.
@@ -306,6 +424,6 @@ Multiverse reports no account of which files a child changed. All bundled subage
 - No second `tool_call` guard: an enabled council may still connect even if its tools are inactive.
 - No file-touch reporting at all: use the child's session file or the working tree.
 - Parent crashes may leave an interaction without a reference; it is preserved but not imported.
-- Child Sessions is a read-only snapshot; attaching to children and live refresh are not supported.
+- Child Sessions is a read-only snapshot taken on first tab activation; attaching to children and live refresh are not supported.
 
 The approved Megamind content and builder live together in `src/extensions/multiverse/orchestrator/orchestrator-prompts/megamind.ts`. Megamind eligibility depends on enabled Multiverse and an available registered roster, not an introduction placeholder. Spawn execution reads the current model, thinking level, config, and active parent branch while reusing registry lookups.

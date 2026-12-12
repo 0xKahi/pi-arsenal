@@ -40,9 +40,9 @@ export function createP2pChatTool(source: P2pStateSource): ToolDefinition<typeof
     description: 'Send messages to council peers concurrently, optionally waiting for replies from idle Pi peers.',
     promptSnippet: 'p2p_chat({requests: [{to, message, wait}]}): message council peers in parallel',
     promptGuidelines: [
-      'Use p2p_chat to delegate to or coordinate with connected council peers; batch distinct targets in one call.',
-      'Need autonomous work done? → `requests[].wait=false` • Need synchronous work done and await response? → `requests[].wait=true`.',
-      '`requests[].wait=true` requires an idle Pi peer; for external harnesses (e.g., claude, gemini), use `wait=false`.',
+      'Use p2p_chat to delegate to or coordinate with connected council peers; batch distinct targets in one call; DO NOT manualy capture panes for peer responses (unless specified to).',
+      'Need synchronous work done and await member response? → `requests[].wait=true` • requires an idle Pi peer; not supported for external harnesses (e.g., claude, gemini).',
+      'Need autonomous work done? → `requests[].wait=false` • peer will reply when ready do not actively wait for a response (supports all harnesses).',
     ],
     parameters: p2pChatSchema,
     outputSchema: chatOutputSchema,

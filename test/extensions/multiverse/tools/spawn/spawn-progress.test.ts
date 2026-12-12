@@ -55,10 +55,14 @@ describe('SpawnProgress', () => {
     expect(queued?.grantedSkills).toBeUndefined();
     expect(queued?.droppedSkills).toBeUndefined();
 
-    started?.grantedSkills?.push('other');
-    started?.droppedSkills?.pop();
-    expect(progress.snapshot()[0]?.grantedSkills).toEqual(['a', 'b']);
-    expect(progress.snapshot()[0]?.droppedSkills).toEqual(['stale']);
+    // Unchanged tasks are reused between snapshots; a change replaces only that task's object.
+    const again = progress.snapshot();
+    expect(again[0]).toBe(started as never);
+    expect(again[1]).toBe(queued as never);
+    progress.start(1);
+    const after = progress.snapshot();
+    expect(after[0]).toBe(started as never);
+    expect(after[1]).not.toBe(queued as never);
   });
 
   it('stores empty skill arrays as undefined', () => {
@@ -183,5 +187,59 @@ describe('summarizeToolInput', () => {
     expect(summarizeToolInput({})).toBeUndefined();
     expect(summarizeToolInput(undefined)).toBeUndefined();
     expect(summarizeToolInput({ command: 'y'.repeat(200) })).toHaveLength(MAX_TOOL_INPUT_CHARS);
+  });
+});
+
+describe('SpawnProgress context and versions', () => {
+  const usage = { contextTokens: 1_000, contextWindow: 10_000 };
+
+  it('updates live context and reports a change only when the value differs', () => {
+    const progress = progressFor({ value: 0 });
+    progress.start(0);
+    expect(progress.updateContext(0, usage)).toBe(true);
+    expect(progress.updateContext(0, { ...usage })).toBe(false);
+    expect(progress.updateContext(0, { contextTokens: 2_000, contextWindow: 10_000 })).toBe(true);
+    expect(progress.updateContext(0, { contextTokens: null, contextWindow: 10_000 })).toBe(true);
+    expect(progress.snapshot()[0]).toMatchObject({ contextTokens: null, contextWindow: 10_000 });
+    expect(progress.updateContext(9, usage)).toBe(false);
+  });
+
+  it('ignores context after the task settles', () => {
+    const progress = progressFor({ value: 0 });
+    progress.start(0);
+    progress.settle(0, 'success');
+    expect(progress.updateContext(0, usage)).toBe(false);
+  });
+
+  it('bumps batch and per-task versions only for the mutated task', () => {
+    const progress = progressFor({ value: 0 });
+    const before = progress.version;
+    progress.start(0);
+    expect(progress.version).toBeGreaterThan(before);
+    expect(progress.taskVersion(0)).toBeGreaterThan(0);
+    expect(progress.taskVersion(1)).toBe(0);
+    const stable = progress.version;
+    progress.observe(0, { type: 'message_update' } as never);
+    expect(progress.version).toBe(stable);
+  });
+});
+
+describe('SpawnProgress snapshot isolation', () => {
+  it('returns frozen shared tasks so consumers cannot corrupt later snapshots', () => {
+    const progress = progressFor({ value: 0 });
+    progress.start(0);
+    progress.resolveSkills(0, ['a']);
+    progress.observe(0, startEvent('bash', { command: 'ls' }));
+    const [first] = progress.snapshot();
+    expect(() => {
+      (first as { toolUses: number }).toolUses = 99;
+    }).toThrow();
+    expect(() => first?.trail.push({ tool: 'x' })).toThrow();
+    expect(() => first?.grantedSkills?.push('x')).toThrow();
+    progress.observe(0, endEvent('bash'));
+    const [second] = progress.snapshot();
+    expect(first?.trail[0]?.isError).toBeUndefined();
+    expect(second?.trail[0]?.isError).toBe(false);
+    expect(progress.snapshot()[0]?.toolUses).toBe(1);
   });
 });

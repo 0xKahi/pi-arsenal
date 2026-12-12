@@ -128,7 +128,10 @@ describe('runSpawn', () => {
   it('passes create grants to the runtime, records them, and publishes the model and display skills before running', async () => {
     const declared = { name: 'pdf' } as Skill;
     const extra = { name: 'notes' } as Skill;
-    const parentSkills = new Map([['pdf', declared], ['notes', extra]]);
+    const parentSkills = new Map([
+      ['pdf', declared],
+      ['notes', extra],
+    ]);
     const snapshots: TaskProgress[][] = [];
     const received: Skill[][] = [];
 
@@ -163,14 +166,10 @@ describe('runSpawn', () => {
     const parentSkills = new Map(['pdf', 'notes'].map(name => [name, { name } as Skill]));
     let previous = childInteraction({ grantedSkills: ['pdf'] });
     const received: string[][] = [];
-    const dependencies = makeDependencies(
-      harness(),
-      { resolveContinuation: () => previous, parentSkills: () => parentSkills },
-      async input => {
-        received.push(input.grantedSkills.map(skill => skill.name));
-        return outcome();
-      },
-    );
+    const dependencies = makeDependencies(harness(), { resolveContinuation: () => previous, parentSkills: () => parentSkills }, async input => {
+      received.push(input.grantedSkills.map(skill => skill.name));
+      return outcome();
+    });
     const task = { action: 'continue' as const, childSessionId: 'child-9', task: 'resume' };
 
     const continued = await runSpawn({ context: 'ctx', tasks: [{ ...task, skills: requested ? [...requested] : undefined }] }, dependencies);
@@ -186,14 +185,10 @@ describe('runSpawn', () => {
     const parentSkills = new Map<string, Skill>();
     let previous = childInteraction({ grantedSkills: ['pdf'] });
     const received: Skill[][] = [];
-    const dependencies = makeDependencies(
-      harness(),
-      { resolveContinuation: () => previous, parentSkills: () => parentSkills },
-      async input => {
-        received.push(input.grantedSkills);
-        return outcome();
-      },
-    );
+    const dependencies = makeDependencies(harness(), { resolveContinuation: () => previous, parentSkills: () => parentSkills }, async input => {
+      received.push(input.grantedSkills);
+      return outcome();
+    });
     const input = { context: 'ctx', tasks: [{ action: 'continue' as const, childSessionId: 'child-9', task: 'resume' }] };
 
     const continued = await runSpawn(input, dependencies);
@@ -308,6 +303,95 @@ describe('runSpawn', () => {
 
     expect(result.interactions[0]?.status).toBe('failure');
     expect(result.interactions[0]?.error).toContain('No usable model candidate');
+  });
+
+  it('aborts during model resolution before any child session is written', async () => {
+    const state = harness();
+    const controller = new AbortController();
+
+    const result = await runSpawn(
+      { context: 'shared context', tasks: [{ action: 'create', agent: 'fixer', task: 'x' }] },
+      makeDependencies(state, {
+        registry: {
+          find: () => model,
+          getApiKeyAndHeaders: async () => {
+            controller.abort();
+            return { ok: true };
+          },
+        },
+      }),
+      { signal: controller.signal },
+    );
+
+    expect(state.created).toEqual([]);
+    expect(state.prompts).toEqual([]);
+    expect(result.interactions[0]).toMatchObject({ status: 'aborted' });
+  });
+
+  it('attributes each task to its own resolved model in a mixed batch', async () => {
+    const state = harness();
+    const modelFor = (id: string) => ({ provider: 'p', id }) as never;
+    const byAgent: Record<string, never> = { fixer: modelFor('one'), explorer: modelFor('two') };
+    const seen: Array<string | undefined> = [];
+
+    const result = await runSpawn(
+      {
+        context: 'c',
+        tasks: [
+          { action: 'create', agent: 'fixer', task: 'a' },
+          { action: 'create', agent: 'explorer', task: 'b' },
+        ],
+      },
+      makeDependencies(
+        state,
+        {
+          subagentModel: name => ({ provider: 'p', modelId: name === 'fixer' ? 'one' : 'two' }),
+          registry: { find: (_provider, id) => (id === 'one' ? byAgent.fixer : byAgent.explorer), getApiKeyAndHeaders: async () => ({ ok: true }) },
+        },
+        async input => {
+          seen.push(`${input.model.provider}/${input.model.id}`);
+          return outcome({
+            telemetry: { durationMs: 1, requests: 1, tokensInput: 1, tokensOutput: 1, cost: 0, model: `${input.model.provider}/${input.model.id}` },
+          });
+        },
+      ),
+    );
+
+    expect(seen.sort()).toEqual(['p/one', 'p/two']);
+    expect(result.progress.snapshot().map(task => task.model)).toEqual(['p/one', 'p/two']);
+    expect(result.interactions.map(item => item.telemetry.model)).toEqual(['p/one', 'p/two']);
+  });
+
+  it('forwards live context usage to progress and publishes only on change', async () => {
+    const state = harness();
+    let publishes = 0;
+    let duringRun = 0;
+    await runSpawn(
+      { context: 'c', tasks: [{ action: 'create', agent: 'fixer', task: 'a' }] },
+      makeDependencies(state, {}, async input => {
+        const before = publishes;
+        input.onContextUsage?.({ contextTokens: 10, contextWindow: 100 });
+        const afterFirst = publishes;
+        input.onContextUsage?.({ contextTokens: 10, contextWindow: 100 });
+        duringRun = (afterFirst - before) * 10 + (publishes - afterFirst);
+        return outcome();
+      }),
+      { onProgress: () => publishes++ },
+    );
+    // First update publishes once; the identical repeat publishes nothing.
+    expect(duringRun).toBe(10);
+  });
+
+  it('sanitizes the error of a task that rejects', async () => {
+    const state = harness();
+    const result = await runSpawn(
+      { context: 'c', tasks: [{ action: 'create', agent: 'fixer', task: 'a' }] },
+      makeDependencies(state, {}, async () => {
+        throw new Error('boom\u001b[31m red');
+      }),
+    );
+    expect(result.interactions[0]?.status).toBe('failure');
+    expect(result.interactions[0]?.error).not.toContain('\u001b');
   });
 
   it('preserves the resolved agent and grants on an aborted continuation placeholder', async () => {

@@ -12,10 +12,12 @@ export const PI_VIM_KEY_EVENT_ID = piVimKeyEventId(COMMAND_NAME);
 export const SUBAGENT_IDENTITY_CUSTOM_TYPE = 'arsenal-subagent';
 export const PARENT_AGENT_CUSTOM_TYPE = 'arsenal-parent-agent';
 export const SPAWN_MANIFEST_CUSTOM_TYPE = 'arsenal-spawn-manifest';
+export const PRESET_SELECTION_CUSTOM_TYPE = 'arsenal-multiverse-preset';
 
 /** Versions for every durable Multiverse payload. */
 export const SUBAGENT_IDENTITY_VERSION = 1 as const;
 export const PARENT_AGENT_VERSION = 1 as const;
+export const PRESET_SELECTION_VERSION = 1 as const;
 export const CHILD_INTERACTION_VERSION = 1 as const;
 export const SPAWN_MANIFEST_VERSION = 1 as const;
 export const CHILD_SESSION_INDEX_VERSION = 1 as const;
@@ -56,3 +58,17 @@ export const AGENT_COLORS = {
 };
 
 export const MULTIVERSE_DEBUG = false;
+
+/** Shared usage-meter geometry (see ui/meters.ts). */
+export const CONTEXT_METER_SEGMENTS = 8;
+export const THINKING_METER_SEGMENTS = 6;
+/** Context pressure thresholds on the raw percentage: <= warn is success, <= error is warning, above is error. */
+export const CONTEXT_WARNING_PERCENT = 20;
+export const CONTEXT_ERROR_PERCENT = 50;
+export const CONTEXT_METER_FILLED = '▰';
+export const CONTEXT_METER_EMPTY = '▱';
+export const THINKING_METER_FILLED = '▮';
+export const THINKING_METER_EMPTY = '▯';
+export const CONTEXT_LABEL = 'ctx';
+export const SKILLS_LABEL = 'skills';
+export const UNKNOWN_VALUE = '?';

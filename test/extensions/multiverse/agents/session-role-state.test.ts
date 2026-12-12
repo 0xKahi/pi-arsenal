@@ -6,7 +6,7 @@ import { SUBAGENT_IDENTITY_CUSTOM_TYPE, SubagentIdentityHandler } from '../../..
 import { SessionRoleState } from '../../../../src/extensions/multiverse/agents/session-role-state.ts';
 import { registerMultiverse } from '../../../../src/extensions/multiverse/multiverse.extension.ts';
 
-type SessionStartHandler = (event: { type: 'session_start'; reason: 'startup' | 'reload' }, ctx: ExtensionContext) => void;
+type SessionStartHandler = (event: { type: 'session_start'; reason: 'startup' | 'reload' }, ctx: ExtensionContext) => unknown;
 
 const entry = (customType: string, data: unknown, id = customType): SessionEntry => ({
   type: 'custom',
@@ -40,6 +40,7 @@ const setup = () => {
     getActiveTools: () => [],
     getAllTools: () => ['read', 'grep', 'find', 'ls', 'bash', 'edit', 'write'].map(name => ({ name })),
     getCommands: () => [],
+    appendEntry: () => {},
     setActiveTools: () => {},
     events: {
       emit: (_name: string, payload: { agentName: string; color?: string }) => agentNameEvents.push(payload),
@@ -65,7 +66,7 @@ describe('Multiverse session role classification', () => {
   it('keeps an ordinary session in the parent role', async () => {
     const { handler, roleState, agentNameEvents } = setup();
 
-    handler({ type: 'session_start', reason: 'startup' }, context([]));
+    await handler({ type: 'session_start', reason: 'startup' }, context([]));
 
     expect(roleState.get()).toEqual({ kind: 'parent' });
     await Bun.sleep(20);

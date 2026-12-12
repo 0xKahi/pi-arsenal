@@ -38,6 +38,7 @@ describe('child prompt policy', () => {
       registerTool: () => {},
       registerCommand: () => {},
       getActiveTools: () => [],
+      appendEntry: () => {},
       getAllTools: () => ['read', 'grep', 'find', 'ls', 'bash', 'edit', 'write', 'spawn'].map(name => ({ name })),
       setActiveTools: (names: string[]) => activeToolSelections.push(names),
       events: { emit: () => {}, on: () => {} },
@@ -50,15 +51,15 @@ describe('child prompt policy', () => {
       ui: { notify: (message: string) => notifications.push(message) },
     } as unknown as ExtensionContext;
     registerMultiverse(pi, { config });
-    const start = (reason: 'startup' | 'reload') => {
-      for (const handler of [...(handlers.get('session_start') ?? [])]) handler({ type: 'session_start', reason }, ctx);
+    const start = async (reason: 'startup' | 'reload') => {
+      for (const handler of [...(handlers.get('session_start') ?? [])]) await handler({ type: 'session_start', reason }, ctx);
     };
     return { handlers, ctx, notifications, activeToolSelections, start };
   };
 
-  it('fully replaces host, appended, command-line, and parent persona prompt content', () => {
+  it('fully replaces host, appended, command-line, and parent persona prompt content', async () => {
     const { handlers, ctx, notifications, activeToolSelections, start } = setup([childEntry()]);
-    start('startup');
+    await start('startup');
 
     const event = {
       systemPrompt: 'HOST\nPROJECT APPEND\nCLI APPEND\nMEGAMIND',
@@ -80,9 +81,9 @@ describe('child prompt policy', () => {
     expect(activeToolSelections).toEqual([['read', 'grep', 'find', 'ls', 'bash']]);
   });
 
-  it('does not replace the prompt for an ordinary parent session', () => {
+  it('does not replace the prompt for an ordinary parent session', async () => {
     const { handlers, ctx, activeToolSelections, start } = setup([]);
-    start('startup');
+    await start('startup');
 
     const event = { systemPrompt: 'HOST', systemPromptOptions: { sections: { orchestrator_role: 'STALE' } as Record<string, string> } };
     const result = handlers.get('before_agent_start')?.[0]?.(event as never, ctx);

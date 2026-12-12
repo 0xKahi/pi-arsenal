@@ -1,5 +1,5 @@
 import type { AgentSessionEvent } from '@earendil-works/pi-coding-agent';
-import type { ChildInteractionStatus } from '../../results/child-interaction.ts';
+import type { ChildInteractionStatus, ChildTelemetry } from '../../results/child-interaction.ts';
 
 /**
  * Observed lifecycle phase of one task.
@@ -27,6 +27,9 @@ export interface TaskProgress {
   /** Resolved `provider/model-id`; absent until the task takes a slot and resolves its model. */
   model?: string;
   thinkingLevel?: string;
+  /** Live context occupancy of the child's branch; `null`/absent when unknown. User-only. */
+  contextTokens?: number | null;
+  contextWindow?: number;
   /** Display set: granted skills the child's definition does not already declare. */
   grantedSkills?: string[];
   /** Previously granted skills dropped because they no longer resolve. */
@@ -64,11 +67,19 @@ export const MAX_TOOL_INPUT_CHARS = 80;
  */
 export class SpawnProgress {
   private readonly tasks: TaskProgress[];
-  private readonly runningTools = new Map<string, { index: number; entry: ToolTrailEntry }>();
+  /** Running tool calls per task, so completion never scans other tasks' calls. */
+  private readonly runningTools: Array<Map<string, ToolTrailEntry>>;
+  /** Per-task snapshot cache: unchanged tasks reuse the same (immutable-by-convention) object. */
+  private readonly snapshots: Array<TaskProgress | undefined>;
+  private readonly versions: number[];
+  private batchVersion = 0;
   private now: () => number;
 
   constructor(tasks: Array<Pick<TaskProgress, 'label' | 'agent' | 'action'>>, now: () => number = Date.now) {
     this.now = now;
+    this.runningTools = tasks.map(() => new Map());
+    this.snapshots = tasks.map(() => undefined);
+    this.versions = tasks.map(() => 0);
     this.tasks = tasks.map((task, index) => ({
       index,
       label: task.label,
@@ -81,18 +92,37 @@ export class SpawnProgress {
     }));
   }
 
+  /** Bumped on every mutation of any task. */
+  get version(): number {
+    return this.batchVersion;
+  }
+
+  /** Bumped on every mutation of one task; 0 for unknown indexes. */
+  taskVersion(index: number): number {
+    return this.versions[index] ?? 0;
+  }
+
+  private touch(index: number): void {
+    this.versions[index] = (this.versions[index] ?? 0) + 1;
+    this.snapshots[index] = undefined;
+    this.batchVersion += 1;
+  }
+
   /** A task moves from queued to waiting the moment it acquires a concurrency slot. */
   start(index: number): void {
     const task = this.tasks[index];
     if (!task) return;
     task.phase = 'waiting';
     task.startedAt = this.now();
+    this.touch(index);
   }
 
   /** A `continue` task learns its subagent only after the continuation target resolves. */
   resolveAgent(index: number, agent: string): void {
     const task = this.tasks[index];
-    if (task) task.agent = agent;
+    if (!task) return;
+    task.agent = agent;
+    this.touch(index);
   }
 
   /** Called once the task's model and thinking level resolve after it takes a slot. */
@@ -101,6 +131,23 @@ export class SpawnProgress {
     if (!task) return;
     task.model = model;
     task.thinkingLevel = thinkingLevel;
+    this.touch(index);
+  }
+
+  /**
+   * Live context occupancy from the child's runtime. Returns whether the value changed so
+   * callers publish only then; ignored once the task has settled.
+   */
+  updateContext(index: number, usage: Pick<ChildTelemetry, 'contextTokens' | 'contextWindow'>): boolean {
+    const task = this.tasks[index];
+    if (!task || task.outcome) return false;
+    const tokens = usage.contextTokens;
+    const window = usage.contextWindow;
+    if (task.contextTokens === tokens && task.contextWindow === window) return false;
+    task.contextTokens = tokens;
+    task.contextWindow = window;
+    this.touch(index);
+    return true;
   }
 
   /** `granted` is the display set (granted minus definition skills); empty arrays are omitted. */
@@ -109,6 +156,7 @@ export class SpawnProgress {
     if (!task) return;
     task.grantedSkills = granted.length > 0 ? [...granted] : undefined;
     task.droppedSkills = dropped.length > 0 ? [...dropped] : undefined;
+    this.touch(index);
   }
 
   /**
@@ -123,6 +171,7 @@ export class SpawnProgress {
       if (task.phase === 'queued') task.startedAt ??= this.now();
       task.phase = task.currentTool ? 'running' : 'waiting';
       task.settledAt = undefined;
+      this.touch(index);
       return true;
     }
     if (event.type === 'agent_end') {
@@ -141,20 +190,23 @@ export class SpawnProgress {
       task.trail.push(entry);
       // Keep only the newest calls so a long-running child cannot grow parent details.
       if (task.trail.length > MAX_TOOL_TRAIL_ENTRIES) task.trail.shift();
-      this.runningTools.set(`${index}:${event.toolCallId}`, { index, entry });
+      this.runningTools[index]?.set(event.toolCallId, entry);
+      this.touch(index);
       return true;
     }
     if (event.type === 'tool_execution_end') {
-      const key = `${index}:${event.toolCallId}`;
-      const pending = this.runningTools.get(key);
-      this.runningTools.delete(key);
-      if (pending) pending.entry.isError = event.isError === true;
-      const active = [...this.runningTools.values()].findLast(item => item.index === index);
-      const displayed = active?.entry ?? pending?.entry;
+      const running = this.runningTools[index];
+      const pending = running?.get(event.toolCallId);
+      running?.delete(event.toolCallId);
+      if (pending) pending.isError = event.isError === true;
+      let active: ToolTrailEntry | undefined;
+      if (running) for (const entry of running.values()) active = entry;
+      const displayed = active ?? pending;
       task.toolRunning = active !== undefined;
       task.lastToolError = active ? undefined : event.isError === true;
       task.currentTool = displayed?.tool ?? event.toolName;
       task.currentToolInput = displayed?.input;
+      this.touch(index);
       return true;
     }
     return false;
@@ -168,18 +220,13 @@ export class SpawnProgress {
     task.error = error;
     task.toolRunning = false;
     task.settledAt = this.now();
-    for (const [key, pending] of this.runningTools) {
-      if (pending.index === index) this.runningTools.delete(key);
-    }
+    this.runningTools[index]?.clear();
+    this.touch(index);
   }
 
+  /** Unchanged tasks return the same object as the previous snapshot; treat results as read-only. */
   snapshot(): TaskProgress[] {
-    return this.tasks.map(task => ({
-      ...task,
-      grantedSkills: task.grantedSkills ? [...task.grantedSkills] : undefined,
-      droppedSkills: task.droppedSkills ? [...task.droppedSkills] : undefined,
-      trail: task.trail.map(entry => ({ ...entry })),
-    }));
+    return this.tasks.map((task, index) => (this.snapshots[index] ??= cloneTask(task)));
   }
 }
 
@@ -189,10 +236,23 @@ export class SpawnProgress {
  * Truncation happens here, at store time, so nothing over-long is ever persisted.
  * Sanitization is the renderer's job; this only bounds length.
  */
+/** Frozen deep copy: shared between snapshots, so no consumer can corrupt later ones. */
+function cloneTask(task: TaskProgress): TaskProgress {
+  return Object.freeze({
+    ...task,
+    grantedSkills: task.grantedSkills ? Object.freeze([...task.grantedSkills]) : undefined,
+    droppedSkills: task.droppedSkills ? Object.freeze([...task.droppedSkills]) : undefined,
+    trail: Object.freeze(task.trail.map(entry => Object.freeze({ ...entry }))),
+  }) as TaskProgress;
+}
+
+/** Input read for summarizing; bounds the regex pass on pathological arguments. */
+const MAX_SUMMARY_SCAN_CHARS = 1024;
+
 export function summarizeToolInput(args: unknown): string | undefined {
   const value = pickSummaryValue(args);
   if (value === undefined) return undefined;
-  const flattened = value.replace(/\s+/g, ' ').trim();
+  const flattened = (value.length > MAX_SUMMARY_SCAN_CHARS ? value.slice(0, MAX_SUMMARY_SCAN_CHARS) : value).replace(/\s+/g, ' ').trim();
   if (!flattened) return undefined;
   return flattened.length > MAX_TOOL_INPUT_CHARS ? `${flattened.slice(0, MAX_TOOL_INPUT_CHARS - 1)}…` : flattened;
 }

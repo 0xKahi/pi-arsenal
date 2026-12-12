@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { Skill } from '@earendil-works/pi-coding-agent';
+import { fileURLToPath } from 'node:url';
+import { DefaultResourceLoader, type Skill } from '@earendil-works/pi-coding-agent';
 import type { SubagentDefinition } from '../../../../src/extensions/multiverse/agents/subagent-definition.ts';
 import { ChildRuntime } from '../../../../src/extensions/multiverse/runtime/child-runtime.ts';
 import { ChildSessionRepository } from '../../../../src/extensions/multiverse/runtime/child-session-repository.ts';
@@ -180,6 +181,245 @@ describe('ChildRuntime against a real AgentSession', () => {
     const contextB = JSON.stringify(server.requests.at(-1)?.messages);
     expect(contextB).toContain('root question');
     expect(contextB).not.toContain('branch A question');
+  });
+
+  it('delivers command-like prompts literally and reports live context usage', async () => {
+    const agentDir = server.agentDir;
+    const skillFile = path.join(agentDir, 'skills', 'literal-skill', 'SKILL.md');
+    const extensionFile = path.join(agentDir, 'extensions', 'literal-command.ts');
+    const marker = path.join(cwd, 'command-ran.txt');
+    const target = path.join(cwd, 'literal.txt');
+    mkdirSync(path.dirname(skillFile), { recursive: true });
+    mkdirSync(path.dirname(extensionFile), { recursive: true });
+    writeFileSync(skillFile, '---\nname: literal-skill\ndescription: A real skill\n---\nSKILL-BODY-EXPANDED');
+    writeFileSync(
+      extensionFile,
+      `import { writeFileSync } from 'node:fs';
+export default function (pi) {
+  pi.registerCommand('literal-cmd', { description: 'marker', handler: async () => { writeFileSync(${JSON.stringify(marker)}, 'ran'); } });
+  pi.on('input', async (event) => (event.source === 'interactive' ? { action: 'handled' } : { action: 'continue' }));
+}
+`,
+    );
+    writeFileSync(target, 'SECRET-FILE-BODY');
+    const usages: Array<{ contextTokens?: number | null; contextWindow?: number }> = [];
+    try {
+      for (const text of ['/skill:literal-skill do it', `/literal-cmd @${target} {{name}}`]) {
+        server.script({ text: 'ok' });
+        const handle = repository().create(cwd, 'parent-literal', 'explorer');
+        const outcome = await runtime().run({
+          cwd,
+          definition: { ...definition, skills: ['literal-skill'] },
+          grantedSkills: [],
+          sessionManager: handle.sessionManager,
+          model: server.model,
+          thinkingLevel: 'off',
+          prompt: text,
+          checkpoint: null,
+          onContextUsage: usage => usages.push(usage),
+        });
+
+        expect(outcome.status).toBe('success');
+        const users = server.requests.at(-1)?.messages.filter(message => message.role === 'user') ?? [];
+        const sent = JSON.stringify(users);
+        // The exact literal text is what the model sees; nothing was expanded or consumed.
+        expect(sent).toContain(JSON.stringify(text).slice(1, -1));
+        expect(sent).not.toContain('SKILL-BODY-EXPANDED');
+        expect(sent).not.toContain('SECRET-FILE-BODY');
+        expect(outcome.telemetry.contextWindow).toBeGreaterThan(0);
+      }
+      expect(existsSync(marker)).toBe(false);
+      // A fresh child never reports a fabricated 0% before its first response.
+      expect(usages.length).toBeGreaterThan(0);
+      expect(usages.every(usage => usage.contextTokens !== 0)).toBe(true);
+      expect(usages[0]?.contextTokens).toBeNull();
+    } finally {
+      rmSync(path.join(agentDir, 'skills'), { recursive: true, force: true });
+      rmSync(path.join(agentDir, 'extensions'), { recursive: true, force: true });
+      rmSync(marker, { force: true });
+    }
+  });
+
+  it('shows a resumed child starting occupancy and unknown occupancy right after compaction', async () => {
+    const handle = repository().create(cwd, 'parent-resume', 'explorer');
+    const user = handle.sessionManager.appendMessage({ role: 'user', content: 'earlier', timestamp: Date.now() });
+    handle.sessionManager.appendMessage({
+      role: 'assistant',
+      content: [{ type: 'text', text: 'earlier answer' }],
+      api: 'openai-completions',
+      provider: server.model.provider,
+      model: server.model.id,
+      usage: {
+        input: 5000,
+        output: 100,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 5100,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: 'stop',
+      timestamp: Date.now(),
+    });
+
+    const first: Array<number | null | undefined> = [];
+    server.script({ text: 'continued' });
+    await runtime().run({
+      cwd,
+      definition,
+      grantedSkills: [],
+      sessionManager: handle.sessionManager,
+      model: server.model,
+      thinkingLevel: 'off',
+      prompt: 'continue',
+      onContextUsage: usage => first.push(usage.contextTokens),
+    });
+    expect(first[0]).toBeGreaterThanOrEqual(5100);
+
+    // A compaction with no later assistant usage leaves occupancy unknown, not stale.
+    handle.sessionManager.appendCompaction('summary', user, 5100);
+    const afterCompaction: Array<number | null | undefined> = [];
+    server.script({ text: 'after compaction' });
+    const outcome = await runtime().run({
+      cwd,
+      definition,
+      grantedSkills: [],
+      sessionManager: handle.sessionManager,
+      model: server.model,
+      thinkingLevel: 'off',
+      prompt: 'after compaction',
+      onContextUsage: usage => afterCompaction.push(usage.contextTokens),
+    });
+    expect(outcome.status).toBe('success');
+    expect(afterCompaction[0]).toBeNull();
+    expect(afterCompaction.at(-1)).toBeGreaterThan(0);
+  });
+
+  it('does not discover themes, prompt templates or context files, unlike an unrestricted loader', async () => {
+    const agentDir = server.agentDir;
+    const themeSource = path.join(
+      path.dirname(fileURLToPath(import.meta.resolve('@earendil-works/pi-coding-agent'))),
+      'modes',
+      'interactive',
+      'theme',
+      'dark.json',
+    );
+    const themeJson = JSON.parse(readFileSync(themeSource, 'utf8')) as { name: string };
+    mkdirSync(path.join(agentDir, 'themes'), { recursive: true });
+    mkdirSync(path.join(agentDir, 'prompts'), { recursive: true });
+    writeFileSync(path.join(agentDir, 'themes', 'fixture.json'), JSON.stringify({ ...themeJson, name: 'fixture-theme' }));
+    writeFileSync(path.join(agentDir, 'prompts', 'fixture-template.md'), '---\ndescription: fixture\n---\nTemplate body');
+    writeFileSync(path.join(cwd, 'AGENTS.md'), 'CONTEXT-FILE-MARKER');
+    const loaders: DefaultResourceLoader[] = [];
+    try {
+      const control = new DefaultResourceLoader({ cwd, agentDir });
+      await control.reload();
+      // The fixtures are discoverable, so an empty child result is meaningful.
+      expect(control.getThemes().themes.map(theme => theme.name)).toContain('fixture-theme');
+      expect(control.getPrompts().prompts.map(prompt => prompt.name)).toContain('fixture-template');
+      expect(control.getAgentsFiles().agentsFiles.length).toBeGreaterThan(0);
+
+      server.script({ text: 'ok' });
+      const handle = repository().create(cwd, 'parent-discovery', 'explorer');
+      const childRuntime = new ChildRuntime({
+        agentDir,
+        createResourceLoader: options => {
+          const loader = new DefaultResourceLoader(options);
+          loaders.push(loader);
+          return loader;
+        },
+      });
+      const outcome = await childRuntime.run({
+        cwd,
+        definition,
+        grantedSkills: [],
+        sessionManager: handle.sessionManager,
+        model: server.model,
+        thinkingLevel: 'off',
+        prompt: 'hello',
+        checkpoint: null,
+      });
+      expect(outcome.status).toBe('success');
+      expect(loaders[0]?.getThemes().themes).toEqual([]);
+      expect(loaders[0]?.getPrompts().prompts).toEqual([]);
+      expect(loaders[0]?.getAgentsFiles().agentsFiles).toEqual([]);
+    } finally {
+      rmSync(path.join(agentDir, 'themes'), { recursive: true, force: true });
+      rmSync(path.join(agentDir, 'prompts'), { recursive: true, force: true });
+      rmSync(path.join(cwd, 'AGENTS.md'), { force: true });
+    }
+  });
+
+  it('keeps extension tools and declared skills while skipping themes, templates and context files', async () => {
+    const agentDir = server.agentDir;
+    const extensionFile = path.join(agentDir, 'extensions', 'ping.ts');
+    const skillFile = path.join(agentDir, 'skills', 'declared-skill', 'SKILL.md');
+    mkdirSync(path.dirname(extensionFile), { recursive: true });
+    mkdirSync(path.dirname(skillFile), { recursive: true });
+    writeFileSync(
+      extensionFile,
+      `export default function (pi) {
+  pi.registerTool({
+    name: 'ping',
+    label: 'Ping',
+    description: 'Ping tool',
+    parameters: { type: 'object', properties: {} },
+    async execute() { return { content: [{ type: 'text', text: 'PONG-FROM-EXTENSION' }], details: {} }; },
+  });
+}
+`,
+    );
+    writeFileSync(skillFile, '---\nname: declared-skill\ndescription: A declared skill\n---\nBody.');
+    writeFileSync(path.join(cwd, 'AGENTS.md'), 'CONTEXT-FILE-MARKER');
+    try {
+      server.script({ toolCalls: [{ name: 'ping', arguments: {} }] }, { text: 'pinged' });
+      const handle = repository().create(cwd, 'parent-ext', 'explorer');
+      const outcome = await runtime().run({
+        cwd,
+        definition: { ...definition, tools: ['read', 'ping'], skills: ['declared-skill'] },
+        grantedSkills: [],
+        sessionManager: handle.sessionManager,
+        model: server.model,
+        thinkingLevel: 'off',
+        prompt: 'ping',
+        checkpoint: null,
+      });
+
+      expect(outcome.status).toBe('success');
+      const first = server.requests.at(-2);
+      expect(first?.toolNames).toContain('ping');
+      expect(first?.system).toContain('<name>declared-skill</name>');
+      expect(first?.system).not.toContain('CONTEXT-FILE-MARKER');
+      expect(JSON.stringify(server.requests.at(-1)?.messages)).toContain('PONG-FROM-EXTENSION');
+    } finally {
+      rmSync(path.join(agentDir, 'extensions'), { recursive: true, force: true });
+      rmSync(path.join(agentDir, 'skills'), { recursive: true, force: true });
+      rmSync(path.join(cwd, 'AGENTS.md'), { force: true });
+    }
+  });
+
+  it('counts every finished response of an automatic retry and replies from the last one', async () => {
+    const settings = path.join(server.agentDir, 'settings.json');
+    writeFileSync(settings, JSON.stringify({ retry: { enabled: true, maxRetries: 2, baseDelayMs: 10 } }));
+    try {
+      server.script({ errorStatus: 500 }, { text: 'recovered after retry' });
+      const handle = repository().create(cwd, 'parent-retry', 'explorer');
+      const outcome = await runtime().run({
+        cwd,
+        definition,
+        grantedSkills: [],
+        sessionManager: handle.sessionManager,
+        model: server.model,
+        thinkingLevel: 'off',
+        prompt: 'retry me',
+        checkpoint: null,
+      });
+
+      expect(outcome.status).toBe('success');
+      expect(outcome.text).toBe('recovered after retry');
+      expect(outcome.telemetry.requests).toBeGreaterThanOrEqual(2);
+    } finally {
+      rmSync(settings, { force: true });
+    }
   });
 
   it('executes a declared tool inside the child and feeds the result back', async () => {

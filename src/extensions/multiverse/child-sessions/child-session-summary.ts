@@ -93,11 +93,11 @@ export function buildChildSessionSummary(path: readonly SessionEntry[], findCont
 
 export interface SpendLineSegment {
   text: string;
-  tone: 'dim' | 'warning' | 'error';
+  tone: 'dim';
 }
 
 export function buildSpendLineSegments(summary: ChildSessionSummary): SpendLineSegment[] {
-  const { totals, contextPercent, contextWindow } = summary;
+  const { totals } = summary;
   const segments: SpendLineSegment[] = [];
   const dim = (text: string) => segments.push({ text, tone: 'dim' });
   if (totals.totalInput) dim(`↑${formatTokens(totals.totalInput)}`);
@@ -109,9 +109,5 @@ export function buildSpendLineSegments(summary: ChildSessionSummary): SpendLineS
     );
   }
   if (totals.totalCost) dim(`$${totals.totalCost.toFixed(3)}`);
-  segments.push({
-    text: contextWindow === null ? '?' : `${contextPercent === null ? '?' : `${contextPercent.toFixed(1)}%`}/${formatTokens(contextWindow)}`,
-    tone: contextPercent !== null && contextPercent > 90 ? 'error' : contextPercent !== null && contextPercent > 70 ? 'warning' : 'dim',
-  });
   return segments;
 }

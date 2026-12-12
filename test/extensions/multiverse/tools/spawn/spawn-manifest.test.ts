@@ -50,14 +50,26 @@ describe('SpawnManifest', () => {
   it('aggregates per-interaction telemetry for the whole call', () => {
     const totals = summarizeTelemetry(
       [
-        childInteraction({ telemetry: { durationMs: 1, requests: 1, tokensInput: 10, tokensOutput: 2, cost: 0.5 } }),
-        childInteraction({ telemetry: { durationMs: 1, requests: 2, tokensInput: 5, tokensOutput: 3, cost: 0.25 } }),
+        childInteraction({ telemetry: { model: 'anthropic/model', durationMs: 1, requests: 1, tokensInput: 10, tokensOutput: 2, cost: 0.5 } }),
+        childInteraction({ telemetry: { model: 'anthropic/model', durationMs: 1, requests: 2, tokensInput: 5, tokensOutput: 3, cost: 0.25 } }),
       ],
       99,
-      'anthropic/model',
     );
 
     expect(totals).toEqual({ model: 'anthropic/model', durationMs: 99, requests: 3, tokensInput: 15, tokensOutput: 5, cost: 0.75 });
+  });
+});
+
+describe('summarizeTelemetry model attribution', () => {
+  const run = (model: string) => childInteraction({ telemetry: { model, durationMs: 1, requests: 1, tokensInput: 1, tokensOutput: 1, cost: 0 } });
+
+  it('has no batch label in a mixed-model batch', () => {
+    expect(summarizeTelemetry([run('a/one'), run('b/two')], 5).model).toBeUndefined();
+  });
+
+  it('keeps each task model in its manifest entry', () => {
+    const tasks = [run('a/one'), run('b/two')].map(item => toManifestTask({ action: 'create', agent: 'fixer', task: 'x' }, item));
+    expect(tasks.map(task => task.telemetry?.model)).toEqual(['a/one', 'b/two']);
   });
 });
 

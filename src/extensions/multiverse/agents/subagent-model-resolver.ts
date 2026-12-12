@@ -21,10 +21,10 @@ export class SubAgentModelResolver {
     this.config = config;
   }
 
-  /** Reinitialize the session-local choice from the newly loaded configuration. */
-  reset(config: MultiverseConfig): void {
+  /** Reinitialize the session-local choice: a restored selection wins, else the configured default. */
+  reset(config: MultiverseConfig, restored?: PresetSelection): void {
     this.config = config;
-    this.selection = this.initialSelection(config);
+    this.selection = restored ?? this.initialSelection(config);
   }
 
   select(selection: PresetSelection): void {

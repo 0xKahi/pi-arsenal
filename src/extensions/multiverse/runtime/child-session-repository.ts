@@ -10,6 +10,7 @@ import {
   SAFE_SESSION_ID_PATTERN,
   SUBAGENT_SESSIONS_ROOT,
 } from '../constants.ts';
+import { formatError } from '../ui/index.ts';
 
 export interface ChildSessionHandle {
   sessionId: string;
@@ -122,8 +123,11 @@ export class ChildSessionRepository {
   // --- derived index ----------------------------------------------------
 
   private resolveIndexed(sessionDirectory: string, childSessionId: string): string | undefined {
-    const entry = this.readIndex(sessionDirectory)?.sessions[childSessionId];
-    if (!entry) return undefined;
+    const sessions = this.readIndex(sessionDirectory)?.sessions;
+    // Own keys only: ids such as `constructor` or `__proto__` must not resolve to inherited members.
+    if (!sessions || !Object.hasOwn(sessions, childSessionId)) return undefined;
+    const entry = sessions[childSessionId];
+    if (!entry || typeof entry.fileName !== 'string') return undefined;
     const sessionFile = path.join(sessionDirectory, entry.fileName);
     return existsSync(sessionFile) ? sessionFile : undefined;
   }
@@ -133,11 +137,11 @@ export class ChildSessionRepository {
     input: { childSessionId: string; sessionFile: string; agent: string; parentSessionId: string },
   ): void {
     const index = this.readIndex(sessionDirectory) ?? emptyIndex();
-    index.sessions[input.childSessionId] = {
+    setOwn(index.sessions, input.childSessionId, {
       fileName: path.basename(input.sessionFile),
       agent: input.agent,
       parentSessionId: input.parentSessionId,
-    };
+    });
     this.writeIndex(sessionDirectory, index);
   }
 
@@ -157,11 +161,11 @@ export class ChildSessionRepository {
         const sessionManager = SessionManager.open(sessionFile);
         const identity = SubagentIdentityHandler.parse(sessionManager.getEntries());
         if (identity.kind !== 'child') continue;
-        index.sessions[sessionManager.getSessionId()] = {
+        setOwn(index.sessions, sessionManager.getSessionId(), {
           fileName,
           agent: identity.identity.agent,
           parentSessionId: identity.identity.parentSessionId,
-        };
+        });
       } catch {
         // A corrupt/non-child JSONL is not a discoverable managed child.
       }
@@ -185,6 +189,11 @@ export class ChildSessionRepository {
   }
 }
 
+/** Assigns an own data property even for names such as `__proto__`. */
+function setOwn(target: Record<string, ChildSessionIndexEntry>, key: string, value: ChildSessionIndexEntry): void {
+  Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
 function emptyIndex(): ChildSessionIndex {
   return { version: INDEX_VERSION, sessions: {} };
 }
@@ -195,8 +204,4 @@ function isIndex(value: unknown): value is ChildSessionIndex {
   return (
     candidate.version === INDEX_VERSION && Boolean(candidate.sessions) && typeof candidate.sessions === 'object' && !Array.isArray(candidate.sessions)
   );
-}
-
-function formatError(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

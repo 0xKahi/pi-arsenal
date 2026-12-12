@@ -132,3 +132,13 @@ test('missing, corrupt, legacy, cyclic and broken ancestry become unavailable wi
   }
   expect(buildChildSessionSnapshots([spawn([{ childSessionFile: '/nonexistent/child.jsonl' }])])[0]?.status).toBe('unavailable');
 });
+
+test('non-Error read failures use the shared error formatter', () => {
+  const [snapshot] = buildChildSessionSnapshots([spawn([{ checkpointAfter: 'x' }])], {
+    readEntries: () => {
+      throw { message: 'plain object failure' };
+    },
+  });
+  expect(snapshot).toMatchObject({ status: 'unavailable' });
+  expect(snapshot?.status === 'unavailable' && snapshot.reason).toContain('plain object failure');
+});
