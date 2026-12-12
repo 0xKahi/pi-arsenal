@@ -20,7 +20,8 @@ export interface MultiverseModalState {
   activeAgent: ParentAgent;
   role: SessionRole;
   megamindAvailable: boolean;
-  childSessions: ChildSessionSnapshot[];
+  /** A loader defers snapshot reads until the Child sessions tab is first activated. */
+  childSessions: ChildSessionSnapshot[] | (() => ChildSessionSnapshot[]);
   presets?: MultiverseAgentPresetTabState;
 }
 

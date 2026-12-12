@@ -17,10 +17,11 @@ import { openMultiverseModal } from './modal/open-multiverse-modal.ts';
 import { buildMegamindPrompt } from './orchestrator/orchestrator-prompts/megamind.ts';
 import { type ParentAgent, ParentAgentState } from './orchestrator/parent-agent.ts';
 import type { runSpawn } from './orchestrator/spawn-orchestrator.ts';
-import { latestChildInteraction } from './results/child-interaction.ts';
+import { indexLatestInteractions } from './results/child-interaction.ts';
 import { ChildAdmissionRegistry } from './runtime/child-admission.ts';
 import { ChildSessionRepository } from './runtime/child-session-repository.ts';
-import { createSpawnTool, SPAWN_TOOL_NAME } from './tools/spawn/spawn.tool.ts';
+import { createSpawnTool, SPAWN_TOOL_NAME, SpawnLiveRegistry } from './tools/spawn/spawn.tool.ts';
+import { formatError } from './ui/index.ts';
 
 const CODEMODE_TOOL_NAME = 'codemode';
 
@@ -62,8 +63,10 @@ export function registerMultiverse(pi: ExtensionAPI, dependencies: MultiverseDep
   // status can resolve against the session's working directory, which does not exist at factory load.
   const runtime: MultiverseRuntime = { roleState, parentAgentState, subAgents, modelResolver, parentSkills: new Map() };
 
+  const liveSpawnRows = new SpawnLiveRegistry();
   pi.registerTool(
     createSpawnTool({
+      liveComponents: liveSpawnRows,
       // Reuse the registry, but read the current model, configuration, and parent branch for each call.
       getExecutionContext: ctx => {
         const settings = dependencies.config.getMultiverse();
@@ -93,7 +96,14 @@ export function registerMultiverse(pi: ExtensionAPI, dependencies: MultiverseDep
           subagentReasoning: name => agentModel(name)?.reasoning,
           getSubAgent: name => subAgents.getSubAgent(name),
           parentSkills: () => parentSkills,
-          resolveContinuation: id => latestChildInteraction(ctx.sessionManager.getBranch(), id),
+          // One pass over the branch as it is for this call, built lazily so later batches re-read it.
+          resolveContinuation: (() => {
+            let index: ReturnType<typeof indexLatestInteractions> | undefined;
+            return (id: string) => {
+              index ??= indexLatestInteractions(ctx.sessionManager.getBranch());
+              return index.get(id);
+            };
+          })(),
         };
       },
       availableAgents: () => subAgents.availableSubAgents.map(agent => agent.name),
@@ -104,9 +114,16 @@ export function registerMultiverse(pi: ExtensionAPI, dependencies: MultiverseDep
     }),
   );
 
+  // Pi discards in-flight tool rows at session boundaries without disposing them; stop their timers.
+  // `/tree` rebuilds the chat without a shutdown, so session_tree (and, defensively, session_start) also dispose.
+  const disposeLiveRows = () => liveSpawnRows.disposeAll();
+  pi.on('session_shutdown', disposeLiveRows);
+  pi.on('session_tree', disposeLiveRows);
+
   // Discovery, command, key, and prompt hooks are installed once; per-session state is rebuilt on every start.
   let startSession: ((reason: string | undefined, ctx: ExtensionContext) => Promise<void>) | undefined;
   pi.on('session_start', async (event, ctx) => {
+    liveSpawnRows.disposeAll();
     const settings = dependencies.config.getMultiverse();
     if (!settings.enabled) {
       modelResolver.reset(settings);
@@ -307,13 +324,12 @@ function activateMultiverse(
       };
     };
 
-    let childSessions: ChildSessionSnapshot[] = [];
-    try {
-      childSessions = buildChildSessionSnapshots(ctx.sessionManager.getBranch(), {
+    // Snapshots load lazily, once, when the Child sessions tab is first activated.
+    const childSessions = (): ChildSessionSnapshot[] =>
+      buildChildSessionSnapshots(ctx.sessionManager.getBranch(), {
         findContextWindow: (provider, model) => ctx.modelRegistry.find(provider, model)?.contextWindow,
         definitionSkills: name => subAgents.getSubAgent(name)?.agent.skills,
       });
-    } catch {}
     const result = await openMultiverseModal(
       ctx,
       {
@@ -355,7 +371,7 @@ function activateMultiverse(
   pi.events.on(PI_VIM_KEY_EVENT_ID, () => {
     if (latestCtx.mode !== 'tui') return;
     void openModal(latestCtx).catch(error => {
-      latestCtx.ui.notify(`multiverse: failed to open modal: ${error instanceof Error ? error.message : String(error)}`, 'error');
+      latestCtx.ui.notify(`multiverse: failed to open modal: ${formatError(error)}`, 'error');
     });
   });
 

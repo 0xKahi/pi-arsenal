@@ -58,3 +58,17 @@ export const AGENT_COLORS = {
 };
 
 export const MULTIVERSE_DEBUG = false;
+
+/** Shared usage-meter geometry (see ui/meters.ts). */
+export const CONTEXT_METER_SEGMENTS = 8;
+export const THINKING_METER_SEGMENTS = 6;
+/** Context pressure thresholds on the raw percentage: <= warn is success, <= error is warning, above is error. */
+export const CONTEXT_WARNING_PERCENT = 20;
+export const CONTEXT_ERROR_PERCENT = 50;
+export const CONTEXT_METER_FILLED = '▰';
+export const CONTEXT_METER_EMPTY = '▱';
+export const THINKING_METER_FILLED = '▮';
+export const THINKING_METER_EMPTY = '▯';
+export const CONTEXT_LABEL = 'ctx';
+export const SKILLS_LABEL = 'skills';
+export const UNKNOWN_VALUE = '?';

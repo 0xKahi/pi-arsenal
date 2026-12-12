@@ -48,7 +48,7 @@ test('context is last valid reply after latest compaction; unknown model renders
   expect(buildChildSessionSummary([reply, entry('bad', 'reply', { message: assistant({ stopReason: 'error' }) })], () => 100).contextPercent).toBe(
     70,
   );
-  expect(buildSpendLineSegments(buildChildSessionSummary([reply])).at(-1)?.text).toBe('?');
+  expect(buildChildSessionSummary([reply]).contextPercent).toBeNull();
   expect(
     buildChildSessionSummary([entry('fallback', null, { message: assistant({ usage: { ...usage(), totalTokens: 0 } }) })], () => 100).contextTokens,
   ).toBe(40);
@@ -97,22 +97,10 @@ test('spend uses exact strict pressure thresholds, abbreviated tokens, cache and
   expect(text).toContain('↑12k ↓3.4k');
   expect(text).toContain(`${CACHE_GLYPHS.cache}[${CACHE_GLYPHS.cacheRead}20 ${CACHE_GLYPHS.cacheWrite}5 0.2%]`);
   expect(text).toContain('$1.000');
-  expect(buildSpendLineSegments({ ...summary, contextPercent: null, contextWindow: 100000 }).at(-1)).toEqual({ text: '?/100k', tone: 'dim' });
-  expect(buildSpendLineSegments(buildChildSessionSummary([]))).toEqual([{ text: '?', tone: 'dim' }]);
+  // Context belongs to the context line, never the spend line.
+  expect(text).not.toMatch(/%\/|\?/);
+  expect(buildSpendLineSegments(buildChildSessionSummary([]))).toEqual([]);
   expect(CACHE_GLYPHS).toEqual({ cache: '\uf49b ', cacheRead: '\uea70 ', cacheWrite: '\uf448 ' });
-  for (const [percent, tone] of [
-    [70, 'dim'],
-    [70.1, 'warning'],
-    [70.001, 'warning'],
-    [90, 'warning'],
-    [90.1, 'error'],
-    [90.001, 'error'],
-  ] as const) {
-    expect(buildSpendLineSegments({ ...summary, contextPercent: percent, contextWindow: 100000 }).at(-1)).toEqual({
-      text: `${percent.toFixed(1)}%/100k`,
-      tone,
-    });
-  }
 });
 
 test('off-path usage and metadata are excluded by projection', () => {

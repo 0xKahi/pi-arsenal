@@ -25,6 +25,8 @@ export interface ScriptedTurn {
   toolCalls?: ScriptedToolCall[];
   /** Milliseconds to hold the stream open before finishing, for abort tests. */
   delayMs?: number;
+  /** Respond with this HTTP error status instead of a stream (exercises SDK auto-retry). */
+  errorStatus?: number;
 }
 
 export interface RecordedRequest {
@@ -71,6 +73,7 @@ export async function startFakeModelServer(): Promise<FakeModelServer> {
       });
 
       const turn = turns.shift() ?? { text: 'ok' };
+      if (turn.errorStatus) return new Response(JSON.stringify({ error: { message: 'overloaded, try again' } }), { status: turn.errorStatus });
       return new Response(streamTurn(turn), {
         headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' },
       });

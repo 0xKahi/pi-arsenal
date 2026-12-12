@@ -2,9 +2,17 @@ import { dye } from '@0xkahi/cli-dye';
 import type { ThemeColor } from '@earendil-works/pi-coding-agent';
 import { type Component, truncateToWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui';
 import { formatElapsed } from '../../../../libs/format/elapsed.ts';
-import { formatTokens } from '../../../../libs/format/tokens.ts';
-import { SPINNER_INTERVAL_MS, STATUS_SYMBOLS, spinnerFrame, treeConnector, treeContinuation } from '../../../../libs/tui-glyphs.ts';
-import type { ChildInteraction, ChildTelemetry, SpawnToolDetails } from '../../results/child-interaction.ts';
+import { SPINNER_FRAMES, SPINNER_INTERVAL_MS, STATUS_SYMBOLS, spinnerFrame, treeConnector, treeContinuation } from '../../../../libs/tui-glyphs.ts';
+import type { ChildInteraction, SpawnToolDetails } from '../../results/child-interaction.ts';
+import {
+  contextPercent,
+  formatSkillList,
+  formatSkillsLine,
+  renderContextMeter,
+  renderThinkingMeter,
+  sanitizeSingleLine,
+  sanitizeTerminalText,
+} from '../../ui/index.ts';
 import type { SpawnInput, SpawnTask } from './spawn.schema.ts';
 import type { TaskPhase, TaskProgress, ToolTrailEntry } from './spawn-progress.ts';
 
@@ -27,6 +35,11 @@ export interface SpawnResultUpdateOptions {
   expanded: boolean;
   boundaryNonce?: string;
   sharedContext?: string;
+  /**
+   * True only while the host is rendering a partial (still executing) result. Persisted,
+   * replayed, or exported results pass false and never run a timer. Defaults to true.
+   */
+  live?: boolean;
 }
 
 /** One task as the view needs it, merged from live progress, settled interactions, and call args. */
@@ -39,6 +52,9 @@ export interface SpawnTaskRow {
   elapsedMs?: number;
   model?: string;
   thinkingLevel?: string;
+  /** Live occupancy for unsettled rows; settled rows read their interaction's telemetry. */
+  contextTokens?: number | null;
+  contextWindow?: number;
   grantedSkills?: readonly string[];
   droppedSkills?: readonly string[];
   toolUses: number;
@@ -54,12 +70,83 @@ export interface SpawnTaskRow {
 
 const UNSETTLED: ReadonlySet<TaskPhase> = new Set<TaskPhase>(['queued', 'waiting', 'running']);
 
+/** A row's static content equals another's; elapsed time is excluded for unsettled rows (it ticks). */
+function sameRow(a: SpawnTaskRow, b: SpawnTaskRow): boolean {
+  return (
+    a.index === b.index &&
+    a.label === b.label &&
+    a.agent === b.agent &&
+    a.action === b.action &&
+    a.phase === b.phase &&
+    (UNSETTLED.has(a.phase) || a.elapsedMs === b.elapsedMs) &&
+    a.model === b.model &&
+    a.thinkingLevel === b.thinkingLevel &&
+    a.contextTokens === b.contextTokens &&
+    a.contextWindow === b.contextWindow &&
+    sameList(a.grantedSkills, b.grantedSkills) &&
+    sameList(a.droppedSkills, b.droppedSkills) &&
+    a.toolUses === b.toolUses &&
+    a.currentTool === b.currentTool &&
+    a.currentToolInput === b.currentToolInput &&
+    a.toolRunning === b.toolRunning &&
+    a.lastToolError === b.lastToolError &&
+    a.trail === b.trail &&
+    a.error === b.error &&
+    a.prompt === b.prompt &&
+    a.interaction === b.interaction
+  );
+}
+
+function sameList(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  return a.every((value, index) => value === b[index]);
+}
+
+/** Cached, width-bound layout of one row; only the elapsed text and spinner glyph are recomputed per tick. */
+interface RowCache {
+  row: SpawnTaskRow;
+  isLast: boolean;
+  width: number;
+  expanded: boolean;
+  headerPrefix: string;
+  lead: string[];
+  activityBefore: string;
+  activityAfter: string;
+  activityColor: ThemeColor;
+  /** Set when the activity symbol is static; otherwise the spinner frame is spliced in per tick. */
+  staticSymbol?: string;
+  tail: string[];
+  /** Lines in `tail` whose spinner glyph tracks the tick, with the glyph's string index (never searched at tick time). */
+  spinnerLines: Array<{ offset: number; index: number }>;
+  /** Memoized header line for the last elapsed text; settled rows never recompute it. */
+  headerElapsed?: string;
+  headerLine?: string;
+  /** Memoized activity line when its symbol is static. */
+  activityLine?: string;
+  /** Memoized spinning activity line (pre-truncated once) and the glyph's index; -1 when the glyph was truncated away. */
+  spin?: { line: string; index: number };
+}
+
+/** Notified when a component starts or stops owning a live timer, so a host can dispose it at session boundaries. */
+export interface SpawnTimerLifecycle {
+  started: (component: SpawnResultComponent) => void;
+  stopped: (component: SpawnResultComponent) => void;
+}
+
+const SPINNER_PLACEHOLDER = SPINNER_FRAMES[0];
+
 /**
  * Stateful spawn tool row, reused across renders through `context.lastComponent`.
  *
  * It drives its own repaint interval rather than rendering only on child events, because a
  * child sitting inside one long tool call emits nothing: an event-driven view would freeze
  * its timer and spinner exactly when the user most wants motion.
+ *
+ * Layout is cached per row by content, width, expansion, and theme. A tick recomputes only the
+ * elapsed text and spinner glyph. The host calls `invalidate()` on theme changes and on every
+ * `context.invalidate()` (including ours); caches are cleared for host calls but not for the
+ * component's own timer-driven render requests.
  *
  * Everything here is presentation only. Nothing rendered reaches model context.
  */
@@ -70,80 +157,300 @@ export class SpawnResultComponent implements Component {
   private boundaryNonce?: string;
   private sharedContext?: string;
   private timer: ReturnType<typeof setInterval> | undefined;
+  private sampledAt: number;
+  private selfRender = false;
+  private disposed = false;
+  private output?: { width: number; lines: string[] };
+  private dataVersion = 0;
+  private rowCaches: Array<RowCache | undefined> = [];
+  private chromeCache?: { key: string; width: number; title?: string; footer: string };
+  private sharedCache?: { text: string | undefined; width: number; lines: string[] };
+  private expandedCache?: { version: number; width: number; lines: string[] };
 
   public constructor(
-    private readonly theme: SpawnTheme,
+    private theme: SpawnTheme,
     private readonly requestRender: () => void,
-  ) {}
+    private readonly clock: () => number = Date.now,
+    private readonly lifecycle?: SpawnTimerLifecycle,
+  ) {
+    this.sampledAt = clock();
+  }
+
+  /** Swap the theme (host passes the current one on every render); cached output is dropped. */
+  public setTheme(theme: SpawnTheme): void {
+    if (theme === this.theme) return;
+    this.theme = theme;
+    this.clearCaches();
+  }
+
+  public setExpanded(expanded: boolean): void {
+    if (this.expanded === expanded) return;
+    this.expanded = expanded;
+    this.output = undefined;
+  }
 
   public update(options: SpawnResultUpdateOptions): void {
+    this.output = undefined;
     this.boundaryNonce = options.boundaryNonce;
     this.sharedContext = options.sharedContext;
-    this.rows = options.rows;
     this.expanded = options.expanded;
-    const unsettled = options.rows.some(row => UNSETTLED.has(row.phase));
-    if (unsettled && !this.timer) {
-      this.timer = setInterval(() => {
-        this.tick += 1;
-        this.requestRender();
-      }, SPINNER_INTERVAL_MS);
-      this.timer.unref?.();
-    } else if (!unsettled) {
-      this.stopTimer();
-    }
+    const previous = this.rows;
+    let changed = previous.length !== options.rows.length;
+    // Decide cache validity once per update (never per tick). A surviving cache adopts the new
+    // row so its elapsed base and `sampledAt` always come from the same update (time never rewinds).
+    options.rows.forEach((row, index) => {
+      const cache = this.rowCaches[index];
+      if (cache && sameRow(cache.row, row)) {
+        cache.row = row;
+      } else {
+        this.rowCaches[index] = undefined;
+      }
+      if (!changed && !sameRow(previous[index] as SpawnTaskRow, row)) changed = true;
+    });
+    this.rowCaches.length = options.rows.length;
+    if (changed) this.dataVersion += 1;
+    this.rows = options.rows;
+    this.sampledAt = this.clock();
+    const started = (options.live ?? true) && !this.disposed && options.rows.some(row => row.phase === 'waiting' || row.phase === 'running');
+    if (started) this.startTimer();
+    else this.stopTimer();
   }
 
   public render(width: number): string[] {
     const safeWidth = Math.max(1, width);
     try {
-      return this.renderRows(safeWidth);
+      // Parents reuse an unchanged array by identity, so settled output keeps one array until it changes.
+      if (this.output && this.output.width === safeWidth) return this.output.lines;
+      const lines = this.renderRows(safeWidth);
+      this.output = this.timer ? undefined : { width: safeWidth, lines };
+      return lines;
     } catch {
       // A render failure must degrade to plain text, never take down the parent TUI.
-      return this.rows.map(row => truncateToWidth(plain(`${row.index + 1}. ${row.agent} · ${row.phase}`), safeWidth, ''));
+      return this.rows.map(row => truncateToWidth(sanitizeSingleLine(`${row.index + 1}. ${row.agent} · ${row.phase}`), safeWidth, ''));
     }
   }
 
-  public invalidate(): void {}
+  /** Host invalidation (theme/resize): drop width and theme dependent caches, keep data. */
+  public invalidate(): void {
+    if (this.selfRender) return;
+    this.clearCaches();
+  }
 
-  /** Idempotent; the interval is also stopped whenever every task has settled. */
+  /**
+   * Idempotent and final: the component is discarded, so no later `update()` or stale host
+   * callback may start a timer again. Rendering still works for replay.
+   */
   public dispose(): void {
+    this.disposed = true;
     this.stopTimer();
+  }
+
+  private startTimer(): void {
+    if (this.timer) return;
+    const timer: ReturnType<typeof setInterval> = setInterval(() => {
+      // A captured/stale callback from a stopped or replaced timer must be inert.
+      if (this.timer !== timer || this.disposed) return;
+      this.tick += 1;
+      this.selfRender = true;
+      try {
+        this.requestRender();
+      } finally {
+        this.selfRender = false;
+      }
+    }, SPINNER_INTERVAL_MS);
+    timer.unref?.();
+    this.timer = timer;
+    this.lifecycle?.started(this);
+  }
+
+  private clearCaches(): void {
+    this.output = undefined;
+    this.rowCaches = [];
+    this.chromeCache = undefined;
+    this.sharedCache = undefined;
+    this.expandedCache = undefined;
   }
 
   private renderRows(safeWidth: number): string[] {
     const lines: string[] = [];
-    if (this.boundaryNonce)
-      lines.push(
-        truncateToWidth(
-          this.theme.fg('toolTitle', this.theme.bold('spawn')) +
-            ' ' +
-            this.theme.fg('muted', plain(this.boundaryNonce)) +
-            ' ' +
-            this.theme.fg('syntaxNumber', `(${this.rows.length})`),
-          safeWidth,
-          '',
-        ),
-      );
-    if (this.expanded) lines.push(...this.renderSharedContext(safeWidth));
-    const visible = this.expanded ? this.rows : this.rows.slice(0, MAX_VISIBLE_TASK_ROWS);
-    visible.forEach((row, position) => {
+    const chrome = this.cachedChrome(safeWidth);
+    if (chrome.title) lines.push(chrome.title);
+    if (this.expanded) lines.push(...this.cachedSharedContext(safeWidth));
+    const visibleCount = this.expanded ? this.rows.length : Math.min(this.rows.length, MAX_VISIBLE_TASK_ROWS);
+    const frame = spinnerFrame(this.tick);
+    for (let position = 0; position < visibleCount; position += 1) {
+      const row = this.rows[position] as SpawnTaskRow;
       const isLast = position === this.rows.length - 1;
-      lines.push(...this.renderRow(row, isLast, safeWidth));
-    });
-    const hidden = this.rows.length - visible.length;
+      this.pushRow(lines, this.cachedRow(position, row, isLast, safeWidth), frame, safeWidth);
+    }
+    const hidden = this.rows.length - visibleCount;
     if (hidden > 0) {
       lines.push(truncateToWidth(this.theme.fg('dim', `${treeConnector(true)}… ${hidden} more task${hidden === 1 ? '' : 's'}`), safeWidth, ''));
     }
-    const footer = this.renderFooter(safeWidth);
-    if (footer) lines.push(footer);
-    if (this.expanded) lines.push(...this.renderExpanded(safeWidth));
+    if (chrome.footer) lines.push(chrome.footer);
+    if (this.expanded) lines.push(...this.cachedExpanded(safeWidth));
+    return lines;
+  }
+
+  private cachedChrome(safeWidth: number): { title?: string; footer: string } {
+    const key = `${this.dataVersion}:${this.boundaryNonce ?? ''}`;
+    const cached = this.chromeCache;
+    if (cached && cached.width === safeWidth && cached.key === key) return cached;
+    const title = this.boundaryNonce
+      ? truncateToWidth(
+          `${this.theme.fg('toolTitle', this.theme.bold('spawn'))} ${this.theme.fg('muted', sanitizeSingleLine(this.boundaryNonce))} ${this.theme.fg('syntaxNumber', `(${this.rows.length})`)}`,
+          safeWidth,
+          '',
+        )
+      : undefined;
+    this.chromeCache = { key, width: safeWidth, title, footer: this.renderFooter(safeWidth) };
+    return this.chromeCache;
+  }
+
+  private pushRow(lines: string[], cache: RowCache, frame: string, safeWidth: number): void {
+    const elapsed = this.elapsedText(cache.row);
+    if (cache.headerElapsed !== elapsed || cache.headerLine === undefined) {
+      cache.headerElapsed = elapsed;
+      cache.headerLine = truncateToWidth(cache.headerPrefix + this.theme.fg('dim', elapsed), safeWidth, '');
+    }
+    lines.push(cache.headerLine);
+    for (const line of cache.lead) lines.push(line);
+    if (cache.staticSymbol !== undefined) {
+      cache.activityLine ??= truncateToWidth(cache.activityBefore + cache.staticSymbol + cache.activityAfter, safeWidth, '');
+      lines.push(cache.activityLine);
+    } else {
+      cache.spin ??= this.buildSpinLine(cache, safeWidth);
+      const { line, index } = cache.spin;
+      lines.push(index < 0 || frame === SPINNER_PLACEHOLDER ? line : line.slice(0, index) + frame + line.slice(index + SPINNER_PLACEHOLDER.length));
+    }
+    const base = lines.length;
+    for (const line of cache.tail) lines.push(line);
+    if (frame === SPINNER_PLACEHOLDER) return;
+    for (const { offset, index } of cache.spinnerLines) {
+      const line = lines[base + offset] as string;
+      lines[base + offset] = line.slice(0, index) + frame + line.slice(index + SPINNER_PLACEHOLDER.length);
+    }
+  }
+
+  /** Truncates the spinning activity line once with the placeholder glyph and records where ticks splice. */
+  private buildSpinLine(cache: RowCache, safeWidth: number): { line: string; index: number } {
+    const styled = this.theme.fg(cache.activityColor, SPINNER_PLACEHOLDER);
+    const line = truncateToWidth(cache.activityBefore + styled + cache.activityAfter, safeWidth, '');
+    const index = line.startsWith(cache.activityBefore + styled) ? cache.activityBefore.length + styled.indexOf(SPINNER_PLACEHOLDER) : -1;
+    return { line, index };
+  }
+
+  private elapsedText(row: SpawnTaskRow): string {
+    if (row.phase === 'queued' || row.elapsedMs === undefined) return '—';
+    return formatElapsed(UNSETTLED.has(row.phase) && this.timer ? row.elapsedMs + Math.max(0, this.clock() - this.sampledAt) : row.elapsedMs);
+  }
+
+  private cachedRow(position: number, row: SpawnTaskRow, isLast: boolean, width: number): RowCache {
+    const cached = this.rowCaches[position];
+    if (cached && cached.isLast === isLast && cached.width === width && cached.expanded === this.expanded) return cached;
+    const built = this.buildRowCache(row, isLast, width);
+    this.rowCaches[position] = built;
+    return built;
+  }
+
+  private buildRowCache(row: SpawnTaskRow, isLast: boolean, safeWidth: number): RowCache {
+    const connector = this.theme.fg('dim', treeConnector(isLast));
+    const number = this.theme.fg('syntaxOperator', `[${row.index + 1}]`);
+    const origin = row.action === 'create' ? 'new' : 'resume';
+    const separator = this.theme.fg('dim', ' · ');
+    const headerPrefix =
+      connector +
+      this.theme.fg('text', this.theme.bold(sanitizeSingleLine(row.agent))) +
+      ' ' +
+      number +
+      separator +
+      this.theme.fg('muted', origin) +
+      separator;
+
+    const indent = treeContinuation(isLast);
+    const styledIndent = this.theme.fg('dim', indent);
+    const lead: string[] = [];
+    if (row.model) {
+      const meter = renderThinkingMeter({ ...splitModel(row.model), level: row.thinkingLevel }, this.theme);
+      lead.push(truncateToWidth(styledIndent + meter, safeWidth, ''));
+    }
+    if (row.phase !== 'queued') {
+      const settled = row.interaction?.telemetry;
+      const tokens = row.interaction ? settled?.contextTokens : row.contextTokens;
+      const window = row.interaction ? settled?.contextWindow : row.contextWindow;
+      lead.push(truncateToWidth(styledIndent + renderContextMeter({ percent: contextPercent(tokens, window), window }, this.theme), safeWidth, ''));
+    }
+    const skills = formatSkillsLine(row.grantedSkills, this.theme);
+    if (skills) lead.push(truncateToWidth(styledIndent + skills, safeWidth, ''));
+
+    const color = activityColor(row);
+    const spinning = isSpinning(row);
+    const activityBefore = styledIndent + this.theme.fg('muted', `${row.toolUses} tool${row.toolUses === 1 ? '' : 's'}`) + separator;
+    const activityAfter = ` ${this.theme.fg(color, sanitizeSingleLine(describeActivity(row)))}`;
+
+    const tail: string[] = [];
+    const spinnerLines: Array<{ offset: number; index: number }> = [];
+    if (this.expanded) {
+      const add = (text: string, dynamic = false) => {
+        let first = true;
+        for (const line of wrapTextWithAnsi(sanitizeTerminalText(text), Math.max(1, safeWidth - indent.length))) {
+          const rendered = truncateToWidth(this.theme.fg('dim', indent + line), safeWidth, '');
+          // Only the glyph we put at the start of the entry is substituted, located once here;
+          // a truncated-away glyph is never matched against child text further along.
+          if (dynamic && first && dye.strip(rendered).startsWith(`${indent}- ${SPINNER_PLACEHOLDER}`)) {
+            spinnerLines.push({ offset: tail.length, index: rendered.indexOf(SPINNER_PLACEHOLDER) });
+          }
+          first = false;
+          tail.push(rendered);
+        }
+      };
+      if (row.droppedSkills?.length) add(`dropped skills: ${formatSkillList(row.droppedSkills)}`);
+      add(' tool logs:');
+      if (row.toolUses > row.trail.length) add(`… ${row.toolUses - row.trail.length} earlier calls omitted`);
+      for (const entry of row.trail) {
+        const pending = entry.isError === undefined && UNSETTLED.has(row.phase);
+        const symbol = pending
+          ? SPINNER_PLACEHOLDER
+          : entry.isError === undefined
+            ? STATUS_SYMBOLS.pending
+            : entry.isError
+              ? STATUS_SYMBOLS.failure
+              : STATUS_SYMBOLS.success;
+        add(`- ${symbol} ${sanitizeSingleLine(entry.tool)}${entry.input ? ` ${sanitizeSingleLine(entry.input)}` : ''}`, pending);
+      }
+      add('');
+      add('󰻞 prompt:');
+      add(row.prompt ?? '');
+    }
+
+    return {
+      row,
+      isLast,
+      width: safeWidth,
+      expanded: this.expanded,
+      headerPrefix,
+      lead,
+      activityBefore,
+      activityAfter,
+      activityColor: color,
+      staticSymbol: spinning ? undefined : this.theme.fg(color, this.activitySymbol(row)),
+      tail,
+      spinnerLines,
+    };
+  }
+
+  private cachedSharedContext(safeWidth: number): string[] {
+    const cached = this.sharedCache;
+    if (cached && cached.width === safeWidth && cached.text === this.sharedContext) return cached.lines;
+    const lines = this.renderSharedContext(safeWidth);
+    this.sharedCache = { text: this.sharedContext, width: safeWidth, lines };
     return lines;
   }
 
   private renderSharedContext(safeWidth: number): string[] {
     const indent = treeContinuation(false);
     const lines = [truncateToWidth(this.theme.fg('dim', `${indent}󰦪 shared context:`), safeWidth, '')];
-    const body = this.sharedContext?.trim() ? plain(this.sharedContext) : 'none';
+    const body = this.sharedContext?.trim() ? sanitizeTerminalText(this.sharedContext) : 'none';
     const wrapped = wrapTextWithAnsi(body, Math.max(1, safeWidth - indent.length));
     const visible = wrapped.slice(0, MAX_SHARED_CONTEXT_LINES);
     lines.push(...visible.map(line => truncateToWidth(this.theme.fg('dim', indent + line), safeWidth, '')));
@@ -152,70 +459,6 @@ export class SpawnResultComponent implements Component {
       lines.push(truncateToWidth(this.theme.fg('dim', `${indent}… ${remaining} more line${remaining === 1 ? '' : 's'}`), safeWidth, ''));
     }
     lines.push(this.theme.fg('dim', indent));
-    return lines;
-  }
-
-  private renderRow(row: SpawnTaskRow, isLast: boolean, safeWidth: number): string[] {
-    const connector = this.theme.fg('dim', treeConnector(isLast));
-    const number = this.theme.fg('syntaxOperator', `[${row.index + 1}]`);
-    const origin = row.action === 'create' ? 'new' : 'resume';
-    const separator = this.theme.fg('dim', ' · ');
-    const header =
-      connector +
-      this.theme.fg('text', this.theme.bold(plain(row.agent))) +
-      ' ' +
-      number +
-      separator +
-      this.theme.fg('muted', origin) +
-      separator +
-      this.theme.fg('dim', row.phase === 'queued' || row.elapsedMs === undefined ? '—' : formatElapsed(row.elapsedMs)) +
-      (row.model ? this.theme.fg('muted', ` · ${singleLine(row.model)}${row.thinkingLevel ? ` (${singleLine(row.thinkingLevel)})` : ''}`) : '');
-
-    const indent = treeContinuation(isLast);
-    const contextUsage = row.phase === 'replied' || row.phase === 'failed' ? formatContextUsage(row.interaction?.telemetry) : undefined;
-    const activity =
-      this.theme.fg('muted', `${row.toolUses} tool${row.toolUses === 1 ? '' : 's'}`) +
-      separator +
-      this.theme.fg(activityColor(row), this.activitySymbol(row)) +
-      ' ' +
-      this.theme.fg(activityColor(row), plain(describeActivity(row))) +
-      (contextUsage ? separator + this.theme.fg(contextUsage.tone, contextUsage.text) : '');
-
-    const styledIndent = this.theme.fg('dim', indent);
-    const lines = [truncateToWidth(header, safeWidth, '')];
-    if (row.grantedSkills?.length) {
-      const skills =
-        this.theme.fg('toolDiffAdded', '+') +
-        this.theme.fg('muted', ' skills') +
-        separator +
-        this.theme.fg('muted', formatSkillList(row.grantedSkills));
-      lines.push(truncateToWidth(styledIndent + skills, safeWidth, ''));
-    }
-    lines.push(truncateToWidth(styledIndent + activity, safeWidth, ''));
-    if (this.expanded) {
-      const add = (text: string) => {
-        for (const line of wrapTextWithAnsi(plain(text), Math.max(1, safeWidth - indent.length))) {
-          lines.push(truncateToWidth(this.theme.fg('dim', indent + line), safeWidth, ''));
-        }
-      };
-      if (row.droppedSkills?.length) add(`dropped skills: ${formatSkillList(row.droppedSkills)}`);
-      add(' tool logs:');
-      if (row.toolUses > row.trail.length) add(`… ${row.toolUses - row.trail.length} earlier calls omitted`);
-      for (const entry of row.trail) {
-        const symbol =
-          entry.isError === undefined
-            ? UNSETTLED.has(row.phase)
-              ? spinnerFrame(this.tick)
-              : STATUS_SYMBOLS.pending
-            : entry.isError
-              ? STATUS_SYMBOLS.failure
-              : STATUS_SYMBOLS.success;
-        add(`- ${symbol} ${entry.tool}${entry.input ? ` ${entry.input}` : ''}`);
-      }
-      add('');
-      add('󰻞 prompt:');
-      add(row.prompt ?? '');
-    }
     return lines;
   }
 
@@ -232,6 +475,14 @@ export class SpawnResultComponent implements Component {
     return truncateToWidth(this.theme.fg('muted', ` ${parts.join(' · ')}`), safeWidth, '');
   }
 
+  private cachedExpanded(safeWidth: number): string[] {
+    const cached = this.expandedCache;
+    if (cached && cached.width === safeWidth && cached.version === this.dataVersion) return cached.lines;
+    const lines = this.renderExpanded(safeWidth);
+    this.expandedCache = { version: this.dataVersion, width: safeWidth, lines };
+    return lines;
+  }
+
   /**
    * The expanded view holds everything 13.2 removed from model context: prompt, activity
    * trail, child session ID, checkpoints, telemetry, and the response itself.
@@ -246,7 +497,7 @@ export class SpawnResultComponent implements Component {
       const symbol = row.phase === 'failed' ? STATUS_SYMBOLS.failure : row.phase === 'replied' ? STATUS_SYMBOLS.success : STATUS_SYMBOLS.pending;
       lines.push(
         truncateToWidth(
-          `${this.theme.fg(symbolColor, symbol)} ${this.theme.fg('text', plain(row.agent))} ${this.theme.fg('syntaxOperator', `[${row.index + 1}]`)}`,
+          `${this.theme.fg(symbolColor, symbol)} ${this.theme.fg('text', sanitizeSingleLine(row.agent))} ${this.theme.fg('syntaxOperator', `[${row.index + 1}]`)}`,
           safeWidth,
           '',
         ),
@@ -295,7 +546,7 @@ export class SpawnResultComponent implements Component {
   private wrapField(safeWidth: number, label: string, value: string, color: ThemeColor): string[] {
     const prefix = `  ${label}: `;
     const bodyWidth = Math.max(1, safeWidth - prefix.length);
-    const wrapped = wrapTextWithAnsi(this.theme.fg(color, plain(value)), bodyWidth);
+    const wrapped = wrapTextWithAnsi(this.theme.fg(color, sanitizeTerminalText(value)), bodyWidth);
     return wrapped.map((line, index) =>
       truncateToWidth((index === 0 ? this.theme.fg('dim', prefix) : ' '.repeat(prefix.length)) + line, safeWidth, ''),
     );
@@ -303,7 +554,7 @@ export class SpawnResultComponent implements Component {
 
   private wrapBody(safeWidth: number, body: string, color: ThemeColor): string[] {
     const bodyWidth = Math.max(1, safeWidth - 4);
-    return wrapTextWithAnsi(this.theme.fg(color, plain(body)), bodyWidth).map(line => truncateToWidth(`    ${line}`, safeWidth, ''));
+    return wrapTextWithAnsi(this.theme.fg(color, sanitizeTerminalText(body)), bodyWidth).map(line => truncateToWidth(`    ${line}`, safeWidth, ''));
   }
 
   private activitySymbol(row: SpawnTaskRow): string {
@@ -315,9 +566,22 @@ export class SpawnResultComponent implements Component {
   }
 
   private stopTimer(): void {
-    if (this.timer) clearInterval(this.timer);
+    if (!this.timer) return;
+    clearInterval(this.timer);
     this.timer = undefined;
+    this.output = undefined;
+    this.lifecycle?.stopped(this);
   }
+}
+
+/** Splits `provider/model-id` at the first slash; ids without a provider keep the whole string. */
+function splitModel(model: string): { provider?: string; model: string } {
+  const slash = model.indexOf('/');
+  return slash > 0 ? { provider: model.slice(0, slash), model: model.slice(slash + 1) } : { model };
+}
+
+function isSpinning(row: SpawnTaskRow): boolean {
+  return row.phase === 'waiting' || (row.phase === 'running' && !(row.currentTool && !row.toolRunning));
 }
 
 function activityColor(row: SpawnTaskRow): ThemeColor {
@@ -341,37 +605,6 @@ function describeActivity(row: SpawnTaskRow): string {
     default:
       return row.currentTool ? `${row.currentTool}${row.currentToolInput ? ` ${row.currentToolInput}` : ''}` : 'waiting';
   }
-}
-
-export function formatContextUsage(telemetry: ChildTelemetry | undefined): { text: string; tone: 'dim' | 'warning' | 'error' } | undefined {
-  const tokens = telemetry?.contextTokens;
-  const window = telemetry?.contextWindow;
-  if (tokens === undefined || tokens === null || window === undefined || !(window > 0)) return undefined;
-
-  const percent = (tokens / window) * 100;
-  return { text: `${percent.toFixed(1)}%/${formatTokens(window)}`, tone: percent >= 70 ? 'error' : percent >= 30 ? 'warning' : 'dim' };
-}
-
-/**
- * Child-authored text is untrusted: strip ANSI, then neutralize any remaining control
- * characters, before it is ever styled or measured.
- */
-function plain(value: string): string {
-  let output = '';
-  for (const character of dye.strip(value ?? '')) {
-    const code = character.codePointAt(0) ?? 0;
-    const isControl = code < 0x20 ? character !== '\n' && character !== '\t' : code === 0x7f;
-    output += isControl ? ' ' : character;
-  }
-  return output;
-}
-
-function singleLine(value: string): string {
-  return plain(value).replace(/[\n\t]/g, ' ');
-}
-
-function formatSkillList(names: readonly string[]): string {
-  return `[${names.map(singleLine).join(', ')}]`;
 }
 
 /**
@@ -403,11 +636,16 @@ export function buildSpawnRows(options: {
       index,
       label: live?.label ?? (task ? describeFallbackLabel(task, index) : `task ${index + 1}`),
       agent,
-      action: live?.action ?? (task?.action === 'continue' || (!task && interaction?.childSessionId && !live) ? 'continue' : 'create'),
+      // Never inferred from `checkpointBefore`: a new child already has its identity marker entry,
+      // so real `create` interactions persist a non-null checkpoint too. Without live progress or
+      // call args the origin is unknown, and 'create' is the default.
+      action: live?.action ?? task?.action ?? 'create',
       phase: live?.phase ?? phaseFromInteraction(interaction),
       elapsedMs: elapsed(live, interaction, now),
       model: live?.model ?? interaction?.telemetry?.model,
       thinkingLevel: live?.thinkingLevel ?? interaction?.telemetry?.thinkingLevel,
+      contextTokens: live?.contextTokens,
+      contextWindow: live?.contextWindow,
       grantedSkills,
       droppedSkills: live?.droppedSkills ?? interaction?.droppedSkills,
       toolUses: live?.toolUses ?? 0,

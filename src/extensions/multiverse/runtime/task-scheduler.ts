@@ -1,3 +1,5 @@
+import { formatError } from '../ui/index.ts';
+
 /** One settled outcome per input task, always returned in input order. */
 export type SettledTask<Result> = { status: 'fulfilled'; value: Result } | { status: 'rejected'; error: string } | { status: 'aborted' };
 
@@ -46,8 +48,4 @@ export async function runWithGlobalConcurrency<Param, Result>(
     signal?.removeEventListener('abort', onAbort);
   }
   return results;
-}
-
-function formatError(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

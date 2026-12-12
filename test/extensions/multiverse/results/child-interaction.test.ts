@@ -5,6 +5,7 @@ import {
   type ChildInteraction,
   capOutput,
   createInteractionId,
+  indexLatestInteractions,
   isChildInteraction,
   isSpawnToolDetails,
   latestChildInteraction,
@@ -147,5 +148,69 @@ describe('latestChildInteraction', () => {
     expect(latestChildInteraction([resultEntry('a', spawnDetails([interaction('other', 'x', 'success')]))], 'child-1')).toBeUndefined();
     expect(latestChildInteraction([resultEntry('x', spawnDetails([{ invalid: true }]))], 'child-1')).toBeUndefined();
     expect(latestChildInteraction([resultEntry('y', { subagentInteractions: [interaction('child-1', 'x', 'success')] })], 'child-1')).toBeUndefined();
+  });
+});
+
+describe('indexLatestInteractions', () => {
+  it('matches latestChildInteraction for every id, skipping placeholders', () => {
+    const old = interaction('child-1', 'checkpoint-1', 'success');
+    const newer = interaction('child-1', 'checkpoint-2', 'aborted');
+    const other = interaction('child-2', 'other', 'success');
+    const placeholder = childInteraction({ childSessionId: 'child-3', childSessionFile: '', checkpointAfter: null, agent: 'unknown' });
+    const entries = [resultEntry('a', spawnDetails([old, other])), resultEntry('b', {}), resultEntry('c', spawnDetails([newer, placeholder]))];
+    const index = indexLatestInteractions(entries);
+
+    expect([...index.keys()].sort()).toEqual(['child-1', 'child-2']);
+    for (const id of ['child-1', 'child-2', 'child-3']) expect(index.get(id)).toBe(latestChildInteraction(entries, id));
+    expect(index.get('child-1')).toBe(newer);
+  });
+
+  it('treats prototype-like ids as ordinary keys', () => {
+    const proto = interaction('__proto__', 'x', 'success');
+    const index = indexLatestInteractions([resultEntry('a', spawnDetails([proto]))]);
+    expect(index.get('__proto__')).toBe(proto);
+    expect(index.get('constructor')).toBeUndefined();
+  });
+});
+
+describe('capOutput single scan', () => {
+  it('reports counts and cuts at the line limit without splitting', () => {
+    const result = capOutput('a\nb\nc\nd', { maxLines: 2, maxBytes: 1000 });
+    expect(result.content).toBe(`a\nb${TRUNCATION_MARKER}`);
+    expect(result.reference).toEqual({ totalBytes: 7, totalLines: 4 });
+  });
+
+  it('cuts on a code point boundary for multibyte text', () => {
+    const result = capOutput('é😀é😀é😀', { maxLines: 10, maxBytes: 7 });
+    expect(result.content).toBe(`é😀${TRUNCATION_MARKER}`);
+    expect(byteLength(result.content.replace(TRUNCATION_MARKER, ''))).toBeLessThanOrEqual(7);
+  });
+
+  it('keeps text exactly at both limits', () => {
+    expect(capOutput('a\nb', { maxLines: 2, maxBytes: 3 }).truncated).toBe(false);
+  });
+
+  it('never splits a code point or exceeds the byte limit at any cut position', () => {
+    const text = 'aé€😀b😀é';
+    for (let maxBytes = 0; maxBytes <= Buffer.byteLength(text); maxBytes++) {
+      const result = capOutput(text, { maxLines: 10, maxBytes });
+      if (maxBytes === Buffer.byteLength(text)) {
+        expect(result.truncated).toBe(false);
+        continue;
+      }
+      const body = result.content.slice(0, result.content.length - TRUNCATION_MARKER.length);
+      expect(result.content.endsWith(TRUNCATION_MARKER)).toBe(true);
+      expect(body).not.toContain('\uFFFD');
+      expect(Buffer.byteLength(body)).toBeLessThanOrEqual(maxBytes);
+      expect(text.startsWith(body)).toBe(true);
+      // Greedy: the next code point would not have fit.
+      const next = [...text.slice(body.length)][0] as string;
+      expect(Buffer.byteLength(body) + Buffer.byteLength(next)).toBeGreaterThan(maxBytes);
+    }
+  });
+
+  it('handles a zero byte limit and non-finite byte limits', () => {
+    expect(capOutput('😀😀', { maxLines: 5, maxBytes: 0 }).content).toBe(TRUNCATION_MARKER);
+    expect(capOutput('😀😀', { maxLines: 5, maxBytes: Number.POSITIVE_INFINITY }).truncated).toBe(false);
   });
 });

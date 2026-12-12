@@ -69,11 +69,19 @@ A parent session's effective preset selection SHALL be recorded in the session a
 - **THEN** subsequent model resolution and the preset picker use the built-in default, and the session is not rewritten by that fallback
 
 ### Requirement: Preset picker
-The Presets tab SHALL list a built-in `[default]` option first and every configured named preset. It SHALL mark exactly the effective active selection with `(active)` and initially focus it. Each preset SHALL display the available registered agents beneath its heading with modelId, provider, and reasoning previews after field inheritance. The preview SHALL distinguish unresolved parent inheritance rather than invent values, and SHALL NOT claim successful authentication or runtime availability. A configured preset named `default` SHALL remain separately selectable and visibly distinguishable from the built-in default.
+The Presets tab SHALL list a built-in `[default]` option first, then every configured preset, mark exactly the effective active selection with `(active)`, and initially focus it. Each preset SHALL list available agents one per line as `<agent>: <modelId> <thinking meter> <level> (<provider>)` after inheritance, for example `explorer: model ▮▮▮▮▯▯ high (provider)`. Previews SHALL show unresolved parent inheritance instead of inventing values and SHALL NOT claim authentication or availability.
 
 #### Scenario: Sparse preset preview
 - **WHEN** smart overrides only explorer and fixer retains its baseline settings
 - **THEN** smart's preview shows both available agents with their respective effective model configurations
+
+#### Scenario: Preview line format
+- **WHEN** an agent's effective configuration is model `model`, reasoning `high`, provider `provider`
+- **THEN** its preview line reads `explorer: model ▮▮▮▮▯▯ high (provider)` with the shared thinking meter styling
+
+#### Scenario: Unresolved inheritance is not invented
+- **WHEN** an agent's model or reasoning is inherited from a parent that the picker cannot resolve
+- **THEN** the line states the inheritance and shows no fabricated model, meter fill, or provider
 
 #### Scenario: No named presets
 - **WHEN** presets is absent or empty
@@ -90,6 +98,10 @@ The Presets tab SHALL list a built-in `[default]` option first and every configu
 #### Scenario: Preview is not an availability probe
 - **WHEN** a preset references an unavailable provider or model
 - **THEN** the picker can display its configured values without authenticating, opening a child, or promising that the model will run
+
+#### Scenario: Only visible rows are rendered
+- **WHEN** the preset list exceeds the modal height or the terminal is resized or the theme changes
+- **THEN** only the visible rows are laid out, and cached preview lines follow the new width and theme
 
 ### Requirement: Preset switching interaction
 Parent sessions SHALL allow preset selection through the modal's existing Vim navigation and confirmation. Successful confirmation SHALL activate and record the focused preset and close the modal without changing persona or agent availability; a named preset's parent model action applies on confirmation. Cancel SHALL leave selection unchanged. Child sessions SHALL show selection as disabled with no effect. Long lists SHALL remain navigable within the terminal.

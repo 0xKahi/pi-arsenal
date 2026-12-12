@@ -513,7 +513,7 @@ describe('ChildRuntime.run', () => {
     const result = await stub.runtime.run(runner.input);
 
     expect(result.status).toBe('failure');
-    expect(result.error).toBe('rate limited');
+    expect(result.error).toBe('The child model request failed: rate limited');
     expect(result.text).toBe('partial response');
   });
 
@@ -574,6 +574,31 @@ describe('ChildRuntime.run', () => {
     expect(runner.state.listeners).toEqual([]);
   });
 
+  it('uses the explicit abort reason when the prompt throws after abort', async () => {
+    const runner = scenario();
+    const controller = new AbortController();
+    runner.state.onPrompt = () => {
+      controller.abort();
+      throw new Error('socket hang up');
+    };
+    const stub = stubbedRuntime(runner.state, runner.sessionManager);
+
+    const result = await stub.runtime.run({ ...runner.input, signal: controller.signal });
+
+    expect(result.status).toBe('aborted');
+    expect(result.error).toBe('The child interaction was aborted.');
+  });
+
+  it('reports provider errors without stack frames', async () => {
+    const runner = scenario();
+    runner.state.events = [agentEnd([], { stopReason: 'error', errorMessage: 'overloaded\n    at fetch (file.ts:1:1)' })];
+    const stub = stubbedRuntime(runner.state, runner.sessionManager);
+
+    const result = await stub.runtime.run(runner.input);
+
+    expect(result.error).toBe('The child model request failed: overloaded');
+  });
+
   it('propagates abort to the running child and reports the aborted state', async () => {
     const runner = scenario();
     const controller = new AbortController();
@@ -601,6 +626,138 @@ describe('ChildRuntime.run', () => {
 
     expect(runner.state.promptText).toEqual([]);
     expect(result.status).toBe('aborted');
-    expect(runner.state.disposed).toBe(true);
+    expect(stub.trace).toEqual([]);
+    expect(stub.loaderOptions).toEqual([]);
+    expect(runner.state.listeners).toEqual([]);
+  });
+
+  it('treats an empty branch reading of zero tokens as unknown, never 0%', async () => {
+    const runner = scenario();
+    runner.state.getContextUsage = () => ({ tokens: 0, contextWindow: 128_000, percent: 0 });
+    const seen: unknown[] = [];
+    const stub = stubbedRuntime(runner.state, runner.sessionManager);
+
+    const result = await stub.runtime.run({ ...runner.input, onContextUsage: usageUpdate => seen.push(usageUpdate) });
+
+    expect(seen).toEqual([{ contextTokens: null, contextWindow: 128_000 }]);
+    expect(result.telemetry).toMatchObject({ contextTokens: null, contextWindow: 128_000 });
+  });
+
+  it('cancels without creating a session when the signal aborts during loader reload', async () => {
+    const runner = scenario();
+    const controller = new AbortController();
+    const run = new ChildRuntime({
+      agentDir: '/tmp/agent',
+      createResourceLoader: () =>
+        ({
+          reload: async () => {
+            controller.abort();
+          },
+        }) as unknown as DefaultResourceLoader,
+      createSession: (async () => {
+        throw new Error('session must not be created');
+      }) as unknown as typeof createAgentSession,
+    });
+
+    const result = await run.run({ ...runner.input, signal: controller.signal });
+
+    expect(result.status).toBe('aborted');
+    expect(result.error).toBe('The child interaction was aborted.');
+    expect(runner.state.promptText).toEqual([]);
+  });
+
+  it('sanitizes provider authentication errors in model resolution failures', async () => {
+    const parent = model('p', 'm');
+    const result = await ChildRuntime.resolveModel({
+      parentModel: parent,
+      registry: registry([parent], { 'p/m': { ok: false, error: 'bad\u001b[31m key\nsecond line' } }),
+    });
+    expect(result.success).toBe(false);
+    expect(JSON.stringify(result)).not.toContain('\\u001b');
+    if (!result.success) expect(result.error).toContain('authentication failed: bad');
+  });
+
+  it('prompts literally without template, skill, or command expansion', async () => {
+    const runner = scenario();
+    const options: unknown[] = [];
+    runner.state.onPrompt = undefined;
+    const stub = stubbedRuntime(runner.state, runner.sessionManager);
+    const original = stub.runtime as unknown as { factories: { createSession: typeof createAgentSession } };
+    const create = original.factories.createSession;
+    original.factories.createSession = (async o => {
+      const result = await create(o);
+      const prompt = result.session.prompt.bind(result.session);
+      result.session.prompt = (async (text: string, opts: unknown) => {
+        options.push(opts);
+        return prompt(text);
+      }) as never;
+      return result;
+    }) as typeof createAgentSession;
+
+    await stub.runtime.run({ ...runner.input, prompt: '/skill:x @file.md $1' });
+
+    expect(runner.state.promptText).toEqual(['/skill:x @file.md $1']);
+    expect(options).toEqual([{ expandPromptTemplates: false, source: 'extension' }]);
+  });
+
+  it('skips themes, prompt templates and context files while keeping extensions', async () => {
+    const runner = scenario();
+    const stub = stubbedRuntime(runner.state, runner.sessionManager);
+    await stub.runtime.run(runner.input);
+    expect(stub.loaderOptions[0]).toMatchObject({ noThemes: true, noPromptTemplates: true, noContextFiles: true });
+    expect(stub.loaderOptions[0]?.noExtensions).not.toBe(true);
+    expect(stub.loaderOptions[0]?.noSkills).not.toBe(true);
+  });
+
+  it('sanitizes error reasons and dedupes repeated message_end events', async () => {
+    const runner = scenario();
+    const message = assistantMessage('x', usage(3, 2, 0.5));
+    runner.state.events = [
+      { type: 'message_end', message },
+      { type: 'message_end', message },
+      agentEnd(['partial'], { stopReason: 'error', errorMessage: 'bad\u001b[31m thing\nsecond' }),
+    ];
+    const stub = stubbedRuntime(runner.state, runner.sessionManager);
+    const result = await stub.runtime.run(runner.input);
+    expect(result.error).toBe('The child model request failed: bad thing second');
+    expect(result.telemetry).toMatchObject({ requests: 1, tokensInput: 3 });
+  });
+
+  it('reports live context usage: baseline, message usage, coalesced tool-round reads, compaction, settle', async () => {
+    const runner = scenario();
+    let reads = 0;
+    runner.state.getContextUsage = () => {
+      reads++;
+      return { tokens: 1000 + reads, contextWindow: 100_000, percent: null };
+    };
+    const first = assistantMessage('a', usage(30, 20, 0.1));
+    const failed = { ...assistantMessage('b', usage(500, 500, 0.1)), stopReason: 'error' } as AssistantMessage;
+    runner.state.events = [
+      { type: 'message_update' } as never,
+      { type: 'message_end', message: first },
+      { type: 'message_end', message: failed },
+      { type: 'tool_execution_end' } as never,
+      { type: 'tool_execution_end' } as never,
+      { type: 'turn_end' } as never,
+      { type: 'turn_end' } as never,
+      { type: 'compaction_end', result: undefined, aborted: true, willRetry: false } as never,
+      { type: 'compaction_end', result: {}, aborted: false, willRetry: false } as never,
+      agentEnd(['done']),
+    ];
+    const seen: unknown[] = [];
+    const stub = stubbedRuntime(runner.state, runner.sessionManager);
+
+    const result = await stub.runtime.run({ ...runner.input, onContextUsage: usageUpdate => seen.push(usageUpdate) });
+
+    expect(seen).toEqual([
+      { contextTokens: 1001, contextWindow: 100_000 },
+      { contextTokens: 50, contextWindow: 100_000 },
+      { contextTokens: 1002, contextWindow: 100_000 },
+      { contextTokens: null, contextWindow: 100_000 },
+      { contextTokens: 1003, contextWindow: 100_000 },
+    ]);
+    // baseline + one tool round + settle
+    expect(reads).toBe(3);
+    expect(result.telemetry).toMatchObject({ contextTokens: 1003, contextWindow: 100_000 });
   });
 });

@@ -143,6 +143,14 @@ describe('ChildSessionRepository', () => {
     expect(repository.locate(cwd, 'parent-indexed', 'child-indexed')).toBe(child.sessionFile);
   });
 
+  it.each(['constructor', 'toString', '__proto__', 'hasOwnProperty'])('treats inherited name %s as an unknown child', id => {
+    const repository = new ChildSessionRepository({ root, createId: () => 'child-real' });
+    repository.create(cwd, 'parent-own-keys', 'fixer');
+
+    expect(() => repository.locate(cwd, 'parent-own-keys', id)).toThrow('was not found');
+    expect(() => repository.open(cwd, 'parent-own-keys', id)).toThrow('was not found');
+  });
+
   it('leaves no temp file and no corrupt index when an index write fails', () => {
     const repository = new ChildSessionRepository({ root, createId: () => 'child-atomic' });
     const child = repository.create(cwd, 'parent-atomic', 'fixer');

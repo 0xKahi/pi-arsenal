@@ -18,7 +18,7 @@ The system SHALL provide `megamind` as an orchestration-focused parent persona a
 - **THEN** its next turn receives no Megamind contribution and the batch tool is inactive
 
 ### Requirement: Megamind prompt reflects the live roster
-The Megamind contribution SHALL be assembled before each applicable agent run from the enabled, registered in-memory roster without reloading definitions or resolving availability again. It SHALL NOT advertise disabled or invalid targets. Unknown tool or skill names SHALL NOT alone exclude an agent. The prompt SHALL describe the configured concurrency and batch limit accurately, and roster entries SHALL use names and parent-facing metadata rather than child prompt bodies or generated tool lists.
+The Megamind contribution SHALL be assembled before each applicable run from the enabled in-memory roster without reloading definitions or re-resolving availability, and SHALL NOT advertise disabled or invalid targets. It SHALL state the effective concurrency and real per-batch task limit accurately and use parent-facing names and metadata, not child prompt bodies or generated tool lists.
 
 #### Scenario: Roster changes
 - **WHEN** the enabled valid roster differs between sessions
@@ -27,6 +27,22 @@ The Megamind contribution SHALL be assembled before each applicable agent run fr
 #### Scenario: No usable subagent
 - **WHEN** no subagent definition is enabled and valid
 - **THEN** Megamind falls back to Default, the batch tool remains inactive, and the user is informed
+
+#### Scenario: Unknown names do not exclude
+- **WHEN** an agent lists tool or skill names that are unknown
+- **THEN** the agent is still advertised
+
+#### Scenario: Real limits stated
+- **WHEN** concurrency is 3 and the batch limit is 10 tasks
+- **THEN** the prompt states both numbers
+
+#### Scenario: Current prompt configuration
+- **WHEN** the configuration provider reports a different concurrency value before a Megamind turn
+- **THEN** the prompt reflects that value while its unchanged static text is reused rather than rebuilt
+
+#### Scenario: Identical prompt output
+- **WHEN** the same roster and limits are used for repeated turns
+- **THEN** the produced prompt text is identical each time
 
 ### Requirement: Resolved activation is reused
 Before each agent run, Multiverse SHALL build/apply prompt policy using the resolved registry and current configuration, without reapplying active tools or repeating availability diagnostics. Persona selection SHALL update active state and tools directly without pending-persona or settled-event state; the next run SHALL consume that state.
@@ -132,3 +148,10 @@ The Megamind contribution and the batch tool guidance SHALL describe the per-tas
 #### Scenario: Path-in-prompt guidance is gone
 - **WHEN** Megamind's prompt is assembled
 - **THEN** it does not instruct passing a skill's path in task text
+
+### Requirement: Static Megamind prompt text is reused
+Prompt text independent of the roster and limits SHALL be built once and reused, while roster and limit sections reflect current state each turn.
+
+#### Scenario: Static text reused
+- **WHEN** repeated turns use the same roster and limits
+- **THEN** the produced prompt is identical and static text is not rebuilt

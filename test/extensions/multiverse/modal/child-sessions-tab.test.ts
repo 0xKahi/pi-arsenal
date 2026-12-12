@@ -33,7 +33,7 @@ export const childSnapshot = (id = 'child-one'): ChildSessionSnapshot => ({
 });
 
 describe('ChildSessionsTab', () => {
-  it('renders four-line rows, placeholders, tones, and unavailable errors', () => {
+  it('renders rows with model, context and spend lines, placeholders and unavailable errors', () => {
     const tab = new ChildSessionsTab(theme, [
       childSnapshot(),
       {
@@ -46,47 +46,106 @@ describe('ChildSessionsTab', () => {
       },
     ]);
     const lines = tab.render(200, undefined);
-    expect(lines).toHaveLength(9);
+    expect(lines).toHaveLength(11);
     expect(lines[0]).toBe(
       '<accent>→ </accent><dim>[</dim><syntaxString>02-01-2025 12:34:00</syntaxString><dim>]</dim> <dim>[</dim><mdHeading><bold>fixer</bold></mdHeading><dim>]</dim>',
     );
     expect(lines[1]).toBe('      <muted>child-one</muted>');
-    expect(lines[2]).toBe('      <dim>anthropic/sonnet (thinking: medium)</dim>');
-    expect(lines.join('\n')).toContain('anthropic/sonnet (thinking: medium)');
-    expect(lines.join('\n')).toContain('<error>91.0%/100k</error>');
+    expect(lines[2]).toBe('      <dim>anthropic/sonnet</dim> <thinkingMedium>▮▮▮</thinkingMedium><dim>▯▯▯</dim> <dim>medium</dim>');
+    expect(lines[3]).toBe('      <dim>ctx</dim> <error>▰▰▰▰▰▰▰</error><dim>▱</dim> <dim>91%</dim> <muted>(100k)</muted>');
+    expect(lines[4]).toBe('      <dim>?</dim>');
     expect(lines.join('\n')).toContain('<error>unavailable</error>');
-    expect(lines.join('\n')).toContain('—/— (thinking: —)');
+    expect(lines[8]).toBe('      <dim>?/?</dim> <dim>?</dim>');
+    expect(lines[9]).toBe('      <dim>ctx</dim> <dim>?</dim>');
+    expect(lines[10]).toBe('      <dim>?</dim>');
   });
 
-  it('renders sanitized additive skills directly below the session id with spawn row tones', () => {
+  it('renders sanitized additive skills directly below the session id', () => {
     const snapshot = childSnapshot();
     snapshot.grantedSkills = ['a', '\u001b[31mb\u001b[0m\nnext\tword\u0007'];
     const tab = new ChildSessionsTab(theme, [snapshot, { ...childSnapshot('empty'), grantedSkills: [] }]);
     const lines = tab.render(200, undefined);
-    expect(lines).toHaveLength(10);
-    expect(lines.slice(1, 4)).toEqual([
+    expect(lines).toHaveLength(12);
+    expect(lines.slice(1, 3)).toEqual([
       '      <muted>child-one</muted>',
-      '      <toolDiffAdded>+</toolDiffAdded><muted> skills</muted><dim> · </dim><muted>[a, b next word]</muted>',
-      '      <dim>anthropic/sonnet (thinking: medium)</dim>',
+      '      <toolDiffAdded>+</toolDiffAdded><muted> skills</muted><dim> · </dim><muted>[a, b next word ]</muted>',
     ]);
-    expect(lines.slice(7, 9)).toEqual(['      <muted>empty</muted>', '      <dim>anthropic/sonnet (thinking: medium)</dim>']);
+    expect(lines[8]).toBe('      <muted>empty</muted>');
+    expect(lines[9]).toContain('anthropic/sonnet');
+  });
+
+  it('spend line carries no context percentage', () => {
+    const snapshot = childSnapshot();
+    if (snapshot.status === 'available') snapshot.summary.totals.totalInput = 12400;
+    const lines = new ChildSessionsTab(theme, [snapshot]).render(200, undefined);
+    expect(lines[4]).toBe('      <dim>↑12k</dim>');
+  });
+
+  it('loads lazily once on activation and only builds visible rows', () => {
+    let loads = 0;
+    let built = 0;
+    const sessions = Array.from({ length: 30 }, (_, i) => {
+      const snapshot = childSnapshot(`child-${i}`);
+      if (snapshot.status === 'available') {
+        const summary = snapshot.summary;
+        Object.defineProperty(snapshot, 'summary', {
+          get: () => {
+            built++;
+            return summary;
+          },
+        });
+      }
+      return snapshot;
+    });
+    const tab = new ChildSessionsTab(theme, () => {
+      loads++;
+      return sessions;
+    });
+    expect(loads).toBe(0);
+    tab.onActivate();
+    tab.onActivate();
+    tab.render(120, 12);
+    tab.render(120, 12);
+    expect(loads).toBe(1);
+    expect(built).toBeLessThanOrEqual(3);
+    expect(
+      new ChildSessionsTab(theme, () => {
+        throw new Error('boom');
+      })
+        .render(80, 5)
+        .join(''),
+    ).toContain('No child sessions');
+  });
+
+  it('repaints rows with the current theme after invalidate', () => {
+    let tone = 'a';
+    const live = { fg: (c: string, t: string) => `<${tone}${c}>${t}</${tone}${c}>`, bold: (t: string) => t } as Theme;
+    const tab = new ChildSessionsTab(live, [childSnapshot()]);
+    expect(tab.render(200, undefined)[1]).toContain('<amuted>');
+    tone = 'b';
+    expect(tab.render(200, undefined)[1]).toContain('<amuted>');
+    tab.invalidate();
+    expect(tab.render(200, undefined)[1]).toContain('<bmuted>');
   });
 
   it('navigates and scrolls across mixed five- and four-line blocks', () => {
     const tab = new ChildSessionsTab(theme, [{ ...childSnapshot(), grantedSkills: ['a'] }, childSnapshot('two')]);
-    const before = tab.render(200, 6);
+    const before = tab.render(200, 8);
     expect(before[0]).toContain('<accent>→ </accent>');
     expect(before[2]).toContain('<muted>[a]</muted>');
-    expect(before.at(-1)).toBe('<dim>  (5/10)</dim>');
+    expect(before.at(-1)).toBe('<dim>  (7/12)</dim>');
 
     tab.handleNavigation('step-forward');
-    const after = tab.render(200, 6);
-    expect(after[1]).toContain('<accent>→ </accent>');
-    expect(after[2]).toBe('      <muted>two</muted>');
-    expect(after.at(-1)).toBe('<dim>  (10/10)</dim>');
+    const after = tab.render(200, 8);
+    expect(after.join('\n')).toContain('<accent>→ </accent>');
+    expect(after.join('\n')).not.toContain(
+      '<accent>→ </accent><dim>[</dim><syntaxString>02-01-2025 12:34:00</syntaxString><dim>]</dim> <dim>[</dim><mdHeading><bold>fixer</bold></mdHeading><dim>]</dim>\n      <muted>child-one',
+    );
+    expect(after.join('\n')).toContain('<muted>two</muted>');
+    expect(after.at(-1)).toBe('<dim>  (12/12)</dim>');
 
     tab.handleNavigation('step-back');
-    expect(tab.render(200, 6)).toEqual(before);
+    expect(tab.render(200, 8)).toEqual(before);
   });
 
   it('always formats local date and seconds and omits missing timestamps', () => {

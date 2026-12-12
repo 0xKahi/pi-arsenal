@@ -9,6 +9,7 @@ import type { ChildSessionRepository } from '../runtime/child-session-repository
 import { runWithGlobalConcurrency } from '../runtime/task-scheduler.ts';
 import { buildChildPrompt, describeTask, type SpawnContinueTask, type SpawnInput, type SpawnTask } from '../tools/spawn/spawn.schema.ts';
 import { SpawnProgress } from '../tools/spawn/spawn-progress.ts';
+import { formatError } from '../ui/index.ts';
 
 export interface SpawnOrchestratorDependencies {
   cwd: string;
@@ -81,7 +82,7 @@ export async function runSpawn(
     if (result.status === 'fulfilled') return result.value;
     const task = input.tasks[index] as SpawnTask;
     const status = result.status === 'aborted' ? 'aborted' : 'failure';
-    progress.settle(index, status, result.status === 'rejected' ? result.error : undefined);
+    progress.settle(index, status, result.status === 'rejected' ? formatError(result.error) : undefined);
     let target = targets[index];
     if (result.status === 'aborted' && task.action === 'continue') {
       try {
@@ -90,7 +91,7 @@ export async function runSpawn(
         // A resolver failure must not prevent other tasks from settling.
       }
     }
-    return placeholderInteraction(task, index, status, result.status === 'rejected' ? result.error : 'Aborted before dispatch.', target);
+    return placeholderInteraction(task, index, status, result.status === 'rejected' ? formatError(result.error) : 'Aborted before dispatch.', target);
   });
   publish();
 
@@ -131,6 +132,8 @@ async function runTask(context: RunTaskInput): Promise<ChildInteraction> {
     parentModel: dependencies.model,
     registry: dependencies.registry,
   });
+  // Model resolution is async: honour an abort that arrived meanwhile before any child is written.
+  if (context.signal?.aborted) return placeholderInteraction(task, index, 'aborted', 'Aborted before dispatch.', target);
   if (!model.success) return placeholderInteraction(task, index, 'failure', model.error, target);
   const thinkingLevel = ChildRuntime.resolveReasoning(model.model, dependencies.subagentReasoning(agent), dependencies.thinkingLevel);
   context.progress.resolveModel(index, `${model.model.provider}/${model.model.id}`, thinkingLevel);
@@ -173,6 +176,9 @@ async function runTask(context: RunTaskInput): Promise<ChildInteraction> {
       onEvent: event => {
         // Skip no-op events (notably per-token `message_update`) so streaming stays cheap.
         if (context.progress.observe(index, event)) context.publish();
+      },
+      onContextUsage: usage => {
+        if (context.progress.updateContext(index, usage)) context.publish();
       },
     });
 

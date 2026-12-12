@@ -94,6 +94,27 @@ describe('Multiverse modal', () => {
     expect(modal.render(60).join('\n')).toContain('No child sessions on this branch.');
   });
 
+  it('loads child sessions only when the Child sessions tab is first activated', () => {
+    let loads = 0;
+    const modal = dialog({
+      activeAgent: 'default',
+      role: parentRole,
+      megamindAvailable: true,
+      childSessions: () => {
+        loads++;
+        return [];
+      },
+    });
+    modal.render(60);
+    expect(loads).toBe(0);
+    modal.handleInput('\t');
+    modal.render(60);
+    modal.handleInput('\t');
+    modal.handleInput('\t');
+    modal.render(60);
+    expect(loads).toBe(1);
+  });
+
   it('renders populated child sessions instead of a placeholder', () => {
     const modal = dialog({
       activeAgent: 'default',
@@ -172,8 +193,9 @@ describe('Multiverse modal', () => {
     modal.handleInput('j');
     const rendered = modal.render(120).join('\n');
     expect(rendered).toContain('Presets');
-    expect(rendered).toContain('explorer: base-model (base-provider) / requested reasoning: high');
-    expect(rendered).toContain('fixer: parent-model (parent-provider) / requested reasoning: medium');
+    expect(rendered).toContain('explorer:');
+    expect(rendered).toContain('[dim]base-model[/dim] [thinkingHigh]▮▮▮▮[/thinkingHigh][dim]▯▯[/dim] [dim]high[/dim]');
+    expect(rendered).toContain('[dim]parent-model[/dim] [thinkingMedium]▮▮▮[/thinkingMedium][dim]▯▯▯[/dim] [dim]medium[/dim]');
 
     modal.handleInput('k');
     modal.handleInput('\r');
@@ -280,34 +302,37 @@ describe('Multiverse modal', () => {
 
   it('previews a labeled parent action, projected child inheritance, and does not apply on inspection', () => {
     const results: MultiverseModalResult[] = [];
-    const modal = dialog({
-      activeAgent: 'default',
-      role: parentRole,
-      megamindAvailable: true,
-      presets: {
-        selection: { kind: 'baseline' },
-        parentModel: { provider: 'host-p', id: 'host-m' },
-        parentReasoning: 'low',
-        options: [
-          { selection: { kind: 'baseline' as const }, agents: [{ name: 'fixer', model: {} }] },
-          {
-            selection: { kind: 'named' as const, name: 'smart' },
-            parentOverride: { modelId: 'new-m', reasoning: 'high' as const },
-            agents: [
-              { name: 'megamind', model: { modelId: 'child-m' } },
-              { name: 'fixer', model: {} },
-            ],
-          },
-        ],
+    const modal = dialog(
+      {
+        activeAgent: 'default',
+        role: parentRole,
+        megamindAvailable: true,
+        presets: {
+          selection: { kind: 'baseline' },
+          parentModel: { provider: 'host-p', id: 'host-m' },
+          parentReasoning: 'low',
+          options: [
+            { selection: { kind: 'baseline' as const }, agents: [{ name: 'fixer', model: {} }] },
+            {
+              selection: { kind: 'named' as const, name: 'smart' },
+              parentOverride: { modelId: 'new-m', reasoning: 'high' as const },
+              agents: [
+                { name: 'megamind', model: { modelId: 'child-m' } },
+                { name: 'fixer', model: {} },
+              ],
+            },
+          ],
+        },
       },
-    }, results);
+      results,
+    );
     (tui.terminal as { rows: number }).rows = 60;
     modal.handleInput('\t');
     modal.handleInput('j');
     const rendered = modal.render(160).join('\n');
     expect(rendered).toContain('Parent (on confirm, requested): model new-m (host-p) / reasoning high');
-    expect(rendered).toContain('megamind: child-m (host-p) / requested reasoning: high');
-    expect(rendered).toContain('fixer: new-m (host-p) / requested reasoning: high');
+    expect(rendered).toContain('[dim]child-m[/dim] [thinkingHigh]▮▮▮▮[/thinkingHigh][dim]▯▯[/dim] [dim]high[/dim] [muted](host-p)[/muted]');
+    expect(rendered).toContain('[dim]new-m[/dim] [thinkingHigh]▮▮▮▮[/thinkingHigh][dim]▯▯[/dim] [dim]high[/dim] [muted](host-p)[/muted]');
     expect(results).toEqual([]);
   });
 

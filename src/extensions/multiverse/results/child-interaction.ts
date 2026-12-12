@@ -134,17 +134,34 @@ export function latestChildInteraction(entries: readonly SessionEntry[], childSe
     for (let index = details.interactions.length - 1; index >= 0; index--) {
       const candidate = details.interactions[index];
       // Placeholders never ran against a child session and must not shadow usable history.
-      if (
-        isChildInteraction(candidate) &&
-        candidate.childSessionId === childSessionId &&
-        candidate.childSessionFile &&
-        candidate.checkpointAfter !== null
-      ) {
-        return candidate;
-      }
+      if (isUsableInteraction(candidate) && candidate.childSessionId === childSessionId) return candidate;
     }
   }
   return undefined;
+}
+
+/**
+ * Single pass over the branch: newest usable interaction per child id. Same usability rule
+ * as `latestChildInteraction` (placeholders never shadow usable history). A `Map` keeps
+ * ids like `__proto__` and `constructor` ordinary keys.
+ */
+export function indexLatestInteractions(entries: readonly SessionEntry[]): Map<string, ChildInteraction> {
+  const latest = new Map<string, ChildInteraction>();
+  for (let entryIndex = entries.length - 1; entryIndex >= 0; entryIndex--) {
+    const entry = entries[entryIndex];
+    if (entry?.type !== 'message' || entry.message.role !== 'toolResult') continue;
+    const details = 'details' in entry.message ? entry.message.details : undefined;
+    if (!isSpawnToolDetails(details)) continue;
+    for (let index = details.interactions.length - 1; index >= 0; index--) {
+      const candidate = details.interactions[index];
+      if (isUsableInteraction(candidate) && !latest.has(candidate.childSessionId)) latest.set(candidate.childSessionId, candidate);
+    }
+  }
+  return latest;
+}
+
+function isUsableInteraction(candidate: unknown): candidate is ChildInteraction {
+  return isChildInteraction(candidate) && Boolean(candidate.childSessionFile) && candidate.checkpointAfter !== null;
 }
 
 // --- output cap --------------------------------------------------------
@@ -169,28 +186,40 @@ export interface TruncatedOutput {
  * The cut is final and offers no remedy. The threshold is set so far above honest output
  * that anything tripping it is a loop or a file dump, where the severed tail has no value
  * worth a second round trip to retrieve.
+ *
+ * Scans once: counts bytes without encoding and lines without splitting, and only encodes
+ * a bounded prefix when a cut is needed.
  */
 export function capOutput(text: string, limits: OutputLimits = { maxLines: MAX_OUTPUT_LINES, maxBytes: MAX_OUTPUT_BYTES }): TruncatedOutput {
-  const totalBytes = new TextEncoder().encode(text).length;
-  const lines = text.split('\n');
-  if (totalBytes <= limits.maxBytes && lines.length <= limits.maxLines) return { content: text, truncated: false };
+  const totalBytes = Buffer.byteLength(text, 'utf8');
+  let totalLines = 1;
+  let cutIndex = text.length; // end of the last line allowed by maxLines
+  for (let at = text.indexOf('\n'); at !== -1; at = text.indexOf('\n', at + 1)) {
+    if (totalLines === limits.maxLines) cutIndex = at;
+    totalLines++;
+  }
+  if (limits.maxLines < 1) cutIndex = 0;
+  if (totalBytes <= limits.maxBytes && totalLines <= limits.maxLines) return { content: text, truncated: false };
 
-  const lineCapped = lines.length > limits.maxLines ? lines.slice(0, limits.maxLines).join('\n') : text;
+  const lineCapped = totalLines > limits.maxLines ? text.slice(0, cutIndex) : text;
   return {
     content: `${truncateToByteLimit(lineCapped, limits.maxBytes)}${TRUNCATION_MARKER}`,
     truncated: true,
-    reference: { totalBytes, totalLines: lines.length },
+    reference: { totalBytes, totalLines },
   };
 }
 
 /** Truncates on a UTF-8 code point boundary so the capped text is never larger than the limit. */
 function truncateToByteLimit(text: string, maxBytes: number): string {
   if (!Number.isFinite(maxBytes)) return text;
-  const bytes = new TextEncoder().encode(text);
-  if (bytes.length <= maxBytes) return text;
+  const limit = Math.max(0, Math.floor(maxBytes));
+  // Every UTF-16 unit encodes to at least one byte, so `limit + 1` units always cover the cut.
+  const prefix = text.length > limit + 1 ? text.slice(0, limit + 1) : text;
+  const bytes = Buffer.from(prefix, 'utf8');
+  if (bytes.length <= limit) return text;
 
-  let end = Math.max(0, Math.floor(maxBytes));
+  let end = limit;
   // Walk back off any continuation byte so a multi-byte code point is never split.
   while (end > 0 && ((bytes[end] as number) & 0xc0) === 0x80) end--;
-  return new TextDecoder().decode(bytes.subarray(0, end));
+  return bytes.toString('utf8', 0, end);
 }

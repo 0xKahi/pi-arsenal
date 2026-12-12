@@ -82,7 +82,7 @@ const setup = (initialEntries: SessionEntry[] = [], persona: 'default' | 'megami
 
   const beforeAgentStart = (systemPromptOptions: Pick<BeforeAgentStartEvent['systemPromptOptions'], 'skills' | 'sections'>) =>
     handlers.get('before_agent_start')?.[0]?.({ type: 'before_agent_start', systemPrompt: '', systemPromptOptions } as never, ctx);
-  return { activation, entries, ctx, tools, renderers, notifications, beforeAgentStart, skillPools, activeTools: () => activeTools };
+  return { handlers, activation, entries, ctx, tools, renderers, notifications, beforeAgentStart, skillPools, activeTools: () => activeTools };
 };
 
 describe('spawn manifest persistence', () => {
@@ -194,5 +194,37 @@ describe('parent agent restoration', () => {
     expect(runtime.activation.roleState.get().kind).toBe('child');
     expect(runtime.activation.parentAgentState.getActive()).toBe('default');
     expect(runtime.activeTools()).not.toContain('spawn');
+  });
+});
+
+describe('session boundary cleanup', () => {
+  it.each([
+    ['session_shutdown', { type: 'session_shutdown', reason: 'new' }],
+    ['session_tree', { type: 'session_tree' }],
+    ['session_start', { type: 'session_start', reason: 'resume' }],
+  ])('stops live spawn row timers on %s and never resurrects them', async (eventName, event) => {
+    const runtime = setup([], 'megamind');
+    const tool = runtime.tools[0];
+    if (!tool?.renderResult) throw new Error('spawn renderer missing');
+    let repaints = 0;
+    const progress = new SpawnProgress([{ label: 'a', agent: 'fixer', action: 'create' }]);
+    progress.start(0);
+    const details = { version: 1, kind: 'spawn', interactions: [], progress: progress.snapshot() };
+    const context = { args: undefined, invalidate: () => (repaints += 1), lastComponent: undefined as unknown };
+    const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text };
+    const render = () =>
+      tool.renderResult?.({ content: [], details } as never, { expanded: false, isPartial: true } as never, theme as never, context as never);
+    const component = render();
+    await Bun.sleep(200);
+    expect(repaints).toBeGreaterThan(0);
+
+    for (const handler of runtime.handlers.get(eventName) ?? []) await handler(event as never, runtime.ctx);
+    const stopped = repaints;
+    // A stale host invalidation or late update must not restart the timer.
+    (component as unknown as { invalidate(): void }).invalidate();
+    context.lastComponent = component;
+    render();
+    await Bun.sleep(250);
+    expect(repaints).toBe(stopped);
   });
 });

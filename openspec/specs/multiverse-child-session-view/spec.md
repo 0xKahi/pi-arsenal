@@ -41,24 +41,27 @@ The list SHALL be ordered from most recently used to least recently used. A chil
 - **THEN** B's position is determined by its checkpoint on the active branch
 
 ### Requirement: Child list row content
-Each row SHALL show the last-used timestamp, the subagent type, the child session id, the provider and model id, and the thinking level, followed by a spend line. Model, provider and thinking level SHALL reflect the latest assistant reply on the child's active path. When any value is unavailable, the row SHALL show a placeholder instead of omitting the field.
+Each row SHALL show in order: last-used timestamp and subagent type; session id; the additive skills line when present; a model line of dim `provider/model-id`, the thinking meter, and level; the shared context meter line; and the spend line. Model, level, and context SHALL reflect the latest assistant reply on the active path, and unavailable values SHALL show a placeholder.
 
 #### Scenario: Row shows identity and model
 - **WHEN** a listed child's latest assistant reply on its active path used provider `anthropic`, model `claude-sonnet-4-5` and thinking level `medium`
-- **THEN** its row shows its timestamp, subagent type, session id, `anthropic/claude-sonnet-4-5` and `medium`
+- **THEN** its row shows its timestamp, subagent type, session id, and a model line with `anthropic/claude-sonnet-4-5 ▮▮▮▯▯▯ medium`
 
 #### Scenario: Unknown model metadata
 - **WHEN** a child's active path contains no assistant reply
 - **THEN** the row shows a placeholder for model and thinking level
+
+#### Scenario: Context line precedes spend line
+- **WHEN** a child has usage on its active path
+- **THEN** the row shows `ctx ▰▰▱▱▱▱▱▱ 25% (500k)` on the line directly above the spend line
 
 ### Requirement: Child spend line
 The spend line SHALL summarize usage over the child's active path only:
 - input and output tokens
 - cache read and write tokens, with the latest reply's cache hit rate
 - total cost
-- context usage as a percentage of the model's context window, alongside that window
 
-Token counts SHALL be abbreviated: raw below 1,000, `k` below one million, `M` above. Zero-valued segments MAY be omitted.
+It SHALL NOT include context occupancy, which is shown on the row's context line. Token counts SHALL be abbreviated: raw below 1,000, `k` below one million, `M` above. Zero-valued segments MAY be omitted.
 
 #### Scenario: Abbreviated token counts
 - **WHEN** a child's active path used 12,400 input and 3,412 output tokens
@@ -69,12 +72,16 @@ Token counts SHALL be abbreviated: raw below 1,000, `k` below one million, `M` a
 - **THEN** those turns' tokens and cost are excluded from the spend line
 
 #### Scenario: Context usage colored by pressure
-- **WHEN** context usage exceeds 70% of the window
-- **THEN** it is shown in the warning color, and above 90% in the error color
+- **WHEN** the context line's raw occupancy is above 20% and at most 50%, or above 50%
+- **THEN** its meter is shown in the warning color, or the error color respectively, and success at or below 20%
+
+#### Scenario: Spend line has no context
+- **WHEN** a child with known context occupancy is listed
+- **THEN** its spend line contains no context percentage or window
 
 #### Scenario: Unknown context window
 - **WHEN** the child's model is not known to the model registry or has no usage yet
-- **THEN** context usage is shown as unknown (`?`) and the rest of the spend line still renders
+- **THEN** the context line shows `?` and the spend line still renders
 
 ### Requirement: Child transcript of the active path
 Confirming a row SHALL open a transcript of that child as one chronological list. It SHALL cover the child's active path from session start to its resumable checkpoint on the active parent branch, in the order recorded. Entries after that checkpoint and entries on other child branches SHALL NOT appear.
@@ -126,7 +133,7 @@ Transcript items whose body exceeds the space available SHALL be truncated with 
 - **THEN** its full text opens in a searchable preview, and dismissal returns to the transcript
 
 ### Requirement: Child session view is read-only and snapshot-based
-Opening the tab, listing children, and viewing transcripts SHALL NOT modify parent session files, child session files, or the child session index. The view SHALL reflect session state when it was loaded. An in-flight spawn interaction SHALL NOT appear until its result is recorded on the parent branch.
+Opening the tab, listing children, and viewing transcripts SHALL NOT modify parent session files, child session files, or the child session index. The view SHALL reflect state when loaded, and an in-flight spawn interaction SHALL NOT appear until its result is recorded on the parent branch.
 
 #### Scenario: Viewing writes nothing
 - **WHEN** the user opens the tab and views several transcripts
@@ -158,3 +165,18 @@ When a child's latest resumable interaction on the active parent branch recorded
 #### Scenario: Skill names cannot corrupt the row
 - **WHEN** a granted skill name contains control characters or the line exceeds the available width
 - **THEN** the names are sanitized and the line is width-bounded like other row lines
+
+### Requirement: Child snapshots load lazily in one pass
+Child snapshots SHALL load when the Child sessions tab is first activated, once per modal opening. List, transcript, and continuation targets SHALL come from one pass over the active parent branch recording each child's latest usable interaction.
+
+#### Scenario: Snapshots load on first activation only
+- **WHEN** the modal opens on the Presets tab
+- **THEN** no child session file is read until the Child sessions tab is activated, and switching away and back reads nothing again
+
+#### Scenario: Single branch pass
+- **WHEN** the parent branch holds interactions for many children
+- **THEN** list, transcript, and continuation use the same latest usable interaction per child from one pass
+
+#### Scenario: Many sessions stay responsive
+- **WHEN** more than 20 children are listed
+- **THEN** only rows visible in the modal are rendered

@@ -14,14 +14,16 @@ import { DebugLoggerUtil } from '../../../utils/debug-logger.util.ts';
 import type { SubagentDefinition } from '../agents/subagent-definition.ts';
 import { MULTIVERSE_DEBUG } from '../constants.ts';
 import type { ChildInteractionStatus, ChildTelemetry } from '../results/child-interaction.ts';
+import { formatError } from '../ui/index.ts';
+import { type ContextUsageSnapshot, ContextUsageTracker } from './context-usage-tracker.ts';
+import { InteractionAccumulator, type InteractionAssistantMessage } from './interaction-accumulator.ts';
 
 const CODEMODE_TOOL_NAME = 'codemode';
+const ABORTED_REASON = 'The child interaction was aborted.';
 
 type CreateSessionOptions = NonNullable<Parameters<typeof createAgentSession>[0]>;
 type DefaultResourceLoaderOptions = ConstructorParameters<typeof DefaultResourceLoader>[0];
-type AgentEndEvent = Extract<AgentSessionEvent, { type: 'agent_end' }>;
-type AssistantMessage = Extract<AgentEndEvent['messages'][number], { role: 'assistant' }>;
-type UsageLike = { input?: number; output?: number; cost?: { total?: number } };
+type AssistantMessage = InteractionAssistantMessage;
 
 /** `ThinkingLevel` is not exported from the SDK root, so it is derived from the session factory. */
 export type ChildThinkingLevel = NonNullable<CreateSessionOptions['thinkingLevel']>;
@@ -68,6 +70,8 @@ export interface RunChildInteractionInput {
   checkpoint?: string | null;
   signal?: AbortSignal;
   onEvent?: (event: AgentSessionEvent) => void;
+  /** Live context occupancy updates; called only when the value changes. */
+  onContextUsage?: (usage: Pick<ChildTelemetry, 'contextTokens' | 'contextWindow'>) => void;
 }
 
 /**
@@ -123,7 +127,7 @@ export class ChildRuntime {
         continue;
       }
       if (auth.ok) return { success: true, model, auth, failures };
-      failures.push(`${model.provider}/${model.id} authentication failed: ${auth.error}`);
+      failures.push(`${model.provider}/${model.id} authentication failed: ${formatError(auth.error)}`);
     }
 
     return { success: false, error: `No usable model candidate. ${failures.join(' ')}`, failures };
@@ -142,24 +146,40 @@ export class ChildRuntime {
    */
   async run(input: RunChildInteractionInput): Promise<ChildInteractionOutcome> {
     // Select the branch first: the AgentSession snapshots the leaf when it is created.
+    // Selection only moves the in-memory leaf; it never writes to the session file.
     ChildRuntime.selectCheckpoint(input.sessionManager, input.checkpoint);
     const checkpointBefore = input.sessionManager.getLeafId();
 
     const started = Date.now();
-    const runtime = await this.create(input);
+    const accumulator = new InteractionAccumulator();
+    const telemetryBase = () => ({
+      durationMs: Date.now() - started,
+      ...accumulator.usage(),
+      model: `${input.model.provider}/${input.model.id}`,
+      thinkingLevel: input.thinkingLevel,
+    });
 
-    const events: AgentSessionEvent[] = [];
+    // Already cancelled: no loader reload, no session, no prompt, no writes.
+    if (input.signal?.aborted) return ChildRuntime.cancelled(checkpointBefore, telemetryBase());
+
+    const runtime = await this.create(input);
+    if (!runtime) return ChildRuntime.cancelled(checkpointBefore, telemetryBase());
+
     let unsubscribe: (() => void) | undefined;
     let onAbort: (() => void) | undefined;
     let status: ChildInteractionStatus = 'success';
     let error: string | undefined;
-    let contextUsage: Pick<ChildTelemetry, 'contextTokens' | 'contextWindow'> | undefined;
+    let contextUsage: ContextUsageSnapshot | undefined;
+    const tracker = new ContextUsageTracker(runtime.session, input.onContextUsage, input.model.contextWindow);
 
     try {
       unsubscribe = runtime.session.subscribe(event => {
-        events.push(event);
+        accumulator.push(event);
+        tracker.handle(event);
         input.onEvent?.(event);
       });
+      // Resumed branch occupancy is visible before the first new response.
+      tracker.read();
 
       if (MULTIVERSE_DEBUG) {
         DebugLoggerUtil.logToMarkdown('subAgent', {
@@ -173,37 +193,32 @@ export class ChildRuntime {
       } else {
         onAbort = () => void runtime.session.abort();
         input.signal?.addEventListener('abort', onAbort, { once: true });
-        await runtime.session.prompt(input.prompt);
+        await runtime.session.prompt(input.prompt, { expandPromptTemplates: false, source: 'extension' });
         if (input.signal?.aborted) status = 'aborted';
       }
     } catch (caught) {
       status = input.signal?.aborted ? 'aborted' : 'failure';
-      error = formatError(caught);
+      error = status === 'aborted' ? ABORTED_REASON : formatError(caught);
     } finally {
       if (onAbort) input.signal?.removeEventListener('abort', onAbort);
       unsubscribe?.();
-      try {
-        const usage = runtime.session.getContextUsage?.();
-        if (usage && typeof usage.contextWindow === 'number' && usage.contextWindow > 0) {
-          contextUsage = { contextTokens: usage.tokens, contextWindow: usage.contextWindow };
-        }
-      } catch {
-        // Context occupancy is optional telemetry and must not affect the outcome.
-      }
+      // One authoritative reading per child as it settles, before dispose.
+      contextUsage = tracker.read();
       runtime.session.dispose();
     }
 
-    const assistant = ChildRuntime.lastAssistantMessage(events);
+    const assistant = accumulator.lastAssistantMessage;
     const text = ChildRuntime.assistantText(assistant);
     if (status === 'success' && assistant?.stopReason === 'error') {
       status = 'failure';
-      error ??= assistant.errorMessage || 'The child model request failed.';
+      error ??= `The child model request failed: ${formatError(assistant.errorMessage || 'no error message was provided')}`;
     } else if (status === 'success' && assistant?.stopReason === 'aborted') {
       status = 'aborted';
-    } else if (status === 'success' && text === '' && !ChildRuntime.hasAgentEnd(events)) {
+    } else if (status === 'success' && text === '' && !accumulator.agentEnded) {
       status = 'failure';
       error ??= 'The child produced no assistant response.';
     }
+    if (status === 'aborted') error ??= ABORTED_REASON;
 
     return {
       status,
@@ -212,14 +227,12 @@ export class ChildRuntime {
       checkpointBefore,
       // The newest persisted entry is the checkpoint; it falls back to the start point when nothing was written.
       checkpointAfter: input.sessionManager.getLeafId() ?? checkpointBefore,
-      telemetry: {
-        durationMs: Date.now() - started,
-        ...ChildRuntime.interactionUsage(events),
-        ...contextUsage,
-        model: `${input.model.provider}/${input.model.id}`,
-        thinkingLevel: input.thinkingLevel,
-      },
+      telemetry: { ...telemetryBase(), ...contextUsage },
     };
+  }
+
+  private static cancelled(checkpointBefore: string | null, telemetry: ChildTelemetry): ChildInteractionOutcome {
+    return { status: 'aborted', text: '', error: ABORTED_REASON, checkpointBefore, checkpointAfter: checkpointBefore, telemetry };
   }
 
   // --- construction -----------------------------------------------------
@@ -232,6 +245,8 @@ export class ChildRuntime {
       ...ChildRuntime.resourcePolicy(input.definition, input.grantedSkills),
     });
     await resourceLoader.reload();
+    // Extension loading is async; a cancel that arrived meanwhile must not create or write a session.
+    if (input.signal?.aborted) return undefined;
 
     const result = await (this.factories.createSession ?? createAgentSession)({
       cwd: input.cwd,
@@ -252,13 +267,21 @@ export class ChildRuntime {
     grantedSkills: readonly Skill[],
   ): Pick<
     DefaultResourceLoaderOptions,
-    'skillsOverride' | 'systemPromptOverride' | 'appendSystemPromptOverride' | 'noContextFiles' | 'extensionFactories'
+    | 'skillsOverride'
+    | 'systemPromptOverride'
+    | 'appendSystemPromptOverride'
+    | 'noContextFiles'
+    | 'noThemes'
+    | 'noPromptTemplates'
+    | 'extensionFactories'
   > {
     return {
       extensionFactories: definition.tools.includes(CODEMODE_TOOL_NAME)
         ? [{ name: CODEMODE_TOOL_NAME, factory: createCodemodeExtension(), replaceable: true }]
         : [],
       noContextFiles: true,
+      noThemes: true,
+      noPromptTemplates: true,
       systemPromptOverride: () => definition.prompt,
       appendSystemPromptOverride: () => [],
       skillsOverride: base => ({
@@ -289,19 +312,6 @@ export class ChildRuntime {
     sessionManager.branch(checkpoint);
   }
 
-  private static hasAgentEnd(events: readonly AgentSessionEvent[]): boolean {
-    return events.some(event => event.type === 'agent_end');
-  }
-
-  private static lastAssistantMessage(events: readonly AgentSessionEvent[]): AssistantMessage | undefined {
-    for (let index = events.length - 1; index >= 0; index--) {
-      const event = events[index];
-      if (event?.type !== 'agent_end') continue;
-      return [...event.messages].reverse().find(message => message.role === 'assistant');
-    }
-    return undefined;
-  }
-
   private static assistantText(assistant: AssistantMessage | undefined): string {
     const content = assistant?.content;
     if (!Array.isArray(content)) return '';
@@ -310,30 +320,4 @@ export class ChildRuntime {
       .map(item => item.text)
       .join('\n');
   }
-
-  /**
-   * Usage produced by this interaction only. Summed from its own `message_end` events so
-   * earlier runs and abandoned branches in the child session file are never counted, and
-   * aborted or failed runs still report the messages that finished before they stopped.
-   * Tool results carrying usage are counted too, matching pi's own session accounting.
-   */
-  static interactionUsage(events: readonly AgentSessionEvent[]): Pick<ChildTelemetry, 'requests' | 'tokensInput' | 'tokensOutput' | 'cost'> {
-    const totals = { requests: 0, tokensInput: 0, tokensOutput: 0, cost: 0 };
-    for (const event of events) {
-      if (event.type !== 'message_end') continue;
-      const message = event.message as { role?: string; usage?: UsageLike };
-      if (message.role === 'assistant') totals.requests++;
-      else if (message.role !== 'toolResult') continue;
-      const usage = message.usage;
-      if (!usage) continue;
-      totals.tokensInput += usage.input ?? 0;
-      totals.tokensOutput += usage.output ?? 0;
-      totals.cost += usage.cost?.total ?? 0;
-    }
-    return totals;
-  }
-}
-
-function formatError(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

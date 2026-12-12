@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import type { FileEntry, SessionEntry } from '@earendil-works/pi-coding-agent';
-import { isChildInteraction, isSpawnToolDetails, latestChildInteraction } from '../results/child-interaction.ts';
+import { indexLatestInteractions } from '../results/child-interaction.ts';
+import { formatError } from '../ui/index.ts';
 import { buildChildSessionSummary, type ChildSessionSummary, type FindContextWindow } from './child-session-summary.ts';
 import { buildTranscriptBlocks, type TranscriptBlock } from './transcript-blocks.ts';
 
@@ -40,16 +41,8 @@ export function buildChildSessionSnapshots(
   branchEntries: readonly SessionEntry[],
   options: ChildSessionProjectionOptions = {},
 ): ChildSessionSnapshot[] {
-  const ids = new Set<string>();
-  for (const entry of branchEntries) {
-    if (entry.type !== 'message' || entry.message.role !== 'toolResult' || !isSpawnToolDetails(entry.message.details)) continue;
-    for (const interaction of entry.message.details.interactions) {
-      if (isChildInteraction(interaction)) ids.add(interaction.childSessionId);
-    }
-  }
   const snapshots: ChildSessionSnapshot[] = [];
-  for (const id of ids) {
-    const interaction = latestChildInteraction(branchEntries, id);
+  for (const [id, interaction] of indexLatestInteractions(branchEntries)) {
     if (!interaction?.checkpointAfter) continue;
     const identity: ChildSessionIdentity = {
       childSessionId: id,
@@ -96,7 +89,7 @@ export function buildChildSessionSnapshots(
         getTranscriptBlocks: () => (blocks ??= buildTranscriptBlocks(path)),
       });
     } catch (error) {
-      snapshots.push({ ...identity, status: 'unavailable', reason: error instanceof Error ? error.message : String(error) });
+      snapshots.push({ ...identity, status: 'unavailable', reason: formatError(error) });
     }
   }
   return snapshots.sort(
