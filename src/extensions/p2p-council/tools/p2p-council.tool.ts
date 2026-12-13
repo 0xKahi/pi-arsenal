@@ -77,13 +77,9 @@ export function createP2pCouncilTool(
   return {
     name: P2pCouncilToolName,
     label: 'P2P Council',
-    description: 'Add or kick council members in terminal panes.',
-    promptSnippet: 'p2p_council({action, members[]}): add or kick council members in a batch',
-    promptGuidelines: [
-      'Use p2p_council(action: "add", members: [...]) to add council members with optional role, cwd, harness, and variant; batch multiple members in one call.',
-      'Use p2p_council(action: "kick", members: [...]) to remove members where `can_kick` is true (see p2p_ls); batch multiple members in one call.',
-      'Added members default to caller cwd, harness "pi", and variant "default" unless specified.',
-    ],
+    description: 'Add or kick council members in terminal panes. New members default to the caller\'s cwd, harness "pi", and variant "default".',
+    promptSnippet: 'p2p_council({action, members[]}): add or kick council members',
+    promptGuidelines: ['Use p2p_council to batch additions or removals in a single call. Only kick members with `can_kick: true` (see p2p_ls).'],
     parameters: p2pCouncilSchema,
     outputSchema: p2pCouncilOutputSchema,
     async execute(_toolCallId, { action, members }) {

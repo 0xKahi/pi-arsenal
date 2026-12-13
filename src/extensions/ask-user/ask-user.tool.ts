@@ -21,11 +21,10 @@ export function createAskUserTool(deps: AskUserToolDependencies): ToolDefinition
   return {
     name: ASK_USER_TOOL_NAME,
     label: 'Ask User',
-    description: 'Ask the user to own consequential or ambiguous decisions through a structured form with single, multi, preview, or text questions.',
+    description: 'Ask the user to own consequential or ambiguous decisions through a structured form.',
     promptSnippet: 'ask_user({title?, questions[]}): ask the user to make consequential or ambiguous decisions',
     promptGuidelines: [
-      'Use ask_user for consequential or ambiguous decisions the user should own, not for trivial questions or facts you can determine yourself.',
-      'Batch related questions in one ask_user call and mark a sensible option as recommended.',
+      'Use ask_user for consequential or ambiguous decisions the user should own, not for trivial questions or facts you can determine yourself. Batch related questions in one call and mark a sensible option as recommended.',
     ],
     parameters: askUserSchema,
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {

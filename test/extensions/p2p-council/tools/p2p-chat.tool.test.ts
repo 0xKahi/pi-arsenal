@@ -95,7 +95,9 @@ describe('p2p_chat execution', () => {
     expect(tool.parameters.properties.requests).toHaveProperty('minItems', 1);
     expect(tool.parameters.properties.requests.items).toHaveProperty('required', ['to', 'message', 'wait']);
     expect(tool.promptSnippet).not.toContain('\n');
-    expect(tool.promptGuidelines?.join(' ')).toContain('external harnesses');
+    expect(tool.description).toContain('idle Pi peer');
+    expect(tool.description).toContain('any harness');
+    expect(tool.promptGuidelines?.join(' ')).toContain('distinct targets');
     expect((await execute(tool, [request('alpha')])).details).toMatchObject({ error: 'not_connected' });
     expect(state).toHaveBeenCalledTimes(1);
   });

@@ -138,7 +138,7 @@ The system SHALL provide a `p2p_council` tool accepting `action: "add" | "kick"`
 
 ### Requirement: Concise p2p tool prompt guidelines
 
-Every p2p tool (`p2p_ls`, `p2p_chat`, `p2p_council`) SHALL define a concise single-line `promptSnippet` and short, action-oriented `promptGuidelines` (modeled on `multiverse` `spawn` tool guidelines) that state when to use each tool, key constraints (e.g., unique batch targets and `wait: true` vs `wait: false` semantics for `p2p_chat`, `wait: false`-only for external harnesses, `p2p_ls` for checking members/variants/kick permissions), and avoid redundant prose.
+Every p2p tool (`p2p_ls`, `p2p_chat`, `p2p_council`) SHALL define a clear `description` (covering key parameter semantics and defaults, such as `wait: true` for idle Pi peers vs `wait: false` on any harness), a concise single-line `promptSnippet`, and short, action-oriented `promptGuidelines` (modeled on `multiverse` `spawn` tool guidelines) that state when to use each tool, key constraints (e.g., unique batch targets and `wait: true` vs `wait: false` semantics for `p2p_chat`, `wait: false`-only for external harnesses, `p2p_ls` for checking members/variants/kick permissions), and avoid redundant prose.
 
 #### Scenario: Guidelines stay concise and non-overlapping
 - **WHEN** a connected Pi session builds its system prompt with active p2p tools

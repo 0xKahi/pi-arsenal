@@ -42,11 +42,10 @@ export function createTmuxPopupTool(
   return {
     name: TmuxPopupToolName,
     label: 'tmux popup',
-    description: 'Open an existing file in a tmux popup use when user request to open file in tmux popup',
+    description: 'Open an existing file in a tmux popup editor. Requires an absolute file path (supports ~ for the home directory).',
     promptSnippet: 'tmux_popup(filePath): open an existing file in a tmux popup editor',
     promptGuidelines: [
-      'Only use this tool if user explictly requests to open a file in a tmux popup.',
-      'Only call tmux_popup with absolute file paths. Use ~ for the current user home directory if needed.',
+      'Only use tmux_popup when the user explicitly requests opening a file in a tmux popup; pass an absolute path (or ~ for home).',
     ],
     parameters: tmuxPopupSchema,
     async execute(_toolCallId, params, _signal, _onUpdate, _ctx): Promise<AgentToolResult<TmuxPopupToolDetails>> {

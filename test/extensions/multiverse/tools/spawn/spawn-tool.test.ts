@@ -27,9 +27,8 @@ describe('createSpawnTool', () => {
     expect(tool.name).toBe('spawn');
     expect(tool.label).toBe('spawn');
     expect(tool.promptSnippet).toContain('spawn(');
-    expect(tool.promptSnippet).toContain('tasks[].skills');
-    expect(tool.promptGuidelines?.join('\n')).toContain('by name from <available_skills>. Grants persist on continue.');
-    expect(tool.description).toContain('subagent');
+    for (const term of ['subagent', 'tasks[].skills', 'persist across continuations']) expect(tool.description).toContain(term);
+    expect(tool.promptGuidelines?.join('\n')).toContain('tasks[].task');
   });
 
   it('returns the enveloped body plus structured interaction details', async () => {

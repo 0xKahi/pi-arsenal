@@ -87,10 +87,10 @@ export function createP2pLsTool(
   return {
     name: P2P_LS_TOOL_NAME,
     label: 'p2p ls',
-    description: 'List connected council members, their roles and kick eligibility, and the allowed harnesses and variants.',
+    description:
+      'List connected council members, their roles and statuses, and the allowed harnesses and variants. You can kick members whose lineage includes you.',
     promptSnippet: 'p2p_ls(): check council members, available variants, and can_kick permissions',
     promptGuidelines: [
-      'Use p2p_ls() to inspect council members, their roles, statuses, allowed harnesses and variants, and `can_kick` permissions (lineage includes you).',
       'Call p2p_ls() before messaging, adding, or kicking council members when you need current names, variants, or `can_kick` eligibility.',
     ],
     parameters: p2pLsSchema,

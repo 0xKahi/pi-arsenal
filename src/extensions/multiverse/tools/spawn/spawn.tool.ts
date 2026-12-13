@@ -113,15 +113,10 @@ export function createSpawnTool(host: SpawnToolHost): ToolDefinition<typeof spaw
     name: SPAWN_TOOL_NAME,
     label: 'spawn',
     description:
-      'concurrently assign task(s) to one or more subagents and wait for their reply.' +
-      'each task can either be assigned to a named subagent allocating a new child session for that agent ' +
-      'or use a previously spawned subagent childSessionId, to continue on its exsting session context.',
-    promptSnippet: 'spawn({context, tasks[]}): run subagent tasks concurrently, wait for replies, and optionally grant skills via tasks[].skills',
+      'Run subagent tasks concurrently and wait for replies. Use `action: "create"` for a new session or `action: "continue"` with a previous `childSessionId` to reuse existing context. Optional `tasks[].skills` grants persist across continuations.',
+    promptSnippet: 'spawn({context, tasks[]}): delegate tasks to subagents',
     promptGuidelines: [
-      'Use spawn for delegating tasks to subagents. Parallelize multiple agents in a single spawn call.',
-      'Each spawn.tasks[] entry is an agent with its own context that will either be new with action: "create" or build upon their existing context with action: "continue" and its childSessionId.',
-      'Use spawn.context to share context across all tasks in the same spawn call',
-      'Use tasks[].skills to grant skills the agent does not declare, by name from <available_skills>. Grants persist on continue.',
+      'Use spawn to delegate independent tasks in a single parallel call. Put shared context in `context` and task-specific instructions in `tasks[].task`.',
     ],
     parameters: spawnParameters,
     async execute(_toolCallId, params, signal, onUpdate, ctx): Promise<AgentToolResult<SpawnToolDetails>> {

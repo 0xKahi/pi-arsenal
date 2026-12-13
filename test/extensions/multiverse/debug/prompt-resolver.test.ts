@@ -49,6 +49,58 @@ describe('resolveMegamindPrompt', () => {
   });
 });
 
+describe('resolveMegamindPrompt preset section', () => {
+  const presetSection = { section: 'orchestrator_role_hint', body: 'Hint' };
+  const hint = '<orchestrator_role_hint>\nHint\n</orchestrator_role_hint>';
+  const role = '<orchestrator_role>\nManager\n</orchestrator_role>';
+  it('appends the preset after a newly built role', () => {
+    expect(resolveMegamindPrompt({ ...megamind, presetSection })).toBe(`Host\n\n${role}\n\n${hint}`);
+  });
+  it('appends the preset after an existing role, preserving other text', () => {
+    const liveParentPrompt = 'Live\n<orchestrator_role>Existing</orchestrator_role>\nThird party';
+    expect(resolveMegamindPrompt({ ...megamind, liveParentPrompt, presetSection })).toBe(`${liveParentPrompt}\n\n${hint}`);
+  });
+  it('does not duplicate or overwrite an occupied section', () => {
+    const liveParentPrompt = 'Live\n<orchestrator_role_hint>Other</orchestrator_role_hint>';
+    expect(resolveMegamindPrompt({ ...megamind, liveParentPrompt, presetSection })).toBe(`${liveParentPrompt}\n\n${role}`);
+    const withHint = `Live\n\n${role}\n\n${hint}`;
+    expect(resolveMegamindPrompt({ ...megamind, liveParentPrompt: withHint, presetSection: { ...presetSection, body: 'New' } })).toBe(withHint);
+  });
+  it('ignores inline tag mentions but respects standalone foreign blocks', () => {
+    const inline = 'Use <orchestrator_role_hint> tags sparingly.';
+    expect(resolveMegamindPrompt({ ...megamind, liveParentPrompt: inline, presetSection })).toBe(`${inline}\n\n${role}\n\n${hint}`);
+    const multi = 'Live\n\n<orchestrator_role_hint>\nForeign\nlines\n</orchestrator_role_hint>\n\nTail';
+    expect(resolveMegamindPrompt({ ...megamind, liveParentPrompt: multi, presetSection })).toBe(`${multi}\n\n${role}`);
+  });
+  it('removes only the exact standalone previous owned block', () => {
+    const live = `Live\n\n${role}\n\n${hint}`;
+    expect(resolveMegamindPrompt({ ...megamind, liveParentPrompt: live, previousPresetSection: presetSection })).toBe(`Live\n\n${role}`);
+    expect(
+      resolveMegamindPrompt({
+        ...megamind,
+        liveParentPrompt: live,
+        previousPresetSection: presetSection,
+        presetSection: { section: 'orchestrator_role_hint', body: 'New' },
+      }),
+    ).toBe(`Live\n\n${role}\n\n<orchestrator_role_hint>\nNew\n</orchestrator_role_hint>`);
+    const inline = `Live ${hint} tail\n\n${role}`;
+    expect(resolveMegamindPrompt({ ...megamind, liveParentPrompt: inline, previousPresetSection: presetSection })).toBe(inline);
+  });
+  it('leaves child prompts unaffected by preset options', async () => {
+    const resolver = createPromptResolver({
+      ...megamind,
+      presetSection,
+      definitions: [definition],
+      cwd: '/work',
+      createResourceLoader: () => ({ reload: async () => {} }) as never,
+      createSession: (async () => {
+        throw new Error('child path reached');
+      }) as never,
+    });
+    await expect(resolver('test')).rejects.toThrow('child path reached');
+  });
+});
+
 function fakeRuntime({ fail = false, fullPrompt = `${definition.prompt}\n<cwd>/work</cwd>`, hasRunner = true } = {}) {
   let bound = false;
   const reload = mock(async () => {});
