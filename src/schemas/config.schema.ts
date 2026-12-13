@@ -16,6 +16,7 @@ export const ConfigSchema = z.object({
   p2p_council: P2pCouncilConfigSchema.default({
     enabled: false,
     layout: 'inline',
+    councilLayout: { layout: 'default', float: { width: 0.7, height: 0.7, layout: 'vertical' } },
     externalHarnesses: [],
     variants: { pi: {}, claude: {}, gemini: {} },
   }),

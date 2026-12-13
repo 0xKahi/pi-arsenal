@@ -29,7 +29,13 @@ describe('registerTmuxPopup', () => {
 
   let enabled = false;
   const config: ConfigProvider = {
-    getP2pCouncil: () => ({ enabled: false, layout: 'inline', externalHarnesses: [], variants: { pi: {}, claude: {}, gemini: {} } }),
+    getP2pCouncil: () => ({
+      enabled: false,
+      layout: 'inline',
+      councilLayout: { layout: 'default', float: { width: 0.7, height: 0.7, layout: 'vertical' } },
+      externalHarnesses: [],
+      variants: { pi: {}, claude: {}, gemini: {} },
+    }),
     getTmuxPopup: () => ({ enabled, width: 50, height: 50, fileCommand: 'nvim' }),
     getMultiverse: () => ({
       enabled: false,

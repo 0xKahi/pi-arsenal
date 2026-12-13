@@ -60,8 +60,13 @@ Connect local Pi sessions for real-time collaboration. Agents in `rex` or `tmux`
 
 - `enabled` (`boolean`, default `false`) — whether p2p_council tools and the `/p2p-council` command are active.
 - `layout` (`"inline"` | `"overlay"`, default `"inline"`) — modal presentation style.
+- `councilLayout.layout` (`"default"` | `"float"`, default `"default"`) — spawned member pane layout, separate from the modal style.
+- `councilLayout.float.width` / `councilLayout.float.height` — fractional window dimensions in `(0, 1]`, each defaulting to `0.7`.
+- `councilLayout.float.layout` (`"vertical"` | `"horizontal"`, default `"vertical"`) — tmux-style split direction: `"vertical"` splits right, `"horizontal"` splits below.
 - `externalHarnesses` (default `[]`) — include `"claude"` for Claude Code, `"gemini"` for Gemini via `agy`, or both.
 - `variants` — optional named Pi (`provider`, `modelId`, optional `reasoning`), Claude, and Gemini launch settings. `variants.gemini.<name>.model` takes an optional model ID from `agy models`; each Gemini variant also takes an optional `effort` of `"low"`, `"medium"`, `"high"`, `"xhigh"`, or `"max"`. Variant maps merge by harness and name; a same-name project variant replaces the global entry. For Gemini's **Setup** defaults, the council reads top-level `model` (and `effort` if present) from `~/.gemini/antigravity-cli/settings.json`; the built-in `default` variant adds neither launch flag.
+
+In Rex with `councilLayout.layout: "float"`, the first spawned member opens in a centered floating layer without stealing focus; subsequent members split inside that same layer. On `tmux`, `"float"` falls back to the `"default"` tiled layout.
 
 ### Gemini external harness
 

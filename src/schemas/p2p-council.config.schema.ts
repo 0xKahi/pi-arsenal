@@ -35,9 +35,39 @@ export const P2pCouncilVariantsPartialSchema = z.object({
   gemini: z.record(z.string(), ExternalVariantSchema).optional(),
 });
 
+export const P2pCouncilFloatLayoutSchema = z.object({
+  width: z.number().gt(0).lte(1).default(0.7),
+  height: z.number().gt(0).lte(1).default(0.7),
+  layout: z.enum(['vertical', 'horizontal']).default('vertical'),
+});
+
+export type P2pCouncilFloatLayoutConfig = z.infer<typeof P2pCouncilFloatLayoutSchema>;
+
+export const P2pCouncilFloatLayoutPartialSchema = z.object({
+  width: z.number().gt(0).lte(1).optional(),
+  height: z.number().gt(0).lte(1).optional(),
+  layout: z.enum(['vertical', 'horizontal']).optional(),
+});
+
+export const P2pCouncilLayoutSchema = z.object({
+  layout: z.enum(['default', 'float']).default('default'),
+  float: P2pCouncilFloatLayoutSchema.default({ width: 0.7, height: 0.7, layout: 'vertical' }),
+});
+
+export type P2pCouncilLayoutConfig = z.infer<typeof P2pCouncilLayoutSchema>;
+
+export const P2pCouncilLayoutPartialSchema = z.object({
+  layout: z.enum(['default', 'float']).optional(),
+  float: P2pCouncilFloatLayoutPartialSchema.optional(),
+});
+
 export const P2pCouncilConfigSchema = z.object({
   enabled: z.boolean().default(false),
   layout: z.enum(['inline', 'overlay']).default('inline'),
+  councilLayout: P2pCouncilLayoutSchema.default({
+    layout: 'default',
+    float: { width: 0.7, height: 0.7, layout: 'vertical' },
+  }),
   externalHarnesses: z.array(ExternalHarnessSchema).default([]),
   variants: P2pCouncilVariantsSchema.default({ pi: {}, claude: {}, gemini: {} }),
 });
@@ -51,6 +81,7 @@ export type P2pCouncilConfig = z.infer<typeof P2pCouncilConfigSchema>;
 export const P2pCouncilConfigPartialSchema = z.object({
   enabled: z.boolean().optional(),
   layout: z.enum(['inline', 'overlay']).optional(),
+  councilLayout: P2pCouncilLayoutPartialSchema.optional(),
   externalHarnesses: z.array(ExternalHarnessSchema).optional(),
   variants: P2pCouncilVariantsPartialSchema.optional(),
 });

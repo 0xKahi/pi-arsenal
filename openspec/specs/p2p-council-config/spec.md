@@ -6,11 +6,11 @@ Defines configuration gating for the p2p_council feature: the config schema entr
 
 ### Requirement: p2p_council config section with disabled default
 
-The extension configuration SHALL include a `p2p_council` section with `enabled` (default `false`), `layout` (`inline` or `overlay`, default `inline`), `externalHarnesses` (allowed external harnesses: `"claude"` and `"gemini"`, default `[]`), and optional `variants` (`pi`, `claude`, and `gemini` named maps). Global and trusted-project layers SHALL merge with project overrides, including nested merging of `variants.pi`, `variants.claude`, and `variants.gemini`.
+The extension configuration SHALL include a `p2p_council` section with `enabled` (default `false`), `layout` (`inline` or `overlay`, default `inline`), `councilLayout` (default `"default"` pane layout), `externalHarnesses` (`"claude"` and `"gemini"`, default `[]`), and optional `variants` (`pi`, `claude`, `gemini`). Global and trusted-project layers SHALL merge with project overrides, including nested merging of `councilLayout` and `variants`.
 
 #### Scenario: Default is disabled
 - **WHEN** no configuration file sets `p2p_council`
-- **THEN** the feature is disabled, its modal layout resolves to `inline`, `externalHarnesses` resolves to `[]`, and `variants` resolves to empty maps for `pi`, `claude`, and `gemini`
+- **THEN** the feature is disabled, its modal layout resolves to `inline`, `councilLayout` resolves to `{ layout: "default", float: { width: 0.7, height: 0.7, layout: "vertical" } }`, `externalHarnesses` resolves to `[]`, and `variants` resolves to empty maps for `pi`, `claude`, and `gemini`
 
 #### Scenario: Project override
 - **WHEN** global config sets `p2p_council.enabled: false`, `p2p_council.layout: inline`, `variants.pi.fast`, and `variants.gemini.fast`, and a trusted project's config sets `p2p_council.enabled: true`, `p2p_council.layout: overlay`, `variants.pi.deep`, and `variants.gemini.deep`
@@ -82,3 +82,19 @@ Runtime validation and the published configuration schema SHALL support optional
 #### Scenario: Trusted replacement omits selector
 - **WHEN** a trusted project replaces a global Pi variant with one omitting multiversePreset
 - **THEN** the replacement does not inherit the global selector
+
+### Requirement: Council pane layout configuration
+
+Runtime validation and the published JSON schema SHALL accept `p2p_council.councilLayout` with optional `layout` (`"default"` or `"float"`, default `"default"`) and optional `float` (`width` in `(0, 1]` default `0.7`, `height` in `(0, 1]` default `0.7`, and `layout` `"vertical"` or `"horizontal"` default `"vertical"`). Global and trusted-project configs SHALL nested-merge `councilLayout` and `councilLayout.float`.
+
+#### Scenario: Partial float configuration uses defaults
+- **WHEN** configuration sets `p2p_council.councilLayout` to `{ "layout": "float" }` without specifying `float`
+- **THEN** validation succeeds and resolves `councilLayout.float` to `{ width: 0.7, height: 0.7, layout: "vertical" }`
+
+#### Scenario: Project override merges councilLayout.float fields
+- **WHEN** global config sets `councilLayout: { layout: "float", float: { width: 0.8, height: 0.6, layout: "horizontal" } }` and a trusted project sets `councilLayout: { float: { width: 0.5 } }`
+- **THEN** the resolved `councilLayout` is `{ layout: "float", float: { width: 0.5, height: 0.6, layout: "horizontal" } }`
+
+#### Scenario: Invalid councilLayout mode or float dimensions
+- **WHEN** configuration sets `councilLayout.layout` to an unsupported string, `councilLayout.float.layout` to a value other than `"vertical"` or `"horizontal"`, or `width`/`height` to `0`, a negative number, or a number greater than `1`
+- **THEN** configuration validation fails with an error identifying the invalid field

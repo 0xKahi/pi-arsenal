@@ -46,6 +46,7 @@ describe('ConfigLoader', () => {
     expect(result.config.p2p_council).toEqual({
       enabled: false,
       layout: 'inline',
+      councilLayout: { layout: 'default', float: { width: 0.7, height: 0.7, layout: 'vertical' } },
       externalHarnesses: [],
       variants: { pi: {}, claude: {}, gemini: {} },
     });
@@ -72,6 +73,7 @@ describe('ConfigLoader', () => {
     expect(loader.getP2pCouncil()).toEqual({
       enabled: true,
       layout: 'overlay',
+      councilLayout: { layout: 'default', float: { width: 0.7, height: 0.7, layout: 'vertical' } },
       externalHarnesses: [],
       variants: { pi: {}, claude: {}, gemini: {} },
     });
@@ -114,9 +116,59 @@ describe('ConfigLoader', () => {
     expect(result.config.p2p_council).toEqual({
       enabled: true,
       layout: 'overlay',
+      councilLayout: { layout: 'default', float: { width: 0.7, height: 0.7, layout: 'vertical' } },
       externalHarnesses: [],
       variants: { pi: {}, claude: {}, gemini: {} },
     });
+  });
+
+  it('deep-merges trusted project councilLayout float settings over global values', () => {
+    writeFileSync(
+      globalPath,
+      JSON.stringify({ p2p_council: { councilLayout: { layout: 'float', float: { width: 0.8, height: 0.6, layout: 'horizontal' } } } }),
+    );
+    writeFileSync(projectPath, JSON.stringify({ p2p_council: { councilLayout: { float: { width: 0.5 } } } }));
+
+    const result = ConfigLoader.load(createCtx(true, tmpDir), createResolver(globalPath, projectPath));
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.config.p2p_council.councilLayout).toEqual({
+      layout: 'float',
+      float: { width: 0.5, height: 0.6, layout: 'horizontal' },
+    });
+  });
+
+  it('ignores councilLayout overrides from an untrusted project', () => {
+    const councilLayout = { layout: 'float', float: { width: 0.8, height: 0.6, layout: 'horizontal' } } as const;
+    writeFileSync(globalPath, JSON.stringify({ p2p_council: { councilLayout } }));
+    writeFileSync(
+      projectPath,
+      JSON.stringify({ p2p_council: { councilLayout: { layout: 'default', float: { width: 0.5, height: 0.4, layout: 'vertical' } } } }),
+    );
+
+    const result = ConfigLoader.load(createCtx(false, tmpDir), createResolver(globalPath, projectPath));
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.config.p2p_council.councilLayout).toEqual(councilLayout);
+  });
+
+  it.each([
+    { layout: 'invalid' },
+    { float: { layout: 'invalid' } },
+    { float: { width: 0 } },
+    { float: { width: 1.1 } },
+    { float: { height: 0 } },
+    { float: { height: 1.1 } },
+  ])('rejects invalid trusted project councilLayout overrides: %p', councilLayout => {
+    writeFileSync(globalPath, JSON.stringify({ p2p_council: { councilLayout: { layout: 'float' } } }));
+    writeFileSync(projectPath, JSON.stringify({ p2p_council: { councilLayout } }));
+
+    const result = ConfigLoader.load(createCtx(true, tmpDir), createResolver(globalPath, projectPath));
+    expect(result.success).toBe(false);
+    if (result.success) return;
+    expect(result.error).toContain(`Invalid configuration in ${projectPath}`);
+    expect(result.error).toContain('"p2p_council"');
+    expect(result.error).toContain('"councilLayout"');
   });
 
   it('merges trusted project variant maps and replaces entries with the same name', () => {
@@ -198,6 +250,7 @@ describe('ConfigLoader', () => {
     expect(result.config.p2p_council).toEqual({
       enabled: false,
       layout: 'inline',
+      councilLayout: { layout: 'default', float: { width: 0.7, height: 0.7, layout: 'vertical' } },
       externalHarnesses: [],
       variants: { pi: {}, claude: {}, gemini: {} },
     });

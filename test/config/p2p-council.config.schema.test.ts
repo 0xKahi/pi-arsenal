@@ -8,16 +8,33 @@ describe('P2P Council configuration schema', () => {
     const example = docs.match(/```json\n([\s\S]*?)\n```/)?.[1];
     expect(example).toBeDefined();
     const input = JSON.parse(example!);
-    const variants = P2pCouncilConfigSchema.parse(input.p2p_council).variants.pi;
+    const config = P2pCouncilConfigSchema.parse(input.p2p_council);
+    expect(config.councilLayout).toEqual({
+      layout: 'float',
+      float: { width: 0.7, height: 0.7, layout: 'vertical' },
+    });
+    const variants = config.variants.pi;
     expect(variants.reviewer?.multiversePreset).toBe('review-team');
     expect(variants.baseline?.multiversePreset).toBe('default');
     expect(variants.inherited).not.toHaveProperty('multiversePreset');
+  });
+
+  it('includes councilLayout in the generated p2p_council JSON schema', () => {
+    const schema = JSON.parse(readFileSync(new URL('../../assets/config.schema.json', import.meta.url), 'utf8'));
+    const councilLayout = schema.properties.p2p_council.properties.councilLayout;
+    expect(councilLayout.default).toEqual({
+      layout: 'default',
+      float: { width: 0.7, height: 0.7, layout: 'vertical' },
+    });
+    expect(councilLayout.properties.layout.enum).toEqual(['default', 'float']);
+    expect(councilLayout.properties.float.properties.layout.enum).toEqual(['vertical', 'horizontal']);
   });
 
   it('defaults to no external harnesses and empty variant maps', () => {
     expect(P2pCouncilConfigSchema.parse({})).toEqual({
       enabled: false,
       layout: 'inline',
+      councilLayout: { layout: 'default', float: { width: 0.7, height: 0.7, layout: 'vertical' } },
       externalHarnesses: [],
       variants: { pi: {}, claude: {}, gemini: {} },
     });
@@ -27,6 +44,65 @@ describe('P2P Council configuration schema', () => {
   it('keeps omitted fields and variant maps absent in overrides', () => {
     expect(P2pCouncilConfigPartialSchema.parse({})).toEqual({});
     expect(P2pCouncilConfigPartialSchema.parse({ variants: { claude: {} } })).toEqual({ variants: { claude: {} } });
+  });
+
+  it('resolves council layout defaults for omitted and empty settings', () => {
+    const defaults = { layout: 'default', float: { width: 0.7, height: 0.7, layout: 'vertical' } } as const;
+    for (const input of [{}, { councilLayout: {} }, { councilLayout: { float: {} } }]) {
+      expect(P2pCouncilConfigSchema.parse(input).councilLayout).toEqual(defaults);
+      expect(P2pCouncilConfigPartialSchema.parse(input)).toEqual(input);
+    }
+  });
+
+  it('defaults float settings without filling omitted override fields', () => {
+    const input = { councilLayout: { layout: 'float' } } satisfies P2pCouncilConfigPartial;
+    expect(P2pCouncilConfigSchema.parse(input).councilLayout).toEqual({
+      layout: 'float',
+      float: { width: 0.7, height: 0.7, layout: 'vertical' },
+    });
+    expect(P2pCouncilConfigPartialSchema.parse(input)).toEqual(input);
+  });
+
+  it('accepts a partial float dimension override', () => {
+    const input = { councilLayout: { float: { width: 0.5 } } };
+    expect(P2pCouncilConfigSchema.parse(input).councilLayout).toEqual({
+      layout: 'default',
+      float: { width: 0.5, height: 0.7, layout: 'vertical' },
+    });
+    expect(P2pCouncilConfigPartialSchema.parse(input)).toEqual(input);
+  });
+
+  it.each([1, 0.000001])('accepts float dimensions at positive boundary %p', dimension => {
+    const input = { councilLayout: { float: { width: dimension, height: dimension } } };
+    expect(P2pCouncilConfigSchema.parse(input).councilLayout.float).toEqual({
+      width: dimension,
+      height: dimension,
+      layout: 'vertical',
+    });
+    expect(P2pCouncilConfigPartialSchema.parse(input)).toEqual(input);
+  });
+
+  it.each(['vertical', 'horizontal'] as const)('accepts float layout %p', layout => {
+    const input = { councilLayout: { float: { layout } } };
+    expect(P2pCouncilConfigSchema.parse(input).councilLayout.float.layout).toBe(layout);
+    expect(P2pCouncilConfigPartialSchema.parse(input)).toEqual(input);
+  });
+
+  it.each([
+    [{ councilLayout: { layout: 'inline' } }, ['councilLayout', 'layout']],
+    [{ councilLayout: { float: { layout: 'diagonal' } } }, ['councilLayout', 'float', 'layout']],
+    ...(['width', 'height'] as const).flatMap(field =>
+      [0, -0.1, 1.1, '0.5'].map<[unknown, string[]]>(value => [
+        { councilLayout: { float: { [field]: value } } },
+        ['councilLayout', 'float', field],
+      ]),
+    ),
+  ] satisfies [unknown, string[]][])('rejects invalid council layout settings: %p', (input, path) => {
+    for (const schema of [P2pCouncilConfigSchema, P2pCouncilConfigPartialSchema]) {
+      const result = schema.safeParse(input);
+      expect(result.success).toBe(false);
+      expect(result.error?.issues[0]?.path).toEqual(path);
+    }
   });
 
   it('accepts Gemini as the only external harness', () => {
@@ -55,7 +131,12 @@ describe('P2P Council configuration schema', () => {
     } satisfies P2pCouncilConfigPartial;
 
     expect(P2pCouncilConfigPartialSchema.parse(input)).toEqual(input);
-    expect(P2pCouncilConfigSchema.parse(input)).toEqual({ enabled: false, layout: 'inline', ...input });
+    expect(P2pCouncilConfigSchema.parse(input)).toEqual({
+      enabled: false,
+      layout: 'inline',
+      councilLayout: { layout: 'default', float: { width: 0.7, height: 0.7, layout: 'vertical' } },
+      ...input,
+    });
   });
 
   it.each(['member-only', 'default', '@lineup', '--lineup', ' lineup '])('preserves nonblank Pi preset selector %p without host lookup', multiversePreset => {
