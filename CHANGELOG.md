@@ -1,5 +1,11 @@
 # @0xkahi/pi-arsenal
 
+## 0.10.5
+
+### Patch Changes
+
+- 8386da7: Add optional `p2p_council.councilLayout` configuration to spawn council members in a centered Rex floating layer (`layout: "float"`) with configurable dimensions and split orientation, falling back to the default tiled layout on `tmux`.
+
 ## 0.10.4
 
 ### Patch Changes
