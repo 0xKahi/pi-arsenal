@@ -37,7 +37,8 @@ export function createP2pChatTool(source: P2pStateSource): ToolDefinition<typeof
   return {
     name: P2P_CHAT_TOOL_NAME,
     label: 'p2p chat',
-    description: 'Send messages to council peers concurrently. Set `wait: true` to await a reply from an idle Pi peer, or `wait: false` for asynchronous messaging on any harness.',
+    description:
+      'Send messages to council peers concurrently. Set `wait: true` to await a reply from an idle Pi peer, or `wait: false` for asynchronous messaging on any harness.',
     promptSnippet: 'p2p_chat({requests: [{to, message, wait}]}): message council peers',
     promptGuidelines: [
       'Use p2p_chat to delegate to or coordinate with council peers. Batch distinct targets in one call. For asynchronous requests, continue working without polling for replies. Do not manually capture panes unless explicitly instructed.',
