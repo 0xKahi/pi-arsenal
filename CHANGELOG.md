@@ -1,5 +1,12 @@
 # @0xkahi/pi-arsenal
 
+## 0.10.4
+
+### Patch Changes
+
+- f0df779: Add optional Markdown instructions for named Megamind presets and show the active Multiverse preset in the parent session footer. Clarify tool descriptions and usage guidance for `ask_user`, `spawn`, council tools, and `tmux_popup`.
+- 77b8059: Add `<pi-arsenal>` subagent prompt injection tags (`pi-tools`, `pi-tool-guidelines`, `pi-docs`), preserve Pi structured sections (`<skills>`, `<model>`, `<cwd>`, `<codemode>`) on child prompt replacement, update bundled subagent prompts, and add a sectioned Multiverse modal with a `Debug` -> `[System Prompt]` viewer backed by global caching and zero-token refresh.
+
 ## 0.10.3
 
 ### Patch Changes
