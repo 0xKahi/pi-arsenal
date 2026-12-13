@@ -114,6 +114,134 @@ test('confirmed-query Esc is not consumed', () => {
   expect(layer.handleEscape()).toBe(false);
 });
 
+test('refresh updates backing content, metadata, matches and copy text while ignoring duplicate requests', async () => {
+  let finish!: (result: { meta?: string }) => void;
+  let text = 'alpha';
+  let calls = 0;
+  let renders = 0;
+  const copied: string[] = [];
+  const layer = new SearchablePreview(theme, {
+    title: 'Preview', meta: 'old', body: () => text.split('\n'), copyText: () => text,
+    copy: value => { copied.push(value); }, requestRender: () => { renders++; },
+    onRefresh: () => { calls++; return new Promise<{ meta?: string }>(resolve => { finish = resolve; }); },
+  });
+  layer.render(100, 12);
+  layer.handleInput('/');
+  layer.handleInput('alpha');
+  layer.handleInput('\r');
+  layer.handleInput('r');
+  layer.handleInput('r');
+  expect(calls).toBe(1);
+  expect(layer.render(100, 12).join('\n')).toContain('Refreshing...');
+  text = 'alpha\nalpha\nnew content';
+  finish({ meta: 'new meta' });
+  await Promise.resolve();
+  const output = layer.render(100, 12).join('\n');
+  expect(output).toContain('new meta');
+  expect(output).toContain('new content');
+  expect(output).toContain('1/2');
+  expect(output).not.toContain('Refreshing...');
+  expect(renders).toBe(2);
+  layer.handleInput('y');
+  await Promise.resolve();
+  expect(copied).toEqual([text]);
+  layer.dispose();
+});
+
+test('public refresh invokes the callback directly even while editing a query', async () => {
+  let calls = 0;
+  const layer = new SearchablePreview(theme, {
+    title: 'Preview', body: () => ['body'], copy: () => {}, copyText: () => '',
+    onRefresh: () => { calls++; },
+  });
+  layer.handleInput('/');
+  layer.refresh();
+  expect(calls).toBe(1);
+  await Promise.resolve();
+  expect(layer.inputPolicy).toBe('text-focused');
+  layer.dispose();
+});
+
+for (const outcome of ['undefined', 'empty', 'reject'] as const) {
+  test(`refresh restores live metadata after an override when result is ${outcome}`, async () => {
+    let age = 'just now';
+    let calls = 0;
+    const layer = new SearchablePreview(theme, {
+      title: 'Preview', meta: () => `updatedAt: ${age}`,
+      body: () => ['cached body'], copy: () => {}, copyText: () => '',
+      onRefresh: async () => {
+        if (++calls === 1) return { meta: 'old override' };
+        if (outcome === 'reject') throw new Error('offline');
+        return outcome === 'empty' ? {} : undefined;
+      },
+    });
+    layer.refresh();
+    await Promise.resolve();
+    expect(layer.render(100, 10)[0]).toContain('old override');
+    layer.refresh();
+    await Promise.resolve();
+    expect(layer.render(100, 10)[0]).toContain('updatedAt: just now');
+    age = '5m';
+    expect(layer.render(100, 10)[0]).toContain('updatedAt: 5m');
+    expect(layer.render(100, 10).join('\n')).toContain('cached body');
+    layer.dispose();
+  });
+}
+
+test('refresh hint is opt-in and r remains query text while editing', () => {
+  let calls = 0;
+  const layer = new SearchablePreview(theme, {
+    title: 'Preview', body: () => ['r'], copy: () => {}, copyText: () => 'r',
+    onRefresh: () => { calls++; },
+  });
+  expect(preview().hints()).not.toContainEqual(['r', 'Refresh']);
+  expect(layer.hints()).toContainEqual(['r', 'Refresh']);
+  layer.render(100, 10);
+  layer.handleInput('/');
+  layer.handleInput('r');
+  layer.handleInput('\r');
+  expect(calls).toBe(0);
+  expect(layer.render(100, 10).join('\n')).toContain('Search: r · 1/1');
+});
+
+test('refresh completion after disposal cannot render or mutate metadata', async () => {
+  let finish!: (value: { meta?: string }) => void;
+  let renders = 0;
+  const layer = new SearchablePreview(theme, {
+    title: 'Preview', meta: 'original', body: () => ['body'], copy: () => {}, copyText: () => '',
+    requestRender: () => { renders++; }, onRefresh: () => new Promise<{ meta?: string }>(resolve => { finish = resolve; }),
+  });
+  layer.render(100, 10);
+  layer.handleInput('r');
+  const before = layer.render(100, 10);
+  layer.dispose();
+  finish({ meta: 'stale' });
+  await Promise.resolve();
+  expect(renders).toBe(1);
+  expect(layer.render(100, 10)).toEqual(before);
+});
+
+test('refresh supports void metadata and recovers from throwing or rejected callbacks', async () => {
+  let calls = 0;
+  let text = 'old';
+  const layer = new SearchablePreview(theme, {
+    title: 'Preview', meta: () => text, body: () => [text], copy: () => {}, copyText: () => text,
+    onRefresh: (): Promise<never> | undefined => {
+      calls++;
+      if (calls === 1) throw new Error('sync failure');
+      if (calls === 2) return Promise.reject(new Error('async failure'));
+      text = 'updated';
+    },
+  });
+  for (let index = 0; index < 3; index++) {
+    layer.handleInput('r');
+    await Promise.resolve();
+    expect(layer.render(100, 10).join('\n')).not.toContain('Refreshing...');
+  }
+  expect(calls).toBe(3);
+  expect(layer.render(100, 10).join('\n')).toContain('updated');
+});
+
 test('search/highlight/JSON helpers retain upstream pure behavior', () => {
   expect(findMatches('a.b A.B', 'a.b')).toEqual([
     { start: 0, end: 3 },

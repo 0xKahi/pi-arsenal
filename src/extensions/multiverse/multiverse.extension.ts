@@ -6,6 +6,7 @@ import { emitSetAgentNameEvent } from '../../utils/emit-set-agentName-event.util
 import { PathUtil } from '../../utils/path.util.ts';
 import { PiToolManager } from '../../utils/pi-tool-manager.util.ts';
 import { isFreshSession, recordPresetSelection, restorePresetSelection } from './agents/preset-selection.ts';
+import { renderSubagentPrompt, validatePromptTags } from './agents/prompt-tags.ts';
 import { SessionRoleState } from './agents/session-role-state.ts';
 import type { SubagentDefinition } from './agents/subagent-definition.ts';
 import { type PresetSelection, SubAgentModelResolver } from './agents/subagent-model-resolver.ts';
@@ -13,12 +14,15 @@ import { discoverOrderedSubagentPaths, SUBAGENT_PROMPTS_DIRECTORY } from './agen
 import { SubAgentRegistry } from './agents/subagent-registry.ts';
 import { buildChildSessionSnapshots, type ChildSessionSnapshot } from './child-sessions/child-session-projection.ts';
 import { AGENT_COLORS, COMMAND_NAME, MULTIVERSE_DEBUG, PI_VIM_KEY_EVENT_ID } from './constants.ts';
+import { PromptCache } from './debug/prompt-cache.ts';
+import { createPromptResolver, MEGAMIND_DEBUG_LABEL } from './debug/prompt-resolver.ts';
 import { openMultiverseModal } from './modal/open-multiverse-modal.ts';
 import { buildMegamindPrompt } from './orchestrator/orchestrator-prompts/megamind.ts';
 import { type ParentAgent, ParentAgentState } from './orchestrator/parent-agent.ts';
 import type { runSpawn } from './orchestrator/spawn-orchestrator.ts';
 import { indexLatestInteractions } from './results/child-interaction.ts';
 import { ChildAdmissionRegistry } from './runtime/child-admission.ts';
+import { ChildRuntime } from './runtime/child-runtime.ts';
 import { ChildSessionRepository } from './runtime/child-session-repository.ts';
 import { createSpawnTool, SPAWN_TOOL_NAME, SpawnLiveRegistry } from './tools/spawn/spawn.tool.ts';
 import { formatError } from './ui/index.ts';
@@ -30,6 +34,7 @@ export interface MultiverseDependencies {
   /** CLI arguments without the executable/script prefix; defaults to the current process. */
   argv?: string[];
   agentDir?: string;
+  cachedPromptsRoot?: string;
   roleState?: SessionRoleState;
   parentAgentState?: ParentAgentState;
   definitionsDirectory?: string;
@@ -174,6 +179,12 @@ function activateMultiverse(
   const tools = new Set(pi.getAllTools().map(tool => tool.name));
   tools.add(CODEMODE_TOOL_NAME);
   for (const agent of roster) {
+    for (const warning of validatePromptTags(agent.prompt, agent.filePath)) {
+      initialCtx.ui.notify(
+        `pi-arsenal: ${warning.filePath}: invalid prompt tag ${warning.raw} (${warning.reason}). Agent remains available.`,
+        'warning',
+      );
+    }
     const unknown = agent.tools.filter(name => !tools.has(name));
     if (unknown.length) {
       initialCtx.ui.notify(`pi-arsenal: ${agent.filePath}: unknown tools: ${unknown.join(', ')}. Agent remains available.`, 'warning');
@@ -279,14 +290,19 @@ function activateMultiverse(
 
   pi.on('before_agent_start', event => {
     if (runtime.registeredSubAgentSession) {
+      const renderedPrompt = renderSubagentPrompt(runtime.registeredSubAgentSession.prompt, event.systemPromptOptions);
+      event.systemPromptOptions.customPrompt = renderedPrompt;
+      event.systemPromptOptions.appendSystemPrompt = '';
+      event.systemPromptOptions.contextFiles = [];
+      delete event.systemPromptOptions.sections.orchestrator_role;
       if (MULTIVERSE_DEBUG) {
         DebugLoggerUtil.logToMarkdown(runtime.registeredSubAgentSession.name, {
           header: 'System Prompt',
-          contents: [event.systemPrompt, '', 'Expected Subagent Prompt:', '', runtime.registeredSubAgentSession.prompt],
+          contents: [event.systemPrompt, '', 'Expected Subagent Prompt:', '', renderedPrompt],
         });
       }
 
-      return { systemPrompt: runtime.registeredSubAgentSession.prompt };
+      return;
     }
 
     if (roleState.get().kind === 'parent') {
@@ -357,6 +373,32 @@ function activateMultiverse(
         activeAgent: parentAgentState.getActive(),
         role: roleState.get(),
         megamindAvailable: subAgents.availableSubAgents.length > 0,
+        debug: {
+          agents: [MEGAMIND_DEBUG_LABEL, ...subAgents.availableSubAgents.map(agent => agent.name)],
+          cache: new PromptCache(dependencies.cachedPromptsRoot),
+          resolvePrompt: createPromptResolver({
+            activeAgent: parentAgentState.getActive(),
+            hostSystemPrompt: ctx.getSystemPrompt?.() ?? '',
+            megamindSection: buildMegamindPrompt(subAgents.availableSubAgents, settings.maxConcurrency),
+            definitions: subAgents.availableSubAgents,
+            cwd: ctx.cwd,
+            agentDir: dependencies.agentDir,
+            model: ctx.model,
+            thinkingLevel: pi.getThinkingLevel(),
+            parentSessionId: ctx.sessionManager?.getSessionId?.(),
+            resolveModelForAgent: async agent => {
+              const configured = runtime.modelResolver.resolveModel(agent, runtime.modelResolver.currentSelection());
+              const resolution = ctx.modelRegistry
+                ? await ChildRuntime.resolveModel({ configured, parentModel: ctx.model, registry: ctx.modelRegistry })
+                : undefined;
+              const model = resolution?.success ? resolution.model : ctx.model;
+              return {
+                model,
+                thinkingLevel: model ? ChildRuntime.resolveReasoning(model, configured?.reasoning, pi.getThinkingLevel?.()) : pi.getThinkingLevel?.(),
+              };
+            },
+          }),
+        },
         presets: buildPresetTabState(
           runtime.modelResolver,
           settings,

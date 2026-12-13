@@ -22,6 +22,21 @@ Search Esc clears an actively edited query without popping; after confirming a q
 Esc pops the preview. The optional `ModalLayer.handleEscape(): boolean` hook enables
 this upstream behavior while preserving shell-owned Escape for other layers.
 
+## Sectioned modal port and local additions
+
+`label-window.ts`, `section-strip.ts`, and `sectioned-modal.ts` are ported from
+pi-qol's `src/libs/modal/`. Embedded dialogs use `frame: 'none'`; section routing
+retains per-section tabs, lazy activation, and the Backspace/ctrl+h distinction.
+Section disposal releases every embedded dialog and its retained layers.
+
+Local opt-in additions to carry forward when syncing:
+- `bracketTabs` on `ModalDialogOptions` / `renderTabStrip` displays `[Tab Label]`.
+- `SearchablePreview.onRefresh` refreshes caller-owned backing text and optional
+  metadata with `r` outside query editing, retaining the query and rebuilding
+  matches. Pending refreshes show status, ignore duplicates, and cannot update
+  a disposed preview; failures revert cleanly and can be retried.
+- Extra section hints are also forwarded to self-rendered layer hint rows.
+
 ## Footer-format ports
 
 | Local module | Source | Adaptations |

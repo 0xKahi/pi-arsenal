@@ -8,6 +8,7 @@ export { BlockListLayer, type BlockListLayerOptions } from './block-list-layer';
 export type { CopyCallback } from './copy-status';
 export { CURRENT_MATCH_SGR, type HighlightRange, highlightLine, MATCH_SGR, matchColumns } from './highlight';
 export { expandJsonSpan, type JsonSpan, prettifyJson, shiftJsonSpan } from './json-format';
+export { labelWindow } from './label-window';
 export { ListNavigator, type ListNavigatorOptions, PreviewScroller } from './list-navigator';
 export { ModalDialog, type ModalDialogOptions, type ModalFrame, type ModalHeight } from './modal-dialog';
 export { PiKeybindingsScheme } from './navigation/pi-scheme';
@@ -17,6 +18,8 @@ export { PreviewLayer, type PreviewLayerOptions } from './preview-layer';
 export { RenderCache } from './render-cache';
 export { buildSearchPattern, findMatches, type MatchRange, normalizeSearchText } from './search';
 export { SearchablePreview, type SearchablePreviewOptions } from './searchable-preview';
+export { renderSectionRule } from './section-strip';
+export { type ModalSection, SectionedModal, type SectionFrame } from './sectioned-modal';
 export { renderTabStrip } from './tab-strip';
 export { ListTab, type ListTabCounts, type ListTabFooterState, type ListTabOptions } from './tabs/list-tab';
 export {

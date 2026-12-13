@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
+import * as sdk from '@earendil-works/pi-coding-agent';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -11,7 +12,8 @@ import {
   openMultiverseModal,
 } from '../../../../src/extensions/multiverse/modal/open-multiverse-modal.ts';
 import { registerMultiverse } from '../../../../src/extensions/multiverse/multiverse.extension.ts';
-import type { ModalComponentFactory, ModalDialog } from '../../../../src/libs/modal';
+import type { ModalComponentFactory, SectionedModal } from '../../../../src/libs/modal';
+import { PromptCache } from '../../../../src/extensions/multiverse/debug/prompt-cache';
 import { PathUtil } from '../../../../src/utils/path.util';
 
 const theme = {
@@ -67,7 +69,7 @@ function dialog(
     childSessions?: Parameters<typeof buildMultiverseModalFactory>[0]['childSessions'];
   },
   results: MultiverseModalResult[] = [],
-): ModalDialog<MultiverseModalResult> {
+): SectionedModal<MultiverseModalResult> {
   const store = new ArsenalConfigStore(configCtx, { agentDir });
   return buildMultiverseModalFactory({ childSessions: [], ...state }, store)(
     tui as never,
@@ -75,7 +77,7 @@ function dialog(
     keybindings,
     result => results.push(result),
     'inline',
-  ) as ModalDialog<MultiverseModalResult>;
+  ) as SectionedModal<MultiverseModalResult>;
 }
 
 describe('Multiverse modal', () => {
@@ -83,9 +85,69 @@ describe('Multiverse modal', () => {
     const modal = dialog({ activeAgent: 'megamind', role: parentRole, megamindAvailable: true });
     const rendered = modal.render(160).join('\n');
 
-    expect(rendered).toContain('[accent]Switch Agents[/accent]');
-    expect(rendered).toContain('[muted]Child Sessions[/muted]');
+    expect(modal.activeSectionIndex).toBe(0);
+    expect(rendered).toContain('[accent][Switch Agents][/accent]');
+    expect(rendered).toContain('[muted][Child Sessions][/muted]');
     expect(rendered).toContain('[accent]> [/accent][accent]Megamind[/accent][success] (active)[/success]');
+  });
+
+  it('switches sections while preserving tabs and leaves Backspace in the active section', () => {
+    const resolvePrompt = mock(async () => 'prompt');
+    const modal = dialog({
+      activeAgent: 'default', role: parentRole, megamindAvailable: true,
+      debug: { agents: ['Megamind', 'fixer', 'explorer'], cache: new PromptCache(join(root, 'cache')), resolvePrompt },
+    });
+    modal.handleInput('\t');
+    expect(modal.render(160).join('\n')).toContain('[accent][Child Sessions][/accent]');
+    modal.handleInput('\x0c');
+    expect(modal.activeSectionIndex).toBe(1);
+    const debug = modal.render(160).join('\n');
+    expect(debug).toContain('[accent][System Prompt][/accent]');
+    for (const agent of ['Megamind', 'fixer', 'explorer']) expect(debug).toContain(agent);
+    expect(resolvePrompt).not.toHaveBeenCalled();
+    modal.handleInput('\x08');
+    expect(modal.activeSectionIndex).toBe(1);
+    // Raw Backspace is ambiguous with Ctrl+H; use the unambiguous CSI-u encoding.
+    modal.handleInput('\x1b[104;5u');
+    expect(modal.activeSectionIndex).toBe(0);
+    expect(modal.render(160).join('\n')).toContain('[accent][Child Sessions][/accent]');
+  });
+
+  it('opens Debug previews lazily and supports copy, refresh, and cached reopening', async () => {
+    const cache = new PromptCache(join(root, 'cache'));
+    let resolutions = 0;
+    const resolvePrompt = mock(async (agent: string) => `prompt ${++resolutions} for ${agent}`);
+    const copy = spyOn(sdk, 'copyToClipboard').mockImplementation(async () => {});
+    const modal = dialog({
+      activeAgent: 'default', role: parentRole, megamindAvailable: true,
+      debug: { agents: ['Megamind', 'fixer'], cache, resolvePrompt },
+    });
+    const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
+    try {
+      modal.handleInput('\x0c');
+      expect(resolvePrompt).not.toHaveBeenCalled();
+      modal.handleInput('j');
+      modal.handleInput('\r');
+      await flush();
+      expect(resolvePrompt).toHaveBeenCalledWith('fixer');
+      expect(modal.render(160).join('\n')).toContain('System Prompt · fixer');
+      expect(modal.render(160).join('\n')).toContain('prompt 1 for fixer');
+      modal.handleInput('y');
+      await flush();
+      expect(copy).toHaveBeenCalledWith('prompt 1 for fixer');
+      modal.handleInput('r');
+      await flush();
+      expect(resolvePrompt).toHaveBeenCalledTimes(2);
+      expect(cache.read('fixer')?.prompt).toBe('prompt 2 for fixer');
+      expect(modal.render(160).join('\n')).toContain('prompt 2 for fixer');
+      modal.handleInput('\x1b');
+      modal.handleInput('\r');
+      expect(resolvePrompt).toHaveBeenCalledTimes(2);
+      expect(modal.render(160).join('\n')).toContain('prompt 2 for fixer');
+    } finally {
+      modal.dispose();
+      copy.mockRestore();
+    }
   });
 
   it('switches tabs with Tab and renders the child-session empty state', () => {
@@ -384,30 +446,31 @@ describe('Multiverse modal', () => {
 
     const initial = modal.render(100);
     expect(initial.length).toBeLessThan(12);
-    const strip = initial.find(line => line.includes('[accent]Switch Agents[/accent]'));
-    expect(strip?.match(/\[(?:accent|muted)\][A-Z][a-z ]*\[\/(?:accent|muted)\]/gi)).toEqual([
-      '[accent]Switch Agents[/accent]',
-      '[muted]Presets[/muted]',
-      '[muted]Child Sessions[/muted]',
-      '[muted]Settings[/muted]',
+    expect(modal.activeSectionIndex).toBe(0);
+    const strip = initial.find(line => line.includes('[accent][Switch Agents][/accent]'));
+    expect(strip?.match(/\[(?:accent|muted)\]\[[A-Z][a-z ]*\]\[\/(?:accent|muted)\]/gi)).toEqual([
+      '[accent][Switch Agents][/accent]',
+      '[muted][Presets][/muted]',
+      '[muted][Child Sessions][/muted]',
+      '[muted][Settings][/muted]',
     ]);
     modal.handleInput('\t');
-    expect(modal.activeTab.label).toBe('Presets');
+    expect(modal.render(160).join('\n')).toContain('[accent][Presets][/accent]');
     expect(modal.render(100).length).toBeLessThan(12);
     modal.handleInput('\t');
     expect(modal.render(100).join('\n')).toContain('No child sessions on this branch.');
     expect(modal.render(100).length).toBeLessThan(12);
     modal.handleInput('\t');
-    expect(modal.activeTab.label).toBe('Settings');
+    expect(modal.render(160).join('\n')).toContain('[accent][Settings][/accent]');
     modal.handleInput('\t');
-    expect(modal.activeTab.label).toBe('Switch Agents');
+    expect(modal.render(160).join('\n')).toContain('[accent][Switch Agents][/accent]');
   });
 
   it('shows settings actions for Multiverse only', () => {
     const modal = dialog({ activeAgent: 'default', role: parentRole, megamindAvailable: true });
     modal.handleInput('\u001b[Z');
     const rendered = modal.render(400).join('\n');
-    expect(rendered).toContain('[accent]Settings[/accent]');
+    expect(rendered).toContain('[accent][Settings][/accent]');
     expect(rendered).toContain('[accent]Multiverse[/accent]');
     expect(rendered).toContain(`global: ${PathUtil.extensionConfigPath({ type: 'global' }, agentDir)}`);
     expect(rendered).toContain('State: disabled');
@@ -445,6 +508,7 @@ describe('Multiverse modal', () => {
       },
       registerFlag: () => {},
       getFlag: () => undefined,
+      getThinkingLevel: () => 'off',
       registerTool: () => undefined,
       getAllTools: () => ['read', 'spawn'].map(name => ({ name })),
       getActiveTools: () => activeTools,
@@ -454,11 +518,12 @@ describe('Multiverse modal', () => {
       events: { emit: () => undefined, on: () => undefined },
     } as unknown as ExtensionAPI;
 
-    let modal!: ModalDialog<MultiverseModalResult>;
+    let modal!: SectionedModal<MultiverseModalResult>;
     let onRender = () => {};
     const ctx = {
       ...configCtx,
       mode: 'tui',
+      getSystemPrompt: () => 'Host prompt',
       sessionManager: { getEntries: () => [], getBranch: () => [] },
       ui: {
         notify: () => undefined,
@@ -501,13 +566,13 @@ describe('Multiverse modal', () => {
     };
     expectBottomWarning();
     modal.handleInput('\t');
-    expect(modal.activeTab.label).toBe('Switch Agents');
+    expect(modal.render(160).join('\n')).toContain('[accent][Switch Agents][/accent]');
     expectBottomWarning();
     modal.handleInput('\u001b');
     await opened;
 
     const reopened = command('', ctx);
-    expect(modal.activeTab.label).toBe('Switch Agents');
+    expect(modal.render(160).join('\n')).toContain('[accent][Switch Agents][/accent]');
     modal.handleInput('\u001b[Z');
     expect(modal.render(160).join('\n')).toContain('State: disabled');
     expect(modal.render(160).join('\n')).not.toContain('reload for changes to take effect');

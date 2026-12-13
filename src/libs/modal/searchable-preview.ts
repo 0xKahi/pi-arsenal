@@ -15,6 +15,8 @@ export interface SearchablePreviewOptions {
   hints?: () => Hint[];
   copy: CopyCallback;
   requestRender?: () => void;
+  /** Refresh backing content, optionally replacing the displayed metadata. */
+  onRefresh?: () => Promise<{ meta?: string } | undefined> | Promise<void> | { meta?: string } | undefined;
   /** Full raw content, not the rendered or searched lines. */
   copyText: () => string;
 }
@@ -49,10 +51,14 @@ export class SearchablePreview implements ModalLayer {
   }
 
   public dispose(): void {
+    this.disposed = true;
     this.status.dispose();
   }
   private readonly input = new Input({ prompt: '' });
   private editing = false;
+  private disposed = false;
+  private refreshing = false;
+  private refreshedMeta: string | undefined;
   private query = '';
   private body: string[] = [];
   private matches: LineMatch[] = [];
@@ -78,7 +84,13 @@ export class SearchablePreview implements ModalLayer {
           ['Enter', 'Confirm'],
           ['Esc', 'Clear'],
         ]
-      : [...(this.options.hints?.() ?? []), ['/', 'Search'], ['n/N', 'Next/Previous'], ['y', 'Copy']];
+      : [
+          ...(this.options.hints?.() ?? []),
+          ...(this.options.onRefresh ? [['r', 'Refresh'] as Hint] : []),
+          ['/', 'Search'],
+          ['n/N', 'Next/Previous'],
+          ['y', 'Copy'],
+        ];
   }
 
   public handleInput(data: string): void {
@@ -106,6 +118,8 @@ export class SearchablePreview implements ModalLayer {
     } else if ((data === 'n' || data === 'N') && this.matches.length > 0) {
       this.current = (this.current + (data === 'n' ? 1 : -1) + this.matches.length) % this.matches.length;
       this.revealCurrent();
+    } else if (data === 'r' && this.options.onRefresh) {
+      this.refresh();
     } else if (data === 'y') {
       void this.status.copy(this.options.copy, this.options.copyText());
     }
@@ -151,7 +165,9 @@ export class SearchablePreview implements ModalLayer {
       this.rebuildMatches(true, false);
     }
     const title = typeof this.options.title === 'function' ? this.options.title() : this.options.title;
-    const meta = typeof this.options.meta === 'function' ? this.options.meta() : (this.options.meta ?? '');
+    const meta = this.refreshing
+      ? 'Refreshing...'
+      : (this.refreshedMeta ?? (typeof this.options.meta === 'function' ? this.options.meta() : (this.options.meta ?? '')));
     const lines = [spreadLine(title, meta, width), ''];
     for (let index = this.scroller.offset; index < this.scroller.offset + visible; index++) {
       const lineMatches = this.matches.map((match, matchIndex) => ({ match, matchIndex })).filter(({ match }) => match.line === index);
@@ -180,6 +196,32 @@ export class SearchablePreview implements ModalLayer {
       ...footer,
     );
     return Array.from({ length: rows }, (_, index) => fitLine(lines[index] ?? '', width));
+  }
+
+  public refresh(): void {
+    void this.triggerRefresh();
+  }
+
+  private async triggerRefresh(): Promise<void> {
+    if (!this.options.onRefresh || this.refreshing || this.disposed) return;
+    this.refreshing = true;
+    this.options.requestRender?.();
+    try {
+      const result = await this.options.onRefresh?.();
+      if (this.disposed) return;
+      this.refreshedMeta = result?.meta;
+      // Body lines are re-read on every render; refresh them now for query navigation too.
+      if (this.width !== undefined) this.body = this.options.body(this.width);
+      this.rebuildMatches(true);
+    } catch {
+      // Revert to live metadata on failure, preserving backing content for retries.
+      if (!this.disposed) this.refreshedMeta = undefined;
+    } finally {
+      if (!this.disposed) {
+        this.refreshing = false;
+        this.options.requestRender?.();
+      }
+    }
   }
 
   private rebuildMatches(preserve: boolean, reveal = true): void {

@@ -262,7 +262,7 @@ export class ChildRuntime {
   }
 
   /** Resource overrides shared by every hydrated SDK child runtime. */
-  private static resourcePolicy(
+  public static resourcePolicy(
     definition: SubagentDefinition,
     grantedSkills: readonly Skill[],
   ): Pick<

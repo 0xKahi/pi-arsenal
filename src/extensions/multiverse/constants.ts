@@ -24,6 +24,7 @@ export const CHILD_SESSION_INDEX_VERSION = 1 as const;
 
 /** Durable child session storage. */
 export const SUBAGENT_SESSIONS_ROOT = path.join(homedir(), '.arsenal', 'subagent_sessions');
+export const CACHED_PROMPTS_ROOT = path.join(homedir(), '.arsenal', 'cached_prompts');
 export const CHILD_SESSION_INDEX_FILE = 'index.json';
 
 /** Session IDs are used as path segments, so they must never contain separators. */

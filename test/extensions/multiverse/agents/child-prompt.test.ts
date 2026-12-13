@@ -65,19 +65,19 @@ describe('child prompt policy', () => {
 
     const event = {
       systemPrompt: 'HOST\nPROJECT APPEND\nCLI APPEND\nMEGAMIND',
-      systemPromptOptions: { sections: {} as Record<string, string> },
+      systemPromptOptions: { customPrompt: '', appendSystemPrompt: 'CLI APPEND', contextFiles: [{ path: 'AGENTS.md', content: 'PROJECT APPEND' }], sections: { orchestrator_role: 'MEGAMIND' } as Record<string, string> },
     };
     const result = handlers.get('before_agent_start')?.[0]?.(event as never, ctx) as { systemPrompt?: string } | undefined;
 
     expect(notifications).toEqual([]);
     expect(activeToolSelections).toEqual([['read', 'grep', 'find', 'ls', 'bash']]);
     expect(activeToolSelections[0]).not.toContain('spawn');
-    expect(result?.systemPrompt).toStartWith('You are Explorer');
-    expect(result?.systemPrompt).not.toContain('HOST');
-    expect(result?.systemPrompt).not.toContain('PROJECT APPEND');
-    expect(result?.systemPrompt).not.toContain('CLI APPEND');
-    expect(result?.systemPrompt).not.toContain('MEGAMIND');
-    expect(`${result?.systemPrompt}\nLATER EXTENSION`).toEndWith('LATER EXTENSION');
+    expect(result).toBeUndefined();
+    expect(event.systemPromptOptions.customPrompt).toStartWith('You are Explorer');
+    expect(event.systemPromptOptions.customPrompt).not.toContain('<pi-arsenal');
+    expect(event.systemPromptOptions.appendSystemPrompt).toBe('');
+    expect(event.systemPromptOptions.contextFiles).toEqual([]);
+    expect(event.systemPromptOptions.sections.orchestrator_role).toBeUndefined();
 
     handlers.get('before_agent_start')?.[0]?.({ systemPrompt: 'HOST AGAIN', systemPromptOptions: { sections: {} } } as never, ctx);
     expect(activeToolSelections).toEqual([['read', 'grep', 'find', 'ls', 'bash']]);

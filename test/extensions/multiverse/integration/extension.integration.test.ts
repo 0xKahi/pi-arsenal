@@ -81,6 +81,7 @@ describe('Multiverse activation against real session files', () => {
     let modal: ModalDialog<unknown> | undefined;
     const pi = {
       on: (name: string, handler: (event: never, ctx: ExtensionContext) => unknown) => handlers.set(name, handler),
+      getThinkingLevel: () => 'off',
       registerCommand: (_name: string, spec: { handler: typeof command }) => {
         command = spec.handler;
       },
@@ -152,9 +153,9 @@ describe('Multiverse activation against real session files', () => {
       },
       start: () => handlers.get('session_start')?.({} as never, ctx),
       turn: () => {
-        const event = { systemPrompt: 'HOST PROMPT', systemPromptOptions: { sections: {} as Record<string, string> } };
+        const event = { systemPrompt: 'HOST PROMPT', systemPromptOptions: { customPrompt: undefined as string | undefined, sections: {} as Record<string, string> } };
         const result = handlers.get('before_agent_start')?.(event as never, ctx) as { systemPrompt?: string } | undefined;
-        return { result, contribution: event.systemPromptOptions.sections.orchestrator_role };
+        return { event, result, contribution: event.systemPromptOptions.sections.orchestrator_role };
       },
       tools: () => activeTools,
     };
@@ -220,8 +221,8 @@ describe('Multiverse activation against real session files', () => {
     expect(harnessed.tools()).toEqual(['read']);
 
     const turn = harnessed.turn();
-    expect(turn.result?.systemPrompt).toBe('ORIGINAL CHILD PROMPT');
-    expect(turn.result?.systemPrompt).not.toContain('HOST PROMPT');
+    expect(turn.event.systemPromptOptions.customPrompt).toBe('ORIGINAL CHILD PROMPT');
+    expect(turn.event.systemPromptOptions.customPrompt).not.toContain('HOST PROMPT');
   });
 
   it('leaves a reopened child untouched when Multiverse is disabled', () => {
@@ -236,18 +237,18 @@ describe('Multiverse activation against real session files', () => {
   it('adopts an edited definition on the next reload rather than mid-session', () => {
     const before = harness({ sessionManager: SessionManager.open(childSessionFile) });
     before.start();
-    expect(before.turn().result?.systemPrompt).toBe('ORIGINAL CHILD PROMPT');
+    expect(before.turn().event.systemPromptOptions.customPrompt).toBe('ORIGINAL CHILD PROMPT');
 
     writeFileSync(definitionFile, definitionSource('UPDATED CHILD PROMPT', '[read, bash]'));
 
     // The running session keeps the definition it activated with.
-    expect(before.turn().result?.systemPrompt).toBe('ORIGINAL CHILD PROMPT');
+    expect(before.turn().event.systemPromptOptions.customPrompt).toBe('ORIGINAL CHILD PROMPT');
     expect(before.tools()).toEqual(['read']);
 
     // A fresh extension instance — a reload or reopen — picks the edit up.
     const after = harness({ sessionManager: SessionManager.open(childSessionFile) });
     after.start();
-    expect(after.turn().result?.systemPrompt).toBe('UPDATED CHILD PROMPT');
+    expect(after.turn().event.systemPromptOptions.customPrompt).toBe('UPDATED CHILD PROMPT');
     expect(after.tools()).toEqual(['read', 'bash']);
   });
 
@@ -314,7 +315,7 @@ describe('Multiverse activation against real session files', () => {
       expect(opened.activation.roleState.get().kind).toBe('child');
       // Only the definition's declared tools survive, exactly as for a bundled child.
       expect(opened.tools()).toEqual(['read']);
-      expect(opened.turn().result?.systemPrompt).toBe('REVIEWER CHILD PROMPT');
+      expect(opened.turn().event.systemPromptOptions.customPrompt).toBe('REVIEWER CHILD PROMPT');
 
       // The durable identity marker names the user-defined agent.
       const identity = SubagentIdentityHandler.parse(SessionManager.open(handle.sessionFile).getEntries());
