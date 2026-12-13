@@ -1,10 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { JsonValue } from '@earendil-works/pi-ai';
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from '@earendil-works/pi-coding-agent';
 import type { ConfigProvider } from '../../../src/config/config-loader.ts';
+import * as promptResolver from '../../../src/extensions/multiverse/debug/prompt-resolver.ts';
 import { PI_VIM_KEY_EVENT_ID } from '../../../src/extensions/multiverse/constants.ts';
 import { registerMultiverse } from '../../../src/extensions/multiverse/multiverse.extension.ts';
 import type { SpawnOrchestratorDependencies } from '../../../src/extensions/multiverse/orchestrator/spawn-orchestrator.ts';
@@ -67,7 +68,15 @@ describe('Multiverse activation lifecycle', () => {
     entries: SessionEntry[] = [],
     enabled = true,
     defaultAgent: 'default' | 'megamind' = 'megamind',
-    options: { trusted?: boolean; projectAgentsDirectory?: string; globalAgentsDirectory?: string; argv?: string[]; selector?: string } = {},
+    options: {
+      trusted?: boolean;
+      projectAgentsDirectory?: string;
+      globalAgentsDirectory?: string;
+      projectSystemPromptsDirectory?: string;
+      globalSystemPromptsDirectory?: string;
+      argv?: string[];
+      selector?: string;
+    } = {},
   ) => {
     let config = MultiverseConfigSchema.parse({ enabled, defaultAgent });
     let active = ['read', 'external', 'spawn'];
@@ -75,6 +84,8 @@ describe('Multiverse activation lifecycle', () => {
     let bound = false;
     const selections: string[][] = [];
     const notifications: string[] = [];
+    const statuses = new Map<string, string>();
+    const statusCalls: [string, string | undefined][] = [];
     const agentNameEvents: string[] = [];
     const executions: SpawnOrchestratorDependencies[] = [];
     const handlers = new Map<string, (event: never, ctx: ExtensionContext) => unknown>();
@@ -152,6 +163,11 @@ describe('Multiverse activation lifecycle', () => {
       sessionManager: { getEntries: () => entries, getBranch: () => branch, getSessionId: () => 'parent' },
       ui: {
         notify: (message: string) => notifications.push(message),
+        setStatus: (key: string, text: string | undefined) => {
+          statusCalls.push([key, text]);
+          if (text === undefined) statuses.delete(key);
+          else statuses.set(key, text);
+        },
         custom: () => {
           modalOpenCount++;
           return Promise.resolve(modalResult);
@@ -165,6 +181,8 @@ describe('Multiverse activation lifecycle', () => {
       // Inject absent paths by default so the real global/project directories never leak into a test.
       projectAgentsDirectory: options.projectAgentsDirectory ?? path.join(directory, 'no-project-agents'),
       globalAgentsDirectory: options.globalAgentsDirectory ?? path.join(directory, 'no-global-agents'),
+      projectSystemPromptsDirectory: options.projectSystemPromptsDirectory ?? path.join(directory, 'no-project-prompts'),
+      globalSystemPromptsDirectory: options.globalSystemPromptsDirectory ?? path.join(directory, 'no-global-prompts'),
       spawnRun: async (_input, execution) => {
         executions.push(execution);
         return { interactions: [], progress: new SpawnProgress([]), aborted: false };
@@ -174,8 +192,16 @@ describe('Multiverse activation lifecycle', () => {
     /** Fire session_start with a reason (absent by default, which is never fresh) against the given context. */
     const start = (reason?: string, target: ExtensionContext = ctx) =>
       handlers.get('session_start')?.({ type: 'session_start', reason } as never, target) as Promise<void> | undefined;
-    const turn = (sections: Record<string, string> = {}) => {
-      const event = { systemPrompt: 'HOST', systemPromptOptions: { customPrompt: undefined as string | undefined, appendSystemPrompt: 'APPEND', contextFiles: [{ path: 'AGENTS.md', content: 'PROJECT' }], sections: { ...sections } } };
+    const turn = (sections: Record<string, string> = {}, shared?: Record<string, string>) => {
+      const event = {
+        systemPrompt: 'HOST',
+        systemPromptOptions: {
+          customPrompt: undefined as string | undefined,
+          appendSystemPrompt: 'APPEND',
+          contextFiles: [{ path: 'AGENTS.md', content: 'PROJECT' }],
+          sections: shared ?? { ...sections },
+        },
+      };
       const result = handlers.get('before_agent_start')?.(event as never, ctx) as { systemPrompt?: string } | undefined;
       return { result, options: event.systemPromptOptions, contribution: event.systemPromptOptions.sections.orchestrator_role, sections: event.systemPromptOptions.sections };
     };
@@ -187,6 +213,8 @@ describe('Multiverse activation lifecycle', () => {
       ctx,
       selections,
       notifications,
+      statuses,
+      statusCalls,
       host,
       agentNameEvents,
       executions,
@@ -931,6 +959,7 @@ describe('Multiverse activation lifecycle', () => {
         ui: {
           value: {
             notify: () => {},
+            setStatus: () => {},
             custom: () => {
               opened++;
               return Promise.resolve({ action: 'close' });
@@ -1048,5 +1077,410 @@ describe('Multiverse activation lifecycle', () => {
     expect(names).toContain('researcher');
     expect(names).not.toContain('reviewer');
     expect(existsSync(reviewerFile)).toBe(true);
+  });
+
+  describe('preset system prompts and footer', () => {
+    const prompt = (body = 'Body', enabled = 'true', section = 'orchestrator_role_hint') =>
+      `---\nsection: ${section}\nenabled: ${enabled}\n---\n${body}`;
+    const pdirs = () => ({ projectSystemPromptsDirectory: projectDirectory, globalSystemPromptsDirectory: globalDirectory });
+    const withPresets = (runtime: ReturnType<typeof setup>, enabled = true) => {
+      const settings = MultiverseConfigSchema.parse({ enabled, defaultAgent: 'megamind' });
+      Object.assign(settings, { presets: { smart: {}, other: {}, default: {}, plain: {} }, defaultPreset: 'smart' });
+      runtime.setConfig(settings);
+    };
+    const prefixed = (runtime: ReturnType<typeof setup>) =>
+      runtime.notifications.filter(message => message.includes('system prompt') || message.includes('section'));
+    const choose = async (runtime: ReturnType<typeof setup>, selection: unknown) => {
+      runtime.setModalResult({ action: 'select-preset', selection });
+      await runtime.command()?.handler('', runtime.ctx);
+    };
+
+    it('warns once about an invalid file at activation, not on later sessions, and ignores unconfigured names', async () => {
+      writeFileSync(path.join(globalDirectory, 'smart.md'), 'broken');
+      writeFileSync(path.join(globalDirectory, 'unconfigured.md'), 'broken');
+      const runtime = setup([], true, 'megamind', pdirs());
+      withPresets(runtime);
+      await runtime.start();
+      await runtime.start();
+      const warnings = runtime.notifications.filter(message => message.includes('invalid preset system prompt'));
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toStartWith('pi-arsenal: ');
+      expect(warnings[0]).toContain('smart.md');
+    });
+
+    it('isolates an invalid file from valid ones', async () => {
+      writeFileSync(path.join(globalDirectory, 'smart.md'), 'broken');
+      writeFileSync(path.join(globalDirectory, 'other.md'), prompt('Other'));
+      const runtime = setup([], true, 'megamind', pdirs());
+      withPresets(runtime);
+      await runtime.start();
+      expect(prefixed(runtime)).toHaveLength(1);
+      await choose(runtime, { kind: 'named', name: 'other' });
+      expect(runtime.turn().sections.orchestrator_role_hint).toBe('Other');
+    });
+
+    it('isolates an unreadable file and lets it shadow global', async () => {
+      if (process.getuid?.() === 0) return;
+      writeFileSync(path.join(globalDirectory, 'smart.md'), prompt('Global'));
+      writeFileSync(path.join(projectDirectory, 'smart.md'), prompt('Project'));
+      writeFileSync(path.join(globalDirectory, 'other.md'), prompt('Other'));
+      chmodSync(path.join(projectDirectory, 'smart.md'), 0o000);
+      try {
+        const runtime = setup([], true, 'megamind', pdirs());
+        withPresets(runtime);
+        await runtime.start();
+        expect(runtime.turn().sections.orchestrator_role_hint).toBeUndefined();
+        expect(prefixed(runtime)).toHaveLength(1);
+        await choose(runtime, { kind: 'named', name: 'other' });
+        expect(runtime.turn().sections.orchestrator_role_hint).toBe('Other');
+      } finally {
+        chmodSync(path.join(projectDirectory, 'smart.md'), 0o600);
+      }
+    });
+
+    it('does not read an untrusted project directory but reads global', async () => {
+      writeFileSync(path.join(projectDirectory, 'smart.md'), prompt('Project'));
+      writeFileSync(path.join(globalDirectory, 'smart.md'), prompt('Global'));
+      const runtime = setup([], true, 'megamind', { ...pdirs(), trusted: false });
+      withPresets(runtime);
+      await runtime.start();
+      expect(runtime.turn().sections.orchestrator_role_hint).toBe('Global');
+    });
+
+    it('project shadows global when valid, disabled or invalid', async () => {
+      writeFileSync(path.join(globalDirectory, 'smart.md'), prompt('Global'));
+      for (const [source, expected, warnings] of [
+        [prompt('Project'), 'Project', 0],
+        [prompt('Project', 'false'), undefined, 0],
+        ['broken', undefined, 1],
+      ] as const) {
+        writeFileSync(path.join(projectDirectory, 'smart.md'), source);
+        const runtime = setup([], true, 'megamind', pdirs());
+        withPresets(runtime);
+        await runtime.start();
+        expect(runtime.turn().sections.orchestrator_role_hint).toBe(expected);
+        expect(prefixed(runtime)).toHaveLength(warnings);
+      }
+    });
+
+    it('uses refreshed body only after a fresh activation', async () => {
+      const file = path.join(globalDirectory, 'smart.md');
+      writeFileSync(file, prompt('One'));
+      const first = setup([], true, 'megamind', pdirs());
+      withPresets(first);
+      await first.start();
+      writeFileSync(file, prompt('Two'));
+      await first.start();
+      expect(first.turn().sections.orchestrator_role_hint).toBe('One');
+      const second = setup([], true, 'megamind', pdirs());
+      withPresets(second);
+      await second.start();
+      expect(second.turn().sections.orchestrator_role_hint).toBe('Two');
+    });
+
+    it('adds the body only for Megamind with a named preset, across repeated turns and switches', async () => {
+      writeFileSync(path.join(globalDirectory, 'smart.md'), prompt('Smart body'));
+      writeFileSync(path.join(globalDirectory, 'default.md'), prompt('Default body'));
+      const runtime = setup([], true, 'megamind', pdirs());
+      withPresets(runtime);
+      await runtime.start();
+      const shared: Record<string, string> = {};
+      for (let i = 0; i < 3; i++) {
+        const { sections, contribution } = runtime.turn({}, shared);
+        expect(sections.orchestrator_role_hint).toBe('Smart body');
+        expect(contribution).toContain('<available_agents>');
+      }
+      await choose(runtime, { kind: 'named', name: 'default' });
+      expect(runtime.turn({}, shared).sections.orchestrator_role_hint).toBe('Default body');
+      await choose(runtime, { kind: 'named', name: 'plain' });
+      expect(runtime.turn({}, shared).sections.orchestrator_role_hint).toBeUndefined();
+      await choose(runtime, { kind: 'baseline' });
+      expect(runtime.turn({}, shared).sections.orchestrator_role_hint).toBeUndefined();
+      expect(prefixed(runtime)).toEqual([]);
+    });
+
+    it('omits the body for Default persona, disabled Multiverse and children', async () => {
+      writeFileSync(path.join(globalDirectory, 'smart.md'), prompt());
+      const baseline = setup([], true, 'megamind', pdirs());
+      withPresets(baseline);
+      await baseline.start();
+      baseline.turn();
+      const withoutFiles = setup([], true, 'megamind');
+      withPresets(withoutFiles);
+      await withoutFiles.start();
+      expect(Object.keys(withoutFiles.turn().sections)).toEqual(['orchestrator_role']);
+      expect(Object.keys(baseline.turn().sections).sort()).toEqual(['orchestrator_role', 'orchestrator_role_hint']);
+
+      const persona = setup([], true, 'default', pdirs());
+      withPresets(persona);
+      await persona.start();
+      persona.activation.parentAgentState.setActive('default');
+      expect(persona.turn().sections.orchestrator_role_hint).toBeUndefined();
+      const shared: Record<string, string> = {};
+      baseline.turn({}, shared);
+      await baseline.start();
+      baseline.activation.parentAgentState.setActive('default');
+      expect(baseline.turn({}, shared).sections.orchestrator_role_hint).toBeUndefined();
+
+      const child = setup([identity()], true, 'megamind', pdirs());
+      withPresets(child);
+      await child.start();
+      expect(child.turn().sections).toEqual({});
+
+      const disabled = setup([], true, 'megamind', pdirs());
+      withPresets(disabled);
+      await disabled.start();
+      withPresets(disabled, false);
+      expect(disabled.turn().sections.orchestrator_role_hint).toBeUndefined();
+    });
+
+    it.each([
+      'tools',
+      'preamble',
+      'orchestrator_role',
+      'other_ext',
+    ])('skips a protected target %s without modification and warns once', async section => {
+      writeFileSync(path.join(globalDirectory, 'smart.md'), prompt('Preset', 'true', section));
+      const runtime = setup([], true, 'megamind', pdirs());
+      withPresets(runtime);
+      await runtime.start();
+      const shared: Record<string, string> = { tools: 'core', preamble: 'pre', other_ext: 'third party' };
+      const original = { ...shared };
+      const first = runtime.turn({}, shared);
+      runtime.turn({}, shared);
+      for (const [key, value] of Object.entries(original)) expect(first.sections[key]).toBe(value);
+      if (section === 'orchestrator_role') expect(first.sections.orchestrator_role).toContain('<available_agents>');
+      expect(Object.values(first.sections)).not.toContain('Preset');
+      expect(prefixed(runtime)).toHaveLength(1);
+      expect(prefixed(runtime)[0]).toContain('smart.md');
+    });
+
+    it('sends a delayed collision warning to the current session rather than the activating one', async () => {
+      writeFileSync(path.join(globalDirectory, 'smart.md'), prompt('Preset', 'true', 'tools'));
+      const runtime = setup([], true, 'megamind', pdirs());
+      withPresets(runtime);
+      await runtime.start();
+      const second: string[] = [];
+      const secondCtx = Object.create(runtime.ctx, {
+        ui: { value: { notify: (message: string) => second.push(message), setStatus: () => {}, custom: () => Promise.resolve({ action: 'close' }) } },
+      }) as ExtensionContext;
+      await runtime.start('resume', secondCtx);
+      const before = runtime.notifications.length;
+      runtime.turn({ tools: 'core' });
+      expect(runtime.notifications).toHaveLength(before);
+      expect(second).toHaveLength(1);
+      expect(second[0]).toStartWith('pi-arsenal: ');
+      expect(second[0]).toContain('smart.md');
+    });
+
+    it('removes an owned preset from reused sections when a registered child starts, keeping foreign sections', async () => {
+      writeFileSync(path.join(globalDirectory, 'smart.md'), prompt('Smart body'));
+      const runtime = setup([], true, 'megamind', pdirs());
+      withPresets(runtime);
+      await runtime.start();
+      const shared: Record<string, string> = { other_ext: 'third party' };
+      runtime.turn({}, shared);
+      expect(shared.orchestrator_role_hint).toBe('Smart body');
+      runtime.entries.push(identity());
+      await runtime.start();
+      const { sections } = runtime.turn({}, shared);
+      expect(sections.orchestrator_role_hint).toBeUndefined();
+      expect(sections.orchestrator_role).toBeUndefined();
+      expect(sections.other_ext).toBe('third party');
+    });
+
+    it('does not remove a foreign section that replaced the owned preset body', async () => {
+      writeFileSync(path.join(globalDirectory, 'smart.md'), prompt('Smart body'));
+      const runtime = setup([], true, 'megamind', pdirs());
+      withPresets(runtime);
+      await runtime.start();
+      const shared: Record<string, string> = {};
+      runtime.turn({}, shared);
+      shared.orchestrator_role_hint = 'foreign';
+      runtime.entries.push(identity());
+      await runtime.start();
+      expect(runtime.turn({}, shared).sections.orchestrator_role_hint).toBe('foreign');
+    });
+
+    describe('debug prompt preview', () => {
+      const preview = async (runtime: ReturnType<typeof setup>, live?: Record<string, string>) => {
+        const spy = spyOn(promptResolver, 'createPromptResolver');
+        const ctx = live
+          ? (Object.create(runtime.ctx, { getSystemPromptOptions: { value: () => ({ sections: live }) } }) as ExtensionContext)
+          : runtime.ctx;
+        try {
+          runtime.setModalResult({ action: 'close' });
+          await runtime.command()?.handler('', ctx);
+          return (spy.mock.calls[0]?.[0] as { presetSection?: unknown } | undefined)?.presetSection;
+        } finally {
+          spy.mockRestore();
+        }
+      };
+
+      const previewOptions = async (runtime: ReturnType<typeof setup>, live: Record<string, string>) => {
+        const spy = spyOn(promptResolver, 'createPromptResolver');
+        try {
+          const ctx = Object.create(runtime.ctx, { getSystemPromptOptions: { value: () => ({ sections: live }) } }) as ExtensionContext;
+          runtime.setModalResult({ action: 'close' });
+          await runtime.command()?.handler('', ctx);
+          return spy.mock.calls[0]?.[0] as { presetSection?: unknown; previousPresetSection?: unknown };
+        } finally {
+          spy.mockRestore();
+        }
+      };
+
+      it('passes this session\'s applied section as previous even when the base sections lack it', async () => {
+        writeFileSync(path.join(globalDirectory, 'smart.md'), prompt('Smart body'));
+        const runtime = setup([], true, 'megamind', pdirs());
+        withPresets(runtime);
+        await runtime.start();
+        runtime.turn({}, {});
+        const options = await previewOptions(runtime, {});
+        expect(options.previousPresetSection).toEqual({ section: 'orchestrator_role_hint', body: 'Smart body' });
+        expect(options.presetSection).toEqual({ section: 'orchestrator_role_hint', body: 'Smart body' });
+        const foreign = await previewOptions(runtime, { orchestrator_role_hint: 'Smart body' });
+        expect(foreign.previousPresetSection).toBeUndefined();
+        expect(foreign.presetSection).toBeUndefined();
+      });
+
+      it('does not treat a previous session\'s ownership as owning a later live prompt', async () => {
+        writeFileSync(path.join(globalDirectory, 'smart.md'), prompt('Smart body'));
+        const runtime = setup([], true, 'megamind', pdirs());
+        withPresets(runtime);
+        await runtime.start();
+        runtime.turn({}, {});
+        await runtime.start();
+        const options = await previewOptions(runtime, { orchestrator_role_hint: 'Smart body' });
+        expect(options.previousPresetSection).toBeUndefined();
+        expect(options.presetSection).toBeUndefined();
+      });
+
+      it('passes the named preset for Megamind even from a Default parent, without warning', async () => {
+        writeFileSync(path.join(globalDirectory, 'smart.md'), prompt('Smart body'));
+        const runtime = setup([], true, 'megamind', pdirs());
+        withPresets(runtime);
+        await runtime.start();
+        runtime.activation.parentAgentState.setActive('default');
+        expect(await preview(runtime)).toEqual({ section: 'orchestrator_role_hint', body: 'Smart body' });
+        await choose(runtime, { kind: 'baseline' });
+        expect(await preview(runtime)).toBeUndefined();
+      });
+
+      it('omits protected, occupied and invalid targets silently but ignores a stale owned section', async () => {
+        writeFileSync(path.join(globalDirectory, 'smart.md'), prompt('Smart body'));
+        writeFileSync(path.join(globalDirectory, 'other.md'), prompt('Other', 'true', 'orchestrator_role'));
+        writeFileSync(path.join(globalDirectory, 'plain.md'), 'broken');
+        const runtime = setup([], true, 'megamind', pdirs());
+        withPresets(runtime);
+        await runtime.start();
+        const notices = runtime.notifications.length;
+        // Live turn applied the section; later switch leaves it stale in live options.
+        const live = runtime.turn().sections;
+        expect(await preview(runtime, live)).toEqual({ section: 'orchestrator_role_hint', body: 'Smart body' });
+        expect(await preview(runtime, { orchestrator_role_hint: 'third party' })).toBeUndefined();
+        await choose(runtime, { kind: 'named', name: 'other' });
+        expect(await preview(runtime)).toBeUndefined();
+        await choose(runtime, { kind: 'named', name: 'plain' });
+        expect(await preview(runtime)).toBeUndefined();
+        expect(runtime.notifications).toHaveLength(notices);
+        expect(live.orchestrator_role_hint).toBe('Smart body');
+      });
+    });
+
+    it('shows the named preset footer for either persona, with or without a file', async () => {
+      writeFileSync(path.join(globalDirectory, 'other.md'), prompt());
+      for (const persona of ['megamind', 'default'] as const) {
+        const runtime = setup([], true, persona, pdirs());
+        withPresets(runtime);
+        await runtime.start();
+        expect(runtime.statuses.get('multiverse-preset')).toBe('🧠 smart');
+        runtime.activation.parentAgentState.setActive(persona === 'megamind' ? 'default' : 'megamind');
+        expect(runtime.statuses.get('multiverse-preset')).toBe('🧠 smart');
+      }
+    });
+
+    it('shows CLI and restored selections at start and sanitizes the name', async () => {
+      const cli = setup([], true, 'megamind', { selector: 'other', ...pdirs() });
+      withPresets(cli);
+      await cli.start('startup');
+      expect(cli.statuses.get('multiverse-preset')).toBe('🧠 other');
+
+      const restored = setup(
+        [
+          {
+            type: 'custom',
+            id: 'r',
+            parentId: null,
+            timestamp: '',
+            customType: 'arsenal-multiverse-preset',
+            data: { version: 1, selection: { kind: 'named', name: 'other' } },
+          } as SessionEntry,
+        ],
+        true,
+        'default',
+      );
+      withPresets(restored);
+      await restored.start('resume');
+      expect(restored.statuses.get('multiverse-preset')).toBe('🧠 other');
+
+      const odd = setup([], true, 'megamind');
+      Object.assign(odd, {});
+      odd.setConfig(
+        Object.assign(MultiverseConfigSchema.parse({ enabled: true }), { presets: { 'a\nb\u001b[31m': {} }, defaultPreset: 'a\nb\u001b[31m' }),
+      );
+      await odd.start();
+      expect(odd.statuses.get('multiverse-preset')).toBe('🧠 a b [31m');
+    });
+
+    it('replaces on confirmed switch, ignores cancellation and persona changes, and preserves other keys', async () => {
+      const runtime = setup([], true, 'megamind', pdirs());
+      withPresets(runtime);
+      runtime.statuses.set('other-ext', 'keep');
+      await runtime.start();
+      runtime.setModalResult({ action: 'close' });
+      await runtime.command()?.handler('', runtime.ctx);
+      expect(runtime.statuses.get('multiverse-preset')).toBe('🧠 smart');
+      await choose(runtime, { kind: 'named', name: 'other' });
+      expect([...runtime.statuses.entries()].sort()).toEqual([
+        ['multiverse-preset', '🧠 other'],
+        ['other-ext', 'keep'],
+      ]);
+      runtime.setModalResult({ action: 'select', agent: 'default' });
+      await runtime.command()?.handler('', runtime.ctx);
+      expect(runtime.statuses.get('multiverse-preset')).toBe('🧠 other');
+      await choose(runtime, { kind: 'baseline' });
+      expect([...runtime.statuses.entries()]).toEqual([['other-ext', 'keep']]);
+    });
+
+    it('clears for a removed preset, children and disabled Multiverse', async () => {
+      const entries = [
+        {
+          type: 'custom',
+          id: 'r',
+          parentId: null,
+          timestamp: '',
+          customType: 'arsenal-multiverse-preset',
+          data: { version: 1, selection: { kind: 'named', name: 'gone' } },
+        } as SessionEntry,
+      ];
+      const removed = setup(entries, true, 'megamind');
+      withPresets(removed);
+      removed.statuses.set('other-ext', 'keep');
+      await removed.start('resume');
+      expect(removed.statuses.has('multiverse-preset')).toBe(false);
+      expect(removed.statuses.get('other-ext')).toBe('keep');
+
+      const child = setup([identity()]);
+      withPresets(child);
+      child.statuses.set('multiverse-preset', 'stale');
+      await child.start();
+      expect(child.statuses.has('multiverse-preset')).toBe(false);
+
+      const disabled = setup([], false);
+      withPresets(disabled, false);
+      disabled.statuses.set('multiverse-preset', 'stale');
+      await disabled.start();
+      expect(disabled.statuses.has('multiverse-preset')).toBe(false);
+    });
   });
 });

@@ -193,6 +193,35 @@ Each `spawn` call captures the active preset and the composed per-agent settings
 
 The picker shows configured intent, not a guarantee. It performs no authentication or availability probe. This applies to child rows; the parent action is different and is checked only when it runs: on confirmation, or once when a fresh parent session initializes from its CLI/configured preset without an explicit `--model`. At run time the effective configured child model is tried first and the parent model remains the fallback, so an unavailable or unauthenticated preset model falls back to the parent model — a preset does not add a retry of the underlying subagent model. Likewise the reasoning shown is the *requested* level; runtime clamps it to what the model actually chosen supports. Because fields are inherited individually, a partial override can produce a provider/model pair that does not exist; the parent fallback covers it.
 
+### Preset system prompts
+
+A named preset may add instructions to the Megamind parent prompt through an optional Markdown file named after it. The built-in `[default]` baseline never matches a file, even `default.md`.
+
+Locations, matched by exact, case-sensitive filename stem (`<preset-name>.md`) directly in the directory:
+
+- **global:** `<agent-dir>/extensions/pi-arsenal/system-prompts/`
+- **project:** `<cwd>/.pi/extensions/pi-arsenal/system-prompts/`, read only when the project is trusted.
+
+A matching trusted-project file shadows the global file, even if the project file is disabled or invalid; global is never a fallback, so a project can opt out. Untrusted projects are ignored. Absent directories and non-matching names are silent.
+
+Example `codex-megamind.md`:
+
+````markdown
+---
+section: orchestrator_role_hint
+enabled: true
+---
+Prefer small, verifiable delegations and review each child's result before continuing.
+````
+
+- Frontmatter is strict: `section` (string matching `^[a-z][a-z0-9_-]*$`) and `enabled` (a real boolean, not quoted) are both required, and no other keys are allowed. An enabled file needs a non-blank body; a disabled file may have an empty one and contributes nothing.
+- Files are scanned once per activation. After editing, adding or removing one, reload the extension (or reopen the session); there is no hot-reload.
+- Unreadable or invalid files are skipped with one warning per file and reason per activation; Megamind and other prompts keep working.
+
+### Footer
+
+While Multiverse is enabled, an interactive parent session shows `🧠 <preset-name>` in the footer for the effective named preset, in either persona and whether or not a prompt file exists. It uses its own status entry, so other extensions' statuses are untouched and Pi controls spacing between entries. It appears at session start (from configuration, CLI or a restored selection) and changes on a confirmed picker selection; previews and persona switches leave it unchanged. It is absent for the built-in `[default]`, a removed preset that fell back to baseline, child sessions, and when Multiverse is disabled.
+
 ## Durable children
 
 New and continued children are ordinary Pi JSONL sessions beneath `~/.arsenal/subagent_sessions/<cwd-key>/<parent-session-id>`. Each gets one `arsenal-subagent` identity entry. Derived `index.json` is only a lookup cache and can be rebuilt from JSONL headers and markers.
@@ -204,6 +233,8 @@ Continuation resolves the latest valid child reference from branch-scoped parent
 While enabled, a child prompt fully replaces the host prompt, appended files, CLI prompt additions, and Megamind content. At `session_start`, the registered subset of the definition's tools becomes active; undeclared tools are removed. Unknown tools produce a file-specific warning without disabling the agent. Duplicate tools and skills are silently deduplicated. Malformed YAML, missing required fields (`name`, `tools`, `skills`, `metadata`), and empty prompts still fail parsing.
 
 Availability is resolved at session start after arsenal config initialization. `before_agent_start` applies the registered child prompt or builds/appends Megamind's prompt from the in-memory roster and current config. On parent turns, it also captures the loaded skills for `spawn`; it does not reload files or mutate tools. Megamind roster entries contain names and authored metadata, not generated tool lists or child prompt bodies.
+
+A preset system prompt (see [Preset system prompts](#preset-system-prompts)) is distinct from the Megamind persona: it is additive, and only applies when the persona is Megamind, a named preset is selected and its file is enabled. It is added once as its declared custom section and recomputed each run, so it changes or disappears when the preset or persona changes. It never replaces the built-in `orchestrator_role` or other sections. A target naming a Pi core section, `orchestrator_role`, or a section supplied by another extension is left unchanged and the preset prompt is skipped with one warning. Default parents, children and disabled Multiverse never receive it.
 
 ### Skills
 

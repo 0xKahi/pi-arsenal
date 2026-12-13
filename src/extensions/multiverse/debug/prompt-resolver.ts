@@ -15,19 +15,62 @@ import { ChildRuntime, type ChildRuntimeFactories, type ChildThinkingLevel } fro
 
 export const MEGAMIND_DEBUG_LABEL = 'Megamind';
 
+export interface PresetPromptSection {
+  section: string;
+  body: string;
+}
+
 export interface MegamindPromptOptions {
   activeAgent: ParentAgent;
   liveParentPrompt?: string;
   hostSystemPrompt: string;
   megamindSection: string;
+  presetSection?: PresetPromptSection;
+  /** Stale owned block to strip from live text before composing. */
+  previousPresetSection?: PresetPromptSection;
+}
+
+const taggedBlock = ({ section, body }: PresetPromptSection): string => `<${section}>\n${body}\n</${section}>`;
+
+/** Remove only exact standalone occurrences of an owned tagged block. */
+function removeStandaloneBlock(text: string, block: string): string {
+  let result = text;
+  let from = 0;
+  for (;;) {
+    const index = result.indexOf(block, from);
+    if (index === -1) return result;
+    const end = index + block.length;
+    const startsClean = index === 0 || result.startsWith('\n\n', index - 2);
+    const endsClean = end === result.length || result[end] === '\n';
+    if (!startsClean || !endsClean) {
+      from = index + 1;
+      continue;
+    }
+    const before = index === 0 ? '' : result.slice(0, index - 2);
+    const after = result.slice(end).replace(/^\n+/, '');
+    result = before && after ? `${before}\n\n${after}` : before || after;
+    from = 0;
+  }
+}
+
+/** True when a section block starts on its own line and its closing tag ends a line. */
+function hasStandaloneSection(text: string, section: string): boolean {
+  return new RegExp(`^[ \\t]*<${section}>[\\s\\S]*?</${section}>[ \\t]*$`, 'm').test(text);
 }
 
 export function resolveMegamindPrompt(options: MegamindPromptOptions): string {
-  const { liveParentPrompt, hostSystemPrompt, megamindSection } = options;
-  const base = liveParentPrompt?.trim() || hostSystemPrompt;
-  if (base.includes('<orchestrator_role>') && base.includes('</orchestrator_role>')) return base;
-  const section = `<orchestrator_role>\n${megamindSection}\n</orchestrator_role>`;
-  return base.trim() ? `${base}\n\n${section}` : section;
+  const { liveParentPrompt, hostSystemPrompt, megamindSection, presetSection, previousPresetSection } = options;
+  let base = liveParentPrompt?.trim() || hostSystemPrompt;
+  if (previousPresetSection) base = removeStandaloneBlock(base, taggedBlock(previousPresetSection));
+  const append = (text: string, section: string) => (text.trim() ? `${text}\n\n${section}` : section);
+  let result = base;
+  if (!(base.includes('<orchestrator_role>') && base.includes('</orchestrator_role>'))) {
+    result = append(base, `<orchestrator_role>\n${megamindSection}\n</orchestrator_role>`);
+  }
+  if (presetSection && !hasStandaloneSection(result, presetSection.section)) {
+    result = append(result, taggedBlock(presetSection));
+  }
+  return result;
 }
 
 export interface SubagentPromptOptions extends ChildRuntimeFactories {

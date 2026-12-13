@@ -6,6 +6,7 @@ import { emitSetAgentNameEvent } from '../../utils/emit-set-agentName-event.util
 import { PathUtil } from '../../utils/path.util.ts';
 import { PiToolManager } from '../../utils/pi-tool-manager.util.ts';
 import { isFreshSession, recordPresetSelection, restorePresetSelection } from './agents/preset-selection.ts';
+import { PresetPromptCache } from './agents/preset-system-prompts.ts';
 import { renderSubagentPrompt, validatePromptTags } from './agents/prompt-tags.ts';
 import { SessionRoleState } from './agents/session-role-state.ts';
 import type { SubagentDefinition } from './agents/subagent-definition.ts';
@@ -28,6 +29,20 @@ import { createSpawnTool, SPAWN_TOOL_NAME, SpawnLiveRegistry } from './tools/spa
 import { formatError } from './ui/index.ts';
 
 const CODEMODE_TOOL_NAME = 'codemode';
+const PRESET_STATUS_KEY = 'multiverse-preset';
+/** Pi's built-in prompt section names; a preset prompt may never target them. */
+const CORE_PROMPT_SECTIONS: ReadonlySet<string> = new Set([
+  'preamble',
+  'tools',
+  'rules',
+  'docs',
+  'addendum',
+  'project_context',
+  'skills',
+  'model',
+  'cwd',
+]);
+const RESERVED_PROMPT_SECTIONS: ReadonlySet<string> = new Set(['orchestrator_role']);
 
 export interface MultiverseDependencies {
   config: ConfigProvider;
@@ -40,6 +55,8 @@ export interface MultiverseDependencies {
   definitionsDirectory?: string;
   projectAgentsDirectory?: string;
   globalAgentsDirectory?: string;
+  projectSystemPromptsDirectory?: string;
+  globalSystemPromptsDirectory?: string;
   repository?: ChildSessionRepository;
   spawnRun?: typeof runSpawn;
 }
@@ -56,6 +73,8 @@ interface MultiverseRuntime {
   modelResolver: SubAgentModelResolver;
   parentSkills: ReadonlyMap<string, Skill>;
   registeredSubAgentSession?: SubagentDefinition;
+  /** Set at activation; refreshed only by reloading the extension. */
+  presetPrompts?: PresetPromptCache;
 }
 
 export function registerMultiverse(pi: ExtensionAPI, dependencies: MultiverseDependencies): MultiverseActivation {
@@ -72,7 +91,13 @@ export function registerMultiverse(pi: ExtensionAPI, dependencies: MultiverseDep
   const modelResolver = new SubAgentModelResolver(dependencies.config.getMultiverse());
   // Discovery and registration are deferred to activation so the project agents directory and trust
   // status can resolve against the session's working directory, which does not exist at factory load.
-  const runtime: MultiverseRuntime = { roleState, parentAgentState, subAgents, modelResolver, parentSkills: new Map() };
+  const runtime: MultiverseRuntime = {
+    roleState,
+    parentAgentState,
+    subAgents,
+    modelResolver,
+    parentSkills: new Map(),
+  };
 
   const liveSpawnRows = new SpawnLiveRegistry();
   pi.registerTool(
@@ -139,6 +164,7 @@ export function registerMultiverse(pi: ExtensionAPI, dependencies: MultiverseDep
     if (!settings.enabled) {
       modelResolver.reset(settings);
       PiToolManager.removeActive(pi, [SPAWN_TOOL_NAME]);
+      ctx.ui.setStatus?.(PRESET_STATUS_KEY, undefined);
       return;
     }
     startSession ??= activateMultiverse(pi, dependencies, runtime, ctx);
@@ -175,6 +201,15 @@ function activateMultiverse(
   const definitionErrors = [...discovered.errors, ...subAgents.register(discovered.paths).map(failure => failure.message)];
   subAgents.resolveAvailability(config);
   for (const error of definitionErrors) initialCtx.ui.notify(`pi-arsenal: ${error}`, 'error');
+  runtime.presetPrompts = PresetPromptCache.load({
+    presetNames: Object.keys(config.presets ?? {}),
+    projectDirectory: trusted
+      ? (dependencies.projectSystemPromptsDirectory ?? PathUtil.getSystemPromptsDirectory({ type: 'project', cwd: initialCtx.cwd }))
+      : undefined,
+    globalDirectory: dependencies.globalSystemPromptsDirectory ?? PathUtil.getSystemPromptsDirectory({ type: 'global' }),
+    // Delayed collision warnings must reach the current session, not the one that activated.
+    warn: message => latestCtx.ui.notify(`pi-arsenal: ${message}`, 'warning'),
+  });
   const roster = subAgents.availableSubAgents;
   const tools = new Set(pi.getAllTools().map(tool => tool.name));
   tools.add(CODEMODE_TOOL_NAME);
@@ -234,8 +269,25 @@ function activateMultiverse(
     recordPresetSelection(selection, (customType, data) => pi.appendEntry(customType, data));
   };
 
+  /** Show the normalized named selection for enabled parent sessions; clear it otherwise. */
+  const refreshPresetStatus = (ctx: ExtensionContext): void => {
+    const selection = runtime.modelResolver.currentSelection();
+    const enabled = dependencies.config.getMultiverse().enabled;
+    if (!enabled || roleState.get().kind !== 'parent' || selection.kind !== 'named') {
+      ctx.ui.setStatus?.(PRESET_STATUS_KEY, undefined);
+      return;
+    }
+    const name = selection.name
+      .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    ctx.ui.setStatus?.(PRESET_STATUS_KEY, name ? `🧠 ${name}` : undefined);
+  };
+
   const startSession = async (reason: string | undefined, ctx: ExtensionContext): Promise<void> => {
     latestCtx = ctx;
+    // Clean our entry from the sections we mutated before ownership is dropped.
+    releasePresetSection();
     runtime.registeredSubAgentSession = undefined;
     const settings = dependencies.config.getMultiverse();
     const entries = ctx.sessionManager.getEntries();
@@ -247,7 +299,11 @@ function activateMultiverse(
         const registered = subAgents.getSubAgent(role.identity.agent);
         if (registered?.enabled) {
           runtime.registeredSubAgentSession = registered.agent;
-          emitSetAgentNameEvent(pi, { name: registered.agent.name, color: registered.agent.color, delay: 10 }); //delay as not to conflict with pi-qol own session_start event
+          emitSetAgentNameEvent(pi, {
+            name: registered.agent.name,
+            color: registered.agent.color,
+            delay: 10,
+          }); //delay as not to conflict with pi-qol own session_start event
         } else {
           childError = `Subagent "${role.identity.agent}" is ${registered ? 'disabled' : 'not registered'}.`;
         }
@@ -255,6 +311,7 @@ function activateMultiverse(
       PiToolManager.overrideActive(pi, runtime.registeredSubAgentSession?.tools ?? []);
       if (childError) ctx.ui.notify(`pi-arsenal: ${childError}`, 'error');
       runtime.modelResolver.reset(settings);
+      refreshPresetStatus(ctx);
       return;
     }
     const preferred = parentAgentState.restore(entries, settings.defaultAgent);
@@ -264,7 +321,11 @@ function activateMultiverse(
     if (active === 'megamind') PiToolManager.addActive(pi, [SPAWN_TOOL_NAME]);
     else PiToolManager.removeActive(pi, [SPAWN_TOOL_NAME]);
     if (!roster.length) ctx.ui.notify('pi-arsenal: No enabled valid Multiverse subagent is available; using Default.', 'warning');
-    emitSetAgentNameEvent(pi, { name: active, color: active === 'megamind' ? AGENT_COLORS.megamind : undefined, delay: 10 }); //delay as not to conflict with pi-qol own session_start event
+    emitSetAgentNameEvent(pi, {
+      name: active,
+      color: active === 'megamind' ? AGENT_COLORS.megamind : undefined,
+      delay: 10,
+    }); //delay as not to conflict with pi-qol own session_start event
     const restored = restorePresetSelection(entries);
     runtime.modelResolver.reset(settings, restored);
     if (!restored && isFreshSession(reason, entries)) {
@@ -286,6 +347,66 @@ function activateMultiverse(
       }
       recordSelection(selection);
     }
+    refreshPresetStatus(ctx);
+  };
+
+  // Pi keeps the base prompt options across runs, so remember what this hook added and remove it first.
+  let appliedPresetSection: { sections: Record<string, string>; name: string; body: string } | undefined;
+  /** Remove only the entry this hook added, leaving a foreign section of the same name untouched. */
+  const releasePresetSection = (): void => {
+    const owned = appliedPresetSection;
+    appliedPresetSection = undefined;
+    if (owned && owned.sections[owned.name] === owned.body) delete owned.sections[owned.name];
+  };
+  /** Shared eligibility and collision checks; `warn` is omitted for read-only previews. */
+  const resolvePresetContribution = (sections: Readonly<Record<string, string>>, warn: boolean): { section: string; body: string } | undefined => {
+    const selection = runtime.modelResolver.currentSelection();
+    if (!dependencies.config.getMultiverse().enabled || selection.kind !== 'named') return undefined;
+    const prompt = runtime.presetPrompts?.get(selection.name);
+    if (!prompt) return undefined;
+    const reason = CORE_PROMPT_SECTIONS.has(prompt.section)
+      ? 'core'
+      : RESERVED_PROMPT_SECTIONS.has(prompt.section)
+        ? 'reserved'
+        : Object.hasOwn(sections, prompt.section)
+          ? 'occupied'
+          : undefined;
+    if (reason) {
+      if (warn)
+        runtime.presetPrompts?.warnOnce(
+          prompt.filePath,
+          reason,
+          `${prompt.filePath}: section "${prompt.section}" is ${reason}; preset system prompt skipped.`,
+        );
+      return undefined;
+    }
+    return { section: prompt.section, body: prompt.body };
+  };
+
+  const applyPresetPrompt = (sections: Record<string, string>, eligible: boolean): void => {
+    releasePresetSection();
+    if (!eligible) return;
+    const contribution = resolvePresetContribution(sections, true);
+    if (!contribution) return;
+    sections[contribution.section] = contribution.body;
+    appliedPresetSection = { sections, name: contribution.section, body: contribution.body };
+  };
+
+  /** Debug preview: always Megamind, never mutates live state or warns. */
+  const previewPresetSections = (ctx: ExtensionContext) => {
+    if (roleState.get().kind !== 'parent') return {};
+    const previewCtx = ctx as ExtensionContext & {
+      getSystemPromptOptions?: () => { sections?: Record<string, string> };
+    };
+    const live = previewCtx.getSystemPromptOptions?.()?.sections;
+    const sections = { ...live };
+    // Pi clones base sections for each turn. A matching key in a different base belongs to the host.
+    const owned = appliedPresetSection;
+    if (owned && owned.sections === live && sections[owned.name] === owned.body) delete sections[owned.name];
+    return {
+      presetSection: resolvePresetContribution(sections, false),
+      previousPresetSection: owned && !Object.hasOwn(sections, owned.name) ? { section: owned.name, body: owned.body } : undefined,
+    };
   };
 
   pi.on('before_agent_start', event => {
@@ -295,6 +416,7 @@ function activateMultiverse(
       event.systemPromptOptions.appendSystemPrompt = '';
       event.systemPromptOptions.contextFiles = [];
       delete event.systemPromptOptions.sections.orchestrator_role;
+      releasePresetSection();
       if (MULTIVERSE_DEBUG) {
         DebugLoggerUtil.logToMarkdown(runtime.registeredSubAgentSession.name, {
           header: 'System Prompt',
@@ -314,14 +436,20 @@ function activateMultiverse(
     // section, and lets us delete it again when the parent returns to Default.
     if (roleState.get().kind !== 'parent' || parentAgentState.getActive() !== 'megamind') {
       delete event.systemPromptOptions.sections.orchestrator_role;
+      applyPresetPrompt(event.systemPromptOptions.sections, false);
       return;
     }
 
     const config = dependencies.config.getMultiverse();
     const megamindPrompt = buildMegamindPrompt(subAgents.availableSubAgents, config.maxConcurrency);
     event.systemPromptOptions.sections.orchestrator_role = megamindPrompt;
+    applyPresetPrompt(event.systemPromptOptions.sections, true);
 
-    if (MULTIVERSE_DEBUG) DebugLoggerUtil.logToMarkdown(parentAgentState.getActive(), { header: 'System Prompt', contents: [event.systemPrompt] });
+    if (MULTIVERSE_DEBUG)
+      DebugLoggerUtil.logToMarkdown(parentAgentState.getActive(), {
+        header: 'System Prompt',
+        contents: [event.systemPrompt],
+      });
   });
 
   const selectParentAgent = (agent: ParentAgent): void => {
@@ -329,7 +457,10 @@ function activateMultiverse(
     parentAgentState.setActive(agent);
     if (agent === 'megamind') PiToolManager.addActive(pi, [SPAWN_TOOL_NAME]);
     else PiToolManager.removeActive(pi, [SPAWN_TOOL_NAME]);
-    emitSetAgentNameEvent(pi, { name: agent, color: agent === 'megamind' ? AGENT_COLORS.megamind : undefined });
+    emitSetAgentNameEvent(pi, {
+      name: agent,
+      color: agent === 'megamind' ? AGENT_COLORS.megamind : undefined,
+    });
   };
 
   const openModal = async (ctx: ExtensionContext): Promise<void> => {
@@ -352,7 +483,10 @@ function activateMultiverse(
         selection: resolver.currentSelection(),
         options: selections.map(selection => ({
           selection,
-          agents: agentNames.map(name => ({ name, model: resolver.resolveModel(name, selection) })),
+          agents: agentNames.map(name => ({
+            name,
+            model: resolver.resolveModel(name, selection),
+          })),
           parentOverride: resolver.presetOverride('megamind', selection),
         })),
         parentModel: ctx.model ? { provider: ctx.model.provider, id: ctx.model.id } : undefined,
@@ -379,6 +513,7 @@ function activateMultiverse(
           resolvePrompt: createPromptResolver({
             activeAgent: parentAgentState.getActive(),
             hostSystemPrompt: ctx.getSystemPrompt?.() ?? '',
+            ...previewPresetSections(ctx),
             megamindSection: buildMegamindPrompt(subAgents.availableSubAgents, settings.maxConcurrency),
             definitions: subAgents.availableSubAgents,
             cwd: ctx.cwd,
@@ -389,7 +524,11 @@ function activateMultiverse(
             resolveModelForAgent: async agent => {
               const configured = runtime.modelResolver.resolveModel(agent, runtime.modelResolver.currentSelection());
               const resolution = ctx.modelRegistry
-                ? await ChildRuntime.resolveModel({ configured, parentModel: ctx.model, registry: ctx.modelRegistry })
+                ? await ChildRuntime.resolveModel({
+                    configured,
+                    parentModel: ctx.model,
+                    registry: ctx.modelRegistry,
+                  })
                 : undefined;
               const model = resolution?.success ? resolution.model : ctx.model;
               return {
@@ -415,6 +554,7 @@ function activateMultiverse(
       if (!(await applyParentAction(ctx, runtime.modelResolver.presetOverride('megamind', result.selection)))) return;
       runtime.modelResolver.select(result.selection);
       recordSelection(result.selection);
+      refreshPresetStatus(ctx);
     }
   };
 

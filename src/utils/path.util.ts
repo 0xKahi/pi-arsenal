@@ -65,6 +65,12 @@ export class PathUtil {
     }
   }
 
+  static getSystemPromptsDirectory(input: FindConfigInput): string {
+    return input.type === 'global'
+      ? path.join(getAgentDir(), 'extensions', EXTENSION_ID, 'system-prompts')
+      : path.join(input.cwd, '.pi', 'extensions', EXTENSION_ID, 'system-prompts');
+  }
+
   static findArsenalConfig(input: FindArsenalConfigInput): FileSearchResult {
     switch (input.type) {
       case 'global': {

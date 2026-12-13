@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createSyntheticSourceInfo, createAgentSession, createCodemodeExtension, DefaultResourceLoader, type ExtensionAPI, type SessionEntry, SessionManager } from '@earendil-works/pi-coding-agent';
@@ -26,6 +26,8 @@ import { type FakeModelServer, type RecordedRequest, startFakeModelServer } from
 const HOST_BASE_MARKER = 'You are a coding assistant running inside pi';
 const MEGAMIND_MARKER = 'You are a workflow manager for coding work.';
 const CHILD_PROMPT = 'CHILD PROMPT INTEGRATION MARKER';
+const ALPHA_PROMPT = 'ALPHA PRESET PROMPT MARKER';
+const BETA_PROMPT = 'BETA PRESET PROMPT MARKER';
 
 const occurrences = (haystack: string, needle: string) => haystack.split(needle).length - 1;
 
@@ -41,6 +43,8 @@ describe('Multiverse system prompt against a real provider request', () => {
   let cwd: string;
   let config: ReturnType<typeof MultiverseConfigSchema.parse>;
   let live: AgentSessionHandle[];
+  let previousAgentDir: string | undefined;
+  let baseConfig: ReturnType<typeof MultiverseConfigSchema.parse>;
 
   const definitionSource = (prompt: string, tools = '[read]') =>
     `---\nname: explorer\ntools: ${tools}\nskills: []\nmetadata: ["Lane: explorer"]\n---\n${prompt}`;
@@ -117,8 +121,7 @@ describe('Multiverse system prompt against a real provider request', () => {
     entries.flatMap(entry => (entry.type === 'message' && entry.message.role === 'system' ? [entry.message.sections ?? {}] : []));
 
   /** Section patches on the active branch, in order (one per system message). */
-  const activeBranchSectionPatches = (session: AgentSessionHandle): SectionPatch[] =>
-    sectionPatches(session.sessionManager.getBranch());
+  const activeBranchSectionPatches = (session: AgentSessionHandle): SectionPatch[] => sectionPatches(session.sessionManager.getBranch());
 
   /** Section patches across every branch, including discarded ones, for branch-discard assertions. */
   const allSectionPatches = (session: AgentSessionHandle): SectionPatch[] => sectionPatches(session.sessionManager.getEntries());
@@ -148,9 +151,23 @@ describe('Multiverse system prompt against a real provider request', () => {
     cwd = mkdtempSync(path.join(tmpdir(), 'arsenal-sdk-cwd-'));
     writeFileSync(path.join(definitionsDirectory, 'explorer.md'), definitionSource(CHILD_PROMPT));
     config = MultiverseConfigSchema.parse({ enabled: true, defaultAgent: 'megamind' });
+    baseConfig = config;
+    // Preset prompt files live at the real global location: <agentDir>/extensions/pi-arsenal/system-prompts.
+    previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+    process.env.PI_CODING_AGENT_DIR = server.agentDir;
+    const promptsDirectory = path.join(server.agentDir, 'extensions', 'pi-arsenal', 'system-prompts');
+    mkdirSync(promptsDirectory, { recursive: true });
+    for (const [name, body] of [
+      ['alpha', ALPHA_PROMPT],
+      ['beta', BETA_PROMPT],
+    ] as const) {
+      writeFileSync(path.join(promptsDirectory, `${name}.md`), `---\nsection: orchestrator_role_hint\nenabled: true\n---\n${body}\n`);
+    }
   });
 
   afterAll(async () => {
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
     await server.close();
     for (const directory of [definitionsDirectory, isolatedAgentsDirectory, sessionDirectory, root, cwd, server.agentDir]) {
       rmSync(directory, { recursive: true, force: true });
@@ -160,6 +177,7 @@ describe('Multiverse system prompt against a real provider request', () => {
   beforeEach(() => {
     server.requests.length = 0;
     live = [];
+    config = baseConfig;
   });
 
   afterEach(async () => {
@@ -265,9 +283,7 @@ describe('Multiverse system prompt against a real provider request', () => {
     await session.prompt('root parent message');
     await session.prompt('second parent message');
 
-    const firstUser = session.sessionManager
-      .getEntries()
-      .find(entry => entry.type === 'message' && entry.message.role === 'user');
+    const firstUser = session.sessionManager.getEntries().find(entry => entry.type === 'message' && entry.message.role === 'user');
     if (!firstUser) throw new Error('No user entry was persisted to branch from.');
 
     // Record a Default removal on the later branch and confirm it is effective there.
@@ -290,6 +306,109 @@ describe('Multiverse system prompt against a real provider request', () => {
     expect(effectiveSections(session).orchestrator_role).toContain(MEGAMIND_MARKER);
     expect(megamindDeclarations(session)).toBe(1);
     expect(occurrences(providerInstructions(lastRequest()), MEGAMIND_MARKER)).toBe(1);
+  });
+
+  describe('preset prompt files', () => {
+    const usePresets = (defaultPreset: string) => {
+      config = MultiverseConfigSchema.parse({
+        enabled: true,
+        defaultAgent: 'megamind',
+        defaultPreset,
+        presets: { alpha: {}, beta: {}, plain: {} },
+      });
+    };
+
+    /** Confirm a picker selection through the real `/multiverse` command. */
+    const selectPreset = async (session: AgentSessionHandle, selection: { kind: 'baseline' } | { kind: 'named'; name: string }) => {
+      modalResult = { action: 'select-preset', selection };
+      await session.prompt('/multiverse');
+    };
+    let modalResult: unknown;
+
+    const openWithModal = async (manager: SessionManager) => {
+      const uiContext = new Proxy({} as Record<string, unknown>, {
+        get: (_target, key) => (key === 'custom' ? async () => modalResult : () => undefined),
+      });
+      const activations: MultiverseActivation[] = [];
+      const loader = new DefaultResourceLoader({
+        cwd,
+        agentDir: server.agentDir,
+        noSkills: true,
+        noPromptTemplates: true,
+        noThemes: true,
+        noContextFiles: true,
+        extensionFactories: [factory(activations)],
+      });
+      await loader.reload();
+      const { session } = await createAgentSession({
+        cwd,
+        agentDir: server.agentDir,
+        resourceLoader: loader,
+        sessionManager: manager,
+        model: server.model,
+        thinkingLevel: 'off',
+      });
+      await session.bindExtensions({ mode: 'tui', uiContext: uiContext as never });
+      live.push(session);
+      const activation = activations[0];
+      if (!activation) throw new Error('Multiverse extension factory did not register an activation.');
+      return { session, activation };
+    };
+
+    const turn = async (session: AgentSessionHandle, message: string): Promise<string> => {
+      server.script({ text: `reply to ${message}` });
+      await session.prompt(message);
+      return providerInstructions(lastRequest());
+    };
+
+    it('includes the matching preset body once on every turn and keeps the built-in role', async () => {
+      usePresets('alpha');
+      const { session } = await openSession(SessionManager.create(cwd, sessionDirectory));
+      for (const message of ['one', 'two', 'three']) {
+        const instructions = await turn(session, message);
+        expect(occurrences(instructions, ALPHA_PROMPT)).toBe(1);
+        expect(occurrences(instructions, MEGAMIND_MARKER)).toBe(1);
+        expect(instructions).toContain(HOST_BASE_MARKER);
+      }
+    });
+
+    it('swaps, then drops, the preset body across preset switches including presets without files', async () => {
+      usePresets('alpha');
+      const { session } = await openWithModal(SessionManager.create(cwd, sessionDirectory));
+      expect(occurrences(await turn(session, 'one'), ALPHA_PROMPT)).toBe(1);
+
+      await selectPreset(session, { kind: 'named', name: 'beta' });
+      let instructions = await turn(session, 'two');
+      expect(occurrences(instructions, BETA_PROMPT)).toBe(1);
+      expect(occurrences(instructions, ALPHA_PROMPT)).toBe(0);
+
+      await selectPreset(session, { kind: 'named', name: 'plain' });
+      instructions = await turn(session, 'three');
+      expect(occurrences(instructions, BETA_PROMPT) + occurrences(instructions, ALPHA_PROMPT)).toBe(0);
+      expect(occurrences(instructions, MEGAMIND_MARKER)).toBe(1);
+
+      await selectPreset(session, { kind: 'named', name: 'alpha' });
+      expect(occurrences(await turn(session, 'four'), ALPHA_PROMPT)).toBe(1);
+
+      await selectPreset(session, { kind: 'baseline' });
+      instructions = await turn(session, 'five');
+      expect(occurrences(instructions, ALPHA_PROMPT)).toBe(0);
+      expect(occurrences(instructions, MEGAMIND_MARKER)).toBe(1);
+    });
+
+    it('removes the preset body on the Default persona and restores it when Megamind returns', async () => {
+      usePresets('alpha');
+      const { session, activation } = await openSession(SessionManager.create(cwd, sessionDirectory));
+      expect(occurrences(await turn(session, 'one'), ALPHA_PROMPT)).toBe(1);
+
+      activation.parentAgentState.setActive('default');
+      const instructions = await turn(session, 'two');
+      expect(occurrences(instructions, ALPHA_PROMPT)).toBe(0);
+      expect(occurrences(instructions, MEGAMIND_MARKER)).toBe(0);
+
+      activation.parentAgentState.setActive('megamind');
+      expect(occurrences(await turn(session, 'three'), ALPHA_PROMPT)).toBe(1);
+    });
   });
 
   it('fully replaces the host prompt with the registered child prompt', async () => {
