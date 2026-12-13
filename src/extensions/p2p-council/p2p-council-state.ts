@@ -118,6 +118,7 @@ export class P2pCouncilState {
       selfName,
       () => this.host.roster.identities.keys(),
       session => hostSession() === session,
+      () => deps.getConfig?.().councilLayout,
     );
     const hostIdentity = (name: string) => (name === this.selfName ? this.selfIdentity() : this.host.roster.identities.get(name));
 

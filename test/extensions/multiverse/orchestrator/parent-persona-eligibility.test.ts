@@ -34,7 +34,13 @@ const setup = (enabled: boolean, enabledRoster = true) => {
     events: { emit: (_name: string, payload: { agentName: string }) => agentNameEvents.push(payload.agentName), on: () => {} },
   } as unknown as ExtensionAPI;
   const config: ConfigProvider = {
-    getP2pCouncil: () => ({ enabled: false, layout: 'inline', externalHarnesses: [], variants: { pi: {}, claude: {}, gemini: {} } }),
+    getP2pCouncil: () => ({
+      enabled: false,
+      layout: 'inline',
+      councilLayout: { layout: 'default', float: { width: 0.7, height: 0.7, layout: 'vertical' } },
+      externalHarnesses: [],
+      variants: { pi: {}, claude: {}, gemini: {} },
+    }),
     getTmuxPopup: () => ({ enabled: false, width: 50, height: 50, fileCommand: 'nvim' }),
     getMultiverse: () =>
       MultiverseConfigSchema.parse({

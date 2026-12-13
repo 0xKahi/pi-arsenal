@@ -31,6 +31,10 @@ Set `p2p_council` in [global or trusted-project configuration](../README.md#conf
   "p2p_council": {
     "enabled": true,
     "layout": "inline",
+    "councilLayout": {
+      "layout": "float",
+      "float": { "width": 0.7, "height": 0.7, "layout": "vertical" }
+    },
     "externalHarnesses": ["claude", "gemini"],
     "variants": {
       "pi": {
@@ -50,12 +54,17 @@ Set `p2p_council` in [global or trusted-project configuration](../README.md#conf
 ```
 
 - `enabled` defaults to `false`. Enable it in each Pi session that should use the council.
-- `layout` is `"inline"` (default) or `"overlay"`.
+- `layout` is `"inline"` (default) or `"overlay"` and controls the modal presentation only.
+- `councilLayout.layout` is `"default"` (default) or `"float"` and controls spawned member panes.
+- `councilLayout.float.width` / `councilLayout.float.height` are fractional window dimensions in `(0, 1]`, each defaulting to `0.7`.
+- `councilLayout.float.layout` is `"vertical"` (default) or `"horizontal"`, using tmux-style directions: `"vertical"` splits right and `"horizontal"` splits below.
 - `externalHarnesses` defaults to `[]`. Include `"claude"` to allow Claude Code, `"gemini"` to allow Gemini, or both. Pi is always allowed when the feature is enabled.
 - `variants.pi` maps names to Pi variants. Each needs non-empty `provider` and `modelId` strings. Optional `reasoning` is `off`, `minimal`, `low`, `medium`, `high`, or `xhigh`. Optional `multiversePreset` is a nonblank string resolved in the member's working directory, not checked against the host's presets. In the example, `reviewer` selects the member-local `review-team` lineup, `baseline` explicitly selects the baseline lineup with literal `default`, and `inherited` omits the selector and follows the member's configured `defaultPreset`. The built-in council `default` also omits the selector. A trusted-project replacement that omits `multiversePreset` does not inherit the global selector. **Setup** displays configured selectors separately as `multiversePreset: <value>`; omitted selectors have no such label.
 - `variants.claude` maps names to Claude variants. `model` is an optional non-empty string; `effort` is optional and accepts `low`, `medium`, `high`, `xhigh`, or `max`.
 - `variants.gemini` maps names to Gemini variants. `variants.gemini.<name>.model` is an optional model ID from `agy models`; `effort` is optional and accepts `"low"`, `"medium"`, `"high"`, `"xhigh"`, or `"max"`.
 - All three variant maps default to `{}`. The built-in `default` variant launches a harness without model or reasoning overrides. For Gemini, the council reads the top-level `model` (and `effort` if present) from `~/.gemini/antigravity-cli/settings.json` for the default display in **Setup**. It uses the configured default model for roster metadata when a variant omits `model`. These defaults are not passed as launch flags.
+
+In Rex with `councilLayout.layout: "float"`, the first spawned member opens in a centered floating layer without stealing focus. Subsequent members split inside that same layer using `councilLayout.float.layout`. On `tmux`, `"float"` falls back to the `"default"` tiled layout.
 
 The trusted-project config overrides only the council fields it specifies. It replaces the `externalHarnesses` array when supplied (use `[]` to turn off external harnesses). Variant maps merge separately by harness and variant name: a project can add a Pi variant without affecting global Claude variants, and a same-name project variant replaces the entire global entry for that harness rather than merging individual fields.
 
@@ -112,7 +121,7 @@ Call `p2p_ls` with no arguments. The Pi tool output includes `Your Role`, `Allow
 
 `p2p_council({ action, members })` is active only when the feature is enabled, Pi is connected, and the terminal is `rex` (detected via `$REX_BLOCK`) or `tmux` (detected via `$TMUX`). Pass `"add"` or `"kick"` as `action` and a `members` array of 1–20 entries. The host handles each batch and reports per-member outcomes, so one member's failure does not undo successful operations for others.
 
-- `action: "add"` takes `members: [{ name, harness?, role?, cwd?, variant? }]`. `harness` defaults to `"pi"` and can also be `"claude"` or `"gemini"` when enabled. `cwd` defaults to the caller's working directory and `variant` to `"default"`. The first spawned pane opens to the right of the caller. Later panes open below the most recently spawned pane that is still live in that multiplexer. If no spawned pane is live, the next one opens to the right of the caller again. For Pi, success means the new session has registered with the council.
+- `action: "add"` takes `members: [{ name, harness?, role?, cwd?, variant? }]`. `harness` defaults to `"pi"` and can also be `"claude"` or `"gemini"` when enabled. `cwd` defaults to the caller's working directory and `variant` to `"default"`. With the `"default"` tiled layout (also the fallback for `"float"` on tmux), the first spawned pane opens to the right of the caller. Later panes open below the most recently spawned pane that is still live in that multiplexer. If no spawned pane is live, the next one opens to the right of the caller again. In Rex with `"float"`, members instead open in the shared centered floating layer described under [Configuration](#configuration). For Pi, success means the new session has registered with the council.
 - `action: "kick"` takes `members: [{ name }]`, using assigned roster names. Kicking closes the target pane and removes the member. Only ancestors in the target's spawn lineage have permission (`can_kick: true` in `p2p_ls`). A grandparent can kick a grandchild even if the intermediate member leaves; a child cannot kick a parent, and manually joined members without spawn lineage cannot be kicked.
 
 ### External Claude harness

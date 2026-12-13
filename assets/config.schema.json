@@ -55,6 +55,14 @@
       "default": {
         "enabled": false,
         "layout": "inline",
+        "councilLayout": {
+          "layout": "default",
+          "float": {
+            "width": 0.7,
+            "height": 0.7,
+            "layout": "vertical"
+          }
+        },
         "externalHarnesses": [],
         "variants": {
           "pi": {},
@@ -75,6 +83,57 @@
             "inline",
             "overlay"
           ]
+        },
+        "councilLayout": {
+          "default": {
+            "layout": "default",
+            "float": {
+              "width": 0.7,
+              "height": 0.7,
+              "layout": "vertical"
+            }
+          },
+          "type": "object",
+          "properties": {
+            "layout": {
+              "default": "default",
+              "type": "string",
+              "enum": [
+                "default",
+                "float"
+              ]
+            },
+            "float": {
+              "default": {
+                "width": 0.7,
+                "height": 0.7,
+                "layout": "vertical"
+              },
+              "type": "object",
+              "properties": {
+                "width": {
+                  "default": 0.7,
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 1
+                },
+                "height": {
+                  "default": 0.7,
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 1
+                },
+                "layout": {
+                  "default": "vertical",
+                  "type": "string",
+                  "enum": [
+                    "vertical",
+                    "horizontal"
+                  ]
+                }
+              }
+            }
+          }
         },
         "externalHarnesses": {
           "default": [],

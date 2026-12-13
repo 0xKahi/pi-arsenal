@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
+import type { P2pCouncilLayoutConfig } from '../../schemas/p2p-council.config.schema.ts';
 import { MUX_COMMAND_TIMEOUT_MS, MUX_INLINE_MAX_CHARS } from './constants.ts';
 
 export type MuxType = 'rex' | 'tmux';
@@ -17,14 +18,16 @@ type MuxCommandRunner = (command: MuxType, args: string[]) => Promise<{ stdout: 
 
 type SplitDirection = 'right' | 'below';
 
-interface SplitPaneOptions {
+export type SpawnTarget =
+  | { mode?: 'split'; targetPaneId: string; direction: SplitDirection }
+  | { mode: 'float'; callerPaneId: string; bounds: [number, number, number, number] };
+
+type SplitPaneOptions = SpawnTarget & {
   mux: MuxType;
-  targetPaneId: string;
-  direction: SplitDirection;
   cwd?: string;
   command: string[];
   env?: Record<string, string>;
-}
+};
 
 interface SendTextOptions extends DetectedMux {
   text: string;
@@ -50,12 +53,59 @@ export function detectTerminalMux(env: Record<string, string | undefined> = proc
 export class TerminalMux {
   constructor(private readonly run: MuxCommandRunner = runCommand) {}
 
-  computeSplitTarget(opts: { callerPaneId: string; liveSpawnedPaneIds: string[] }): { targetPaneId: string; direction: SplitDirection } {
+  computeSplitTarget(opts: {
+    callerPaneId: string;
+    liveSpawnedPaneIds: string[];
+    mux?: MuxType;
+    councilLayout?: P2pCouncilLayoutConfig;
+  }): SpawnTarget {
     const lastPaneId = opts.liveSpawnedPaneIds.at(-1);
+    if (opts.mux === 'rex' && opts.councilLayout?.layout === 'float') {
+      if (lastPaneId === undefined) {
+        const { width, height } = opts.councilLayout.float;
+        const centerOffset = (size: number) => Math.max(0, Math.min(1 - size, Math.round(((1 - size) / 2) * 1e6) / 1e6));
+        return { mode: 'float', callerPaneId: opts.callerPaneId, bounds: [centerOffset(width), centerOffset(height), width, height] };
+      }
+      return { targetPaneId: lastPaneId, direction: opts.councilLayout.float.layout === 'horizontal' ? 'below' : 'right' };
+    }
     return lastPaneId === undefined ? { targetPaneId: opts.callerPaneId, direction: 'right' } : { targetPaneId: lastPaneId, direction: 'below' };
   }
 
-  async splitPane({ mux, targetPaneId, direction, cwd, command, env }: SplitPaneOptions): Promise<{ paneId: string }> {
+  async splitPane(opts: SplitPaneOptions): Promise<{ paneId: string }> {
+    if (opts.mode === 'float') {
+      if (opts.mux !== 'rex') throw new Error('Floating pane layout is only supported in rex');
+      let windowId: string | undefined;
+      try {
+        const { stdout } = await this.run('rex', ['block', 'inspect', opts.callerPaneId, '--json']);
+        const result = JSON.parse(stdout);
+        if (typeof result?.block?.window_id === 'string' && result.block.window_id.trim()) windowId = result.block.window_id;
+      } catch {
+        // Creating the layer can still succeed without resolving the caller's window.
+      }
+      const options = {
+        command: opts.command,
+        ...(opts.cwd !== undefined ? { cwd: opts.cwd } : {}),
+        ...(opts.env && Object.keys(opts.env).length ? { env: opts.env } : {}),
+      };
+      const payload = {
+        bounds: opts.bounds,
+        focus: false,
+        ...(windowId !== undefined ? { window_id: windowId } : {}),
+        layout: { block: { flavor: 'com.superlogical.terminal.shell', options } },
+      };
+      const { stdout } = await this.run('rex', ['api', 'call', '-s', opts.callerPaneId, 'session.new_layer', JSON.stringify(payload)]);
+      let result: { block_ids?: unknown } | null;
+      try {
+        result = JSON.parse(stdout);
+      } catch (error) {
+        throw new Error('rex session.new_layer returned invalid JSON', { cause: error });
+      }
+      const paneId = Array.isArray(result?.block_ids) ? result.block_ids[0] : undefined;
+      if (typeof paneId !== 'string' || !paneId.trim()) throw new Error('rex session.new_layer returned no pane ID');
+      return { paneId: paneId.trim() };
+    }
+
+    const { mux, targetPaneId, direction, cwd, command, env } = opts;
     const envArgs = Object.entries(env ?? {}).map(([key, value]) => `${key}=${value}`);
 
     if (mux === 'rex') {

@@ -29,6 +29,46 @@ describe('detectTerminalMux', () => {
 });
 
 describe('computeSplitTarget', () => {
+  test.each([
+    { width: 0.7, height: 0.7, bounds: [0.15, 0.15, 0.7, 0.7] },
+    { width: 1, height: 1, bounds: [0, 0, 1, 1] },
+    { width: 0.8, height: 0.4, bounds: [0.1, 0.3, 0.8, 0.4] },
+    { width: 0.9999999, height: 0.0000001, bounds: [0, 0.5, 0.9999999, 0.0000001] },
+  ])('centers the first Rex floating member at $width x $height', ({ width, height, bounds }) => {
+    const { mux, run } = setup();
+    const target = mux.computeSplitTarget({
+      mux: 'rex', callerPaneId: 'caller', liveSpawnedPaneIds: [],
+      councilLayout: { layout: 'float', float: { width, height, layout: 'vertical' } },
+    });
+    expect(target).toEqual({ mode: 'float', callerPaneId: 'caller', bounds: [...bounds] });
+    if (target.mode !== 'float') throw new Error('Expected floating target');
+    const [x, y, w, h] = target.bounds;
+    expect(x).toBeGreaterThanOrEqual(0);
+    expect(y).toBeGreaterThanOrEqual(0);
+    expect(x + w).toBeLessThanOrEqual(1);
+    expect(y + h).toBeLessThanOrEqual(1);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  test.each(['vertical', 'horizontal'] as const)('splits subsequent floating members using %s layout', layout => {
+    const { mux } = setup();
+    expect(mux.computeSplitTarget({
+      mux: 'rex', callerPaneId: 'caller', liveSpawnedPaneIds: ['first', 'last'],
+      councilLayout: { layout: 'float', float: { width: 0.7, height: 0.7, layout } },
+    })).toEqual({ targetPaneId: 'last', direction: layout === 'vertical' ? 'right' : 'below' });
+  });
+
+  test.each([
+    { mux: 'rex' as const, layout: 'default' as const },
+    { mux: 'tmux' as const, layout: 'float' as const },
+    { mux: undefined, layout: 'float' as const },
+  ])('keeps tiled targets for mux=$mux and layout=$layout', ({ mux: muxType, layout }) => {
+    const { mux } = setup();
+    const opts = { mux: muxType, callerPaneId: 'caller', councilLayout: { layout, float: { width: 0.7, height: 0.7, layout: 'vertical' as const } } };
+    expect(mux.computeSplitTarget({ ...opts, liveSpawnedPaneIds: [] })).toEqual({ targetPaneId: 'caller', direction: 'right' });
+    expect(mux.computeSplitTarget({ ...opts, liveSpawnedPaneIds: ['first', 'last'] })).toEqual({ targetPaneId: 'last', direction: 'below' });
+  });
+
   test('splits to the right of the caller when no spawned panes are live', () => {
     const { mux, run } = setup();
     expect(mux.computeSplitTarget({ callerPaneId: 'caller', liveSpawnedPaneIds: [] })).toEqual({ targetPaneId: 'caller', direction: 'right' });
@@ -57,6 +97,63 @@ test('default runner passes a 15-second timeout to execFile', async () => {
 });
 
 describe('splitPane', () => {
+  test('Rex floating panes resolve the caller window and forward shell options', async () => {
+    const { mux, run } = setup('{"block_ids":[" float-1 ","float-2"]}');
+    run.mockResolvedValueOnce({ stdout: '{"block":{"window_id":"window-1"}}' });
+    expect(await mux.splitPane({
+      mux: 'rex', mode: 'float', callerPaneId: 'caller', bounds: [0.15, 0.15, 0.7, 0.7],
+      command: ['pi', 'hello world'], cwd: '/work dir', env: { MESSAGE: 'a b', EMPTY: '' },
+    })).toEqual({ paneId: 'float-1' });
+    expect(run.mock.calls).toEqual([
+      ['rex', ['block', 'inspect', 'caller', '--json']],
+      ['rex', ['api', 'call', '-s', 'caller', 'session.new_layer', JSON.stringify({
+        bounds: [0.15, 0.15, 0.7, 0.7], focus: false, window_id: 'window-1',
+        layout: { block: { flavor: 'com.superlogical.terminal.shell', options: {
+          command: ['pi', 'hello world'], cwd: '/work dir', env: { MESSAGE: 'a b', EMPTY: '' },
+        } } },
+      })]],
+    ]);
+  });
+
+  test.each(['failure', 'not JSON', 'null', '{}', '{"block":{}}', '{"block":{"window_id":""}}', '{"block":{"window_id":"   "}}', '{"block":{"window_id":42}}'])(
+    'floating panes omit unresolved window_id and absent shell options: %s', async inspectResult => {
+      for (const env of [undefined, {}]) {
+        const { mux, run } = setup('{"block_ids":["float-1"]}');
+        if (inspectResult === 'failure') run.mockRejectedValueOnce(new Error('inspect failed'));
+        else run.mockResolvedValueOnce({ stdout: inspectResult });
+        await mux.splitPane({ mux: 'rex', mode: 'float', callerPaneId: 'caller', bounds: [0, 0, 1, 1], command: ['pi'], env });
+        expect(run.mock.calls[0]).toEqual(['rex', ['block', 'inspect', 'caller', '--json']]);
+        expect(run.mock.calls[1]).toEqual(['rex', ['api', 'call', '-s', 'caller', 'session.new_layer', JSON.stringify({
+          bounds: [0, 0, 1, 1], focus: false,
+          layout: { block: { flavor: 'com.superlogical.terminal.shell', options: { command: ['pi'] } } },
+        })]]);
+      }
+    },
+  );
+
+  test('floating panes reject malformed session.new_layer JSON', async () => {
+    const { mux, run } = setup('not JSON');
+    run.mockResolvedValueOnce({ stdout: '{}' });
+    await expect(mux.splitPane({ mux: 'rex', mode: 'float', callerPaneId: 'caller', bounds: [0, 0, 1, 1], command: ['pi'] }))
+      .rejects.toThrow('rex session.new_layer returned invalid JSON');
+  });
+
+  test.each(['null', '{}', '{"block_ids":"float-1"}', '{"block_ids":[]}', '{"block_ids":[2]}', '{"block_ids":[""]}', '{"block_ids":[" ","float-1"]}'])(
+    'floating panes reject missing or invalid first block ID: %s', async stdout => {
+      const { mux, run } = setup(stdout);
+      run.mockResolvedValueOnce({ stdout: '{}' });
+      await expect(mux.splitPane({ mux: 'rex', mode: 'float', callerPaneId: 'caller', bounds: [0, 0, 1, 1], command: ['pi'] }))
+        .rejects.toThrow('rex session.new_layer returned no pane ID');
+    },
+  );
+
+  test('tmux rejects floating panes without running a command', async () => {
+    const { mux, run } = setup();
+    await expect(mux.splitPane({ mux: 'tmux', mode: 'float', callerPaneId: '%1', bounds: [0, 0, 1, 1], command: ['pi'] }))
+      .rejects.toThrow('Floating pane layout is only supported in rex');
+    expect(run).not.toHaveBeenCalled();
+  });
+
   test('rex passes cwd and the pane environment and parses the first block ID', async () => {
     const { mux, run } = setup('{"block_ids":["block-2","block-3"]}\n');
     expect(

@@ -251,6 +251,7 @@ describe('p2p-council tools', () => {
     const config: P2pCouncilConfig = {
       enabled: true,
       layout: 'inline',
+      councilLayout: { layout: 'default', float: { width: 0.7, height: 0.7, layout: 'vertical' } },
       externalHarnesses: [],
       variants: {
         pi: { fast: { provider: 'openai', modelId: 'private-model' } },

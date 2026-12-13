@@ -745,6 +745,101 @@ describe('P2pCouncilState', () => {
     expect(await pending).toMatchObject({ error: 'disconnected:host-crash-ask' });
   });
 
+  test.each([
+    { muxType: 'rex', layout: 'vertical', firstHarness: 'pi' },
+    { muxType: 'rex', layout: 'vertical', firstHarness: 'claude' },
+    { muxType: 'rex', layout: 'horizontal', firstHarness: 'pi' },
+    { muxType: 'rex', layout: 'horizontal', firstHarness: 'claude' },
+    { muxType: 'tmux', layout: 'vertical', firstHarness: 'pi' },
+    { muxType: 'tmux', layout: 'vertical', firstHarness: 'claude' },
+  ] as const)('spawns $firstHarness first with $muxType floating $layout layout and resets after kicks', async ({ muxType, layout, firstHarness }) => {
+    const mux = mockMux();
+    const config = P2pCouncilConfigSchema.parse({
+      externalHarnesses: ['claude'],
+      councilLayout: { layout: 'float', float: { width: 0.7, height: 0.7, layout } },
+    });
+    const host = spawn('host', {
+      terminalMux: mux,
+      getConfig: () => config,
+      detectMux: () => ({ mux: muxType, paneId: 'caller' }),
+    });
+    expect((await host.createCouncil('floating-members')).success).toBe(true);
+    const entry = registry.read('floating-members');
+    if (!entry) throw new Error('missing council');
+
+    async function addMember(name: string, harness: 'pi' | 'claude') {
+      const expectedSplits = mux.splitPane.mock.calls.length + 1;
+      const adding = host.manageMembers({ action: 'add', members: [{ name, harness }] });
+      await waitFor(() => mux.splitPane.mock.calls.length === expectedSplits);
+      if (harness === 'pi') {
+        expect((await spawn(`${name}-process`).joinCouncil(entry!, { memberName: name })).success).toBe(true);
+      }
+      expect((await adding).results).toMatchObject([{ name, ok: true, harness, paneId: `%${expectedSplits}` }]);
+    }
+
+    const firstTarget = muxType === 'rex'
+      ? { mode: 'float', callerPaneId: 'caller', bounds: [0.15, 0.15, 0.7, 0.7] }
+      : { targetPaneId: 'caller', direction: 'right' };
+    await addMember('first', firstHarness);
+    expect(mux.splitPane.mock.calls[0]?.[0]).toMatchObject({ ...firstTarget, mux: muxType });
+
+    await addMember('second', firstHarness === 'pi' ? 'claude' : 'pi');
+    expect(mux.splitPane.mock.calls[1]?.[0]).toMatchObject({
+      mux: muxType, targetPaneId: '%1', direction: muxType === 'rex' && layout === 'vertical' ? 'right' : 'below',
+    });
+    expect(mux.splitPane.mock.calls[1]?.[0].mode).not.toBe('float');
+
+    expect((await host.manageMembers({ action: 'kick', members: [{ name: 'first' }, { name: 'second' }] })).results)
+      .toMatchObject([{ name: 'first', ok: true }, { name: 'second', ok: true }]);
+    expect(mux.closePane.mock.calls).toEqual([
+      [{ mux: muxType, paneId: '%1' }],
+      [{ mux: muxType, paneId: '%2' }],
+    ]);
+    await addMember('fresh', firstHarness);
+    expect(mux.splitPane.mock.calls[2]?.[0]).toMatchObject({ ...firstTarget, mux: muxType });
+  });
+
+  test('opens a fresh floating layer when all tracked floating panes die without being kicked', async () => {
+    const mux = mockMux();
+    const config = P2pCouncilConfigSchema.parse({
+      councilLayout: { layout: 'float', float: { width: 0.7, height: 0.7, layout: 'vertical' } },
+    });
+    const host = spawn('host', {
+      terminalMux: mux,
+      getConfig: () => config,
+      detectMux: () => ({ mux: 'rex', paneId: 'caller' }),
+    });
+    expect((await host.createCouncil('dead-floating-members')).success).toBe(true);
+    const entry = registry.read('dead-floating-members');
+    if (!entry) throw new Error('missing council');
+
+    async function addMember(name: string) {
+      const expectedSplits = mux.splitPane.mock.calls.length + 1;
+      const adding = host.manageMembers({ action: 'add', members: [{ name }] });
+      await waitFor(() => mux.splitPane.mock.calls.length === expectedSplits);
+      expect((await spawn(`${name}-process`).joinCouncil(entry!, { memberName: name })).success).toBe(true);
+      expect((await adding).results).toMatchObject([{ name, ok: true, paneId: `%${expectedSplits}` }]);
+    }
+
+    const floatingTarget = { mux: 'rex', mode: 'float', callerPaneId: 'caller', bounds: [0.15, 0.15, 0.7, 0.7] };
+    await addMember('first');
+    await addMember('second');
+    expect(mux.splitPane.mock.calls[0]?.[0]).toMatchObject(floatingTarget);
+    expect(mux.splitPane.mock.calls[1]?.[0]).toMatchObject({ targetPaneId: '%1', direction: 'right' });
+
+    mux.dead.add('%1');
+    mux.dead.add('%2');
+    mux.isPaneAlive.mockClear();
+    await addMember('fresh');
+    expect(mux.isPaneAlive.mock.calls).toEqual([
+      [{ mux: 'rex', paneId: '%1' }],
+      [{ mux: 'rex', paneId: '%2' }],
+    ]);
+    expect(mux.splitPane.mock.calls[2]?.[0]).toMatchObject(floatingTarget);
+    expect(mux.closePane).not.toHaveBeenCalled();
+    expect(host.getRoster().map(row => row.identity.name)).toEqual(['host', 'first', 'second', 'fresh']);
+  });
+
   test('host batch add waits for Pi registration and independently handles Claude and invalid entries', async () => {
     const mux = mockMux();
     const host = spawn('host', { terminalMux: mux, detectMux: () => ({ mux: 'tmux', paneId: '%0' }) });

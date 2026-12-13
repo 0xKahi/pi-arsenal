@@ -1,5 +1,5 @@
 import { WebSocket } from 'ws';
-import type { PiVariant } from '../../../schemas/p2p-council.config.schema.ts';
+import type { P2pCouncilLayoutConfig, PiVariant } from '../../../schemas/p2p-council.config.schema.ts';
 import { KICKED_CLOSE_CODE } from '../constants.ts';
 import type { P2pCouncilStateDeps } from '../p2p-council-state.ts';
 import type { P2pIdentity } from '../protocol.types.ts';
@@ -33,6 +33,7 @@ export class PiMemberSpawner {
     private readonly selfName: () => string,
     private readonly memberNames: () => Iterable<string>,
     private readonly isHosting: (session: HostSession) => boolean,
+    private readonly getCouncilLayout: () => P2pCouncilLayoutConfig | undefined = () => undefined,
   ) {}
 
   paneFor(name: string): DetectedMux | undefined {
@@ -179,7 +180,12 @@ export class PiMemberSpawner {
     const liveSpawnedPaneIds = candidates.flatMap(([name, pane], index) =>
       live[index] && this.spawnedPanes.get(name) === pane ? [pane.paneId] : [],
     );
-    return this.terminalMux.computeSplitTarget({ callerPaneId: caller.paneId, liveSpawnedPaneIds });
+    return this.terminalMux.computeSplitTarget({
+      callerPaneId: caller.paneId,
+      liveSpawnedPaneIds,
+      mux: caller.mux,
+      councilLayout: this.getCouncilLayout(),
+    });
   }
 
   dedupeName(requested: string): string {
