@@ -86,6 +86,43 @@ test('self-rendered layer hints retain shell order and copy status replaces the 
   layer.dispose();
 });
 
+test('frameless dialogs preserve inner content, bracket tabs, and replace dynamic extra hints', () => {
+  const options = {
+    tabs: [makeTab([], [])], bracketTabs: true,
+    extraHints: () => [['x', 'Extra'] as const],
+    cancelValue: undefined, onComplete: () => {},
+  };
+  const inline = new ModalDialog(tui, theme, keybindings, options);
+  const bare = new ModalDialog(tui, theme, keybindings, { ...options, frame: 'none' });
+  expect(bare.render(100)).toEqual(inline.render(100).slice(1, -1));
+  expect(bare.render(100)[0]).toBe('[Test]');
+  expect(bare.render(100).join('\n')).toContain('x Extra');
+  bare.setExtraHints([['z', 'Replacement']]);
+  expect(bare.render(100).join('\n')).toContain('z Replacement');
+  bare.setExtraHints(undefined);
+  expect(bare.render(100).join('\n')).not.toContain('Replacement');
+});
+
+test('resetNavigation clears a pending Vim chord and disposal cleans all retained layers', () => {
+  const actions: NavigationAction[] = [];
+  let disposals = 0;
+  const dialog = new ModalDialog(tui, theme, keybindings, {
+    tabs: [0, 1].map(() => makeTab(actions, [], context => context.pushLayer({
+      render: () => ['layer'], handleInput: () => {},
+      handleNavigation: action => { actions.push(action); }, hints: () => [],
+      dispose: () => { disposals++; },
+    }))),
+    navigation: new VimNavigationScheme(), cancelValue: undefined, onComplete: () => {},
+  });
+  dialog.handleInput('g');
+  dialog.resetNavigation();
+  dialog.handleInput('g');
+  expect(actions).toEqual([]);
+  dialog.dispose();
+  dialog.dispose();
+  expect(disposals).toBe(2);
+});
+
 describe('ModalDialog height policies', () => {
   test('fit keeps short inline content natural while half pads to its budget', () => {
     const makeDialog = (height: 'auto' | 'half' | 'fit') =>

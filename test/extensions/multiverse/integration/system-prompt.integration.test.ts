@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { createAgentSession, DefaultResourceLoader, type ExtensionAPI, type SessionEntry, SessionManager } from '@earendil-works/pi-coding-agent';
+import { createSyntheticSourceInfo, createAgentSession, createCodemodeExtension, DefaultResourceLoader, type ExtensionAPI, type SessionEntry, SessionManager } from '@earendil-works/pi-coding-agent';
 import type { ConfigProvider } from '../../../../src/config/config-loader.ts';
 import type { SubagentDefinition } from '../../../../src/extensions/multiverse/agents/subagent-definition.ts';
 import { registerMultiverse, type MultiverseActivation } from '../../../../src/extensions/multiverse/multiverse.extension.ts';
@@ -20,7 +20,7 @@ import { type FakeModelServer, type RecordedRequest, startFakeModelServer } from
  * `systemPrompt` replacement, so the effective provider instructions must contain the
  * base prompt plus the contribution exactly once, and the transcript must record the
  * section once (and a `null` removal patch when the parent returns to Default). A
- * registered child still returns `systemPrompt` for an exact full replacement.
+ * registered child replaces the preamble while retaining native runtime sections.
  */
 
 const HOST_BASE_MARKER = 'You are a coding assistant running inside pi';
@@ -68,8 +68,9 @@ describe('Multiverse system prompt against a real provider request', () => {
       );
     };
 
-  const openSession = async (sessionManager: SessionManager): Promise<{ session: AgentSessionHandle; activation: MultiverseActivation }> => {
+  const openSession = async (sessionManager: SessionManager, withRuntimeSections = false): Promise<{ session: AgentSessionHandle; activation: MultiverseActivation }> => {
     const activations: MultiverseActivation[] = [];
+    if (withRuntimeSections) writeFileSync(path.join(cwd, 'SKILL.md'), '---\nname: test-skill\ndescription: Integration skill\n---\nIntegration skill instructions');
     const loader = new DefaultResourceLoader({
       cwd,
       agentDir: server.agentDir,
@@ -77,7 +78,9 @@ describe('Multiverse system prompt against a real provider request', () => {
       noPromptTemplates: true,
       noThemes: true,
       noContextFiles: true,
-      extensionFactories: [factory(activations)],
+      appendSystemPromptOverride: () => ['HOST APPEND MARKER'],
+      skillsOverride: base => withRuntimeSections ? { ...base, skills: [{ name: 'test-skill', description: 'Integration skill', filePath: path.join(cwd, 'SKILL.md'), baseDir: cwd, source: 'test', sourceInfo: createSyntheticSourceInfo(path.join(cwd, 'SKILL.md'), { source: 'test' }), disableModelInvocation: false }] } : base,
+      extensionFactories: [...(withRuntimeSections ? [{ name: 'codemode', factory: createCodemodeExtension({ mode: 'only' }), replaceable: true }] : []), factory(activations)],
     });
     await loader.reload();
     const { session } = await createAgentSession({
@@ -304,14 +307,24 @@ describe('Multiverse system prompt against a real provider request', () => {
     });
 
     server.requests.length = 0;
-    const { session } = await openSession(SessionManager.open(handle.sessionFile));
+    writeFileSync(path.join(definitionsDirectory, 'explorer.md'), definitionSource(CHILD_PROMPT, '[read, codemode]'));
+    const { session } = await openSession(SessionManager.open(handle.sessionFile), true);
     server.script({ text: 'child reply' });
     await session.prompt('child message');
+    writeFileSync(path.join(definitionsDirectory, 'explorer.md'), definitionSource(CHILD_PROMPT));
 
     const instructions = providerInstructions(lastRequest());
-    expect(instructions).toBe(CHILD_PROMPT);
+    expect(instructions).toContain(CHILD_PROMPT);
+    expect(instructions).toContain('<model>');
+    expect(instructions).toContain('<cwd>');
+    expect(instructions).toContain('<skills>');
+    expect(instructions).toContain('test-skill');
+    expect(instructions).toContain('<codemode>');
+    expect(instructions).not.toContain('HOST APPEND MARKER');
     expect(instructions).not.toContain(HOST_BASE_MARKER);
     expect(occurrences(instructions, MEGAMIND_MARKER)).toBe(0);
-    expect(lastRequest().toolNames).toEqual(['read']);
+    // In codemode-only mode, read remains reachable through scripts, not directly declared.
+    expect(instructions).toContain('read');
+    expect(lastRequest().toolNames).toContain('codemode');
   });
 });

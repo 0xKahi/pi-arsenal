@@ -1,15 +1,17 @@
 import type { ExtensionContext, Theme } from '@earendil-works/pi-coding-agent';
 import type { ModalComponentFactory, ModalTab } from '../../../libs/modal';
-import { ListTab, ModalDialog, presentModal, VimNavigationScheme } from '../../../libs/modal';
+import { ListTab, ModalDialog, presentModal, SectionedModal, VimNavigationScheme } from '../../../libs/modal';
 import { ArsenalConfigStore } from '../../arsenal/config-store';
 import { ARSENAL_FEATURES } from '../../arsenal/features';
 import { FeatureSettingsView, type ReloadNotice } from '../../arsenal/settings/feature-settings-view';
 import type { SessionRole } from '../agents/session-role-state.ts';
 import type { PresetSelection } from '../agents/subagent-model-resolver.ts';
 import type { ChildSessionSnapshot } from '../child-sessions/child-session-projection.ts';
+import { PromptCache } from '../debug/prompt-cache.ts';
 import { PARENT_AGENTS, type ParentAgent } from '../orchestrator/parent-agent.ts';
 import { ChildSessionsTab } from './child-sessions-tab.ts';
 import { type MultiverseAgentPresetTabState, PresetsTab } from './multiverse-agent-preset-tab.ts';
+import { SystemPromptTab } from './system-prompt-tab.ts';
 
 export type MultiverseModalResult =
   | { action: 'close' }
@@ -23,6 +25,11 @@ export interface MultiverseModalState {
   /** A loader defers snapshot reads until the Child sessions tab is first activated. */
   childSessions: ChildSessionSnapshot[] | (() => ChildSessionSnapshot[]);
   presets?: MultiverseAgentPresetTabState;
+  debug?: {
+    agents: string[];
+    cache?: PromptCache;
+    resolvePrompt: (agent: string) => Promise<string>;
+  };
 }
 
 const [multiverseFeature] = ARSENAL_FEATURES;
@@ -62,16 +69,39 @@ export function buildMultiverseModalFactory(state: MultiverseModalState, store: 
     });
     tabs.push(settingsTab);
 
-    return new ModalDialog<MultiverseModalResult>(tui, theme, keybindings, {
+    const multiverseDialog = new ModalDialog<MultiverseModalResult>(tui, theme, keybindings, {
       tabs,
+      bracketTabs: true,
       notices: () => (notice.changed ? ['reload for changes to take effect'] : []),
       noticePlacement: 'bottom',
       navigation: new VimNavigationScheme(),
-      frame,
+      frame: 'none',
       height: state.presets === undefined ? 'auto' : 'fit',
-      title: 'Multiverse',
       cancelValue: { action: 'close' },
       onComplete: done,
+    });
+    const debugDialog = new ModalDialog<MultiverseModalResult>(tui, theme, keybindings, {
+      tabs: [
+        new SystemPromptTab(theme, {
+          agents: state.debug?.agents ?? [],
+          cache: state.debug?.cache ?? new PromptCache(),
+          resolvePrompt: state.debug?.resolvePrompt ?? (async () => ''),
+          requestRender: () => tui.requestRender(),
+        }),
+      ],
+      frame: 'none',
+      bracketTabs: true,
+      navigation: new VimNavigationScheme(),
+      height: state.presets === undefined ? 'auto' : 'fit',
+      cancelValue: { action: 'close' },
+      onComplete: done,
+    });
+    return new SectionedModal(tui, theme, {
+      frame: frame === 'bordered' ? 'bordered' : 'inline',
+      sections: [
+        { label: 'Multiverse', dialog: multiverseDialog },
+        { label: 'Debug', dialog: debugDialog },
+      ],
     });
   };
 }

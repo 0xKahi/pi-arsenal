@@ -132,6 +132,7 @@ describe('Multiverse activation lifecycle', () => {
     const ctx = {
       mode: 'tui',
       cwd: '/tmp/project',
+      getSystemPrompt: () => 'HOST',
       get model() {
         return host.model;
       },
@@ -174,9 +175,9 @@ describe('Multiverse activation lifecycle', () => {
     const start = (reason?: string, target: ExtensionContext = ctx) =>
       handlers.get('session_start')?.({ type: 'session_start', reason } as never, target) as Promise<void> | undefined;
     const turn = (sections: Record<string, string> = {}) => {
-      const event = { systemPrompt: 'HOST', systemPromptOptions: { sections: { ...sections } } };
+      const event = { systemPrompt: 'HOST', systemPromptOptions: { customPrompt: undefined as string | undefined, appendSystemPrompt: 'APPEND', contextFiles: [{ path: 'AGENTS.md', content: 'PROJECT' }], sections: { ...sections } } };
       const result = handlers.get('before_agent_start')?.(event as never, ctx) as { systemPrompt?: string } | undefined;
-      return { result, contribution: event.systemPromptOptions.sections.orchestrator_role, sections: event.systemPromptOptions.sections };
+      return { result, options: event.systemPromptOptions, contribution: event.systemPromptOptions.sections.orchestrator_role, sections: event.systemPromptOptions.sections };
     };
     const spawn = (agent = 'researcher') =>
       tool.execute('call', { context: 'shared', tasks: [{ action: 'create', agent, task: 'work' }] } as never, undefined, undefined, ctx);
@@ -220,6 +221,22 @@ describe('Multiverse activation lifecycle', () => {
     expect(runtime.agentNameEvents).toEqual(['MEGAMIND']);
   });
 
+  it.each(['<pi-arsenal insert="unknown" />', '<pi-arsenal insert="pi-tools" broken />', '<pi-arsenal insert="unknown" wrap=yes foo="bar">'])('warns once at activation and strips invalid tag %s without disabling the agent', tag => {
+    writeFileSync(path.join(directory, 'different-name.md'), source(`before\n${tag}\nafter`));
+    const runtime = setup([identity()]);
+    runtime.start();
+    const warnings = () => runtime.notifications.filter(message => message.includes('Agent remains available.') && !message.includes('unknown tools'));
+    expect(warnings()).toHaveLength(1);
+    expect(warnings()[0]).toContain(tag);
+    expect(warnings().every(message => message.includes('different-name.md'))).toBe(true);
+    const count = warnings().length;
+    expect(runtime.turn().options.customPrompt).toBe('before\nafter');
+    expect(runtime.active()).toEqual(['read']);
+    runtime.turn();
+    runtime.start();
+    expect(warnings()).toHaveLength(count);
+  });
+
   it('warns once about unknown tools, ignores unknown skills, and reuses definitions for turns/spawn', async () => {
     const runtime = setup();
     runtime.start();
@@ -254,8 +271,12 @@ describe('Multiverse activation lifecycle', () => {
     const runtime = setup([identity()]);
     runtime.start();
     expect(runtime.active()).toEqual(['read']);
-    expect(runtime.turn().result).toEqual({ systemPrompt: 'original child prompt' });
-    expect(runtime.turn().result).toEqual({ systemPrompt: 'original child prompt' });
+    const turn = runtime.turn({ orchestrator_role: 'MEGAMIND' });
+    expect(turn.result).toBeUndefined();
+    expect(turn.options.customPrompt).toBe('original child prompt');
+    expect(turn.options.appendSystemPrompt).toBe('');
+    expect(turn.options.contextFiles).toEqual([]);
+    expect(turn.sections.orchestrator_role).toBeUndefined();
     expect(runtime.selections).toHaveLength(1);
   });
 
@@ -263,10 +284,10 @@ describe('Multiverse activation lifecycle', () => {
     const old = setup([identity()]);
     old.start();
     writeFileSync(path.join(directory, 'different-name.md'), source('updated child prompt'));
-    expect(old.turn().result?.systemPrompt).toBe('original child prompt');
+    expect(old.turn().options.customPrompt).toBe('original child prompt');
     const fresh = setup([identity()]);
     fresh.start();
-    expect(fresh.turn().result?.systemPrompt).toBe('updated child prompt');
+    expect(fresh.turn().options.customPrompt).toBe('updated child prompt');
   });
 
   it.each([identity(), identity('missing-agent'), identity('researcher', 2)])('ignores persisted child identity while disabled', async marker => {
@@ -290,7 +311,7 @@ describe('Multiverse activation lifecycle', () => {
     const enabled = setup([marker], true);
     enabled.start();
     expect(enabled.active()).toEqual(['read']);
-    expect(enabled.turn().result?.systemPrompt).toBe('original child prompt');
+    expect(enabled.turn().options.customPrompt).toBe('original child prompt');
   });
 
   it.each([identity('unregistered'), identity('researcher', 2)])('reports invalid/unavailable children during activation', marker => {

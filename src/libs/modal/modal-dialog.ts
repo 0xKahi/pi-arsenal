@@ -23,7 +23,7 @@ import { fitToTerminalHeight, hintRow, normalizeTerminalRows, padLine, singleLin
 import type { Hint, ModalLayer, ModalTab, NavigationScheme } from './types';
 
 /** Framing style: inline rules, or a rounded border for host-centered overlays. */
-export type ModalFrame = 'inline' | 'bordered';
+export type ModalFrame = 'inline' | 'bordered' | 'none';
 
 /** Height policy: natural content, padded half-terminal, or unpadded half-terminal height. */
 export type ModalHeight = 'auto' | 'half' | 'fit';
@@ -39,6 +39,8 @@ export interface ModalDialogOptions<TResult> {
   /** Navigation scheme; defaults to the host keybindings scheme. */
   navigation?: NavigationScheme;
   frame?: ModalFrame;
+  extraHints?: Hint[] | (() => Hint[]);
+  bracketTabs?: boolean;
   height?: ModalHeight;
   /** Optional title line rendered above the tab strip. */
   title?: string | (() => string);
@@ -65,6 +67,8 @@ export class ModalDialog<TResult> implements Component, Focusable {
   private readonly layerStacks = new Map<ModalTab, ModalLayer[]>();
   private activeTabIndex: number;
   private _focused = false;
+  private disposed = false;
+  private extraHints: Hint[] | (() => Hint[]) | undefined;
 
   public constructor(
     private readonly tui: TUI,
@@ -76,6 +80,7 @@ export class ModalDialog<TResult> implements Component, Focusable {
     this.scheme = options.navigation ?? new PiKeybindingsScheme(keybindings);
     this.frame = options.frame ?? 'inline';
     this.height = options.height ?? 'auto';
+    this.extraHints = options.extraHints;
     this.activeTabIndex = Math.min(Math.max(0, options.initialTabIndex ?? 0), options.tabs.length - 1);
 
     for (const tab of options.tabs) {
@@ -133,6 +138,25 @@ export class ModalDialog<TResult> implements Component, Focusable {
     this.scheme.reset();
     this.activeTab.onActivate?.();
     this.tui.requestRender();
+  }
+
+  public setExtraHints(hints: Hint[] | (() => Hint[]) | undefined): void {
+    this.extraHints = hints;
+  }
+
+  public resetNavigation(): void {
+    this.scheme.reset();
+  }
+
+  public dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.focused = false;
+    for (const stack of this.layerStacks.values()) {
+      for (const layer of stack) layer.dispose?.();
+    }
+    this.layerStacks.clear();
+    this.scheme.reset();
   }
 
   public invalidate(): void {
@@ -206,7 +230,8 @@ export class ModalDialog<TResult> implements Component, Focusable {
     const rule = this.theme.fg('border', '─'.repeat(safeWidth));
     const lines = [rule, ...this.buildContentLines(safeWidth, this.contentHeight()), rule];
     const budget = this.heightBudget();
-    return budget === undefined ? lines : fitToTerminalHeight(lines, budget, rule);
+    const fitted = budget === undefined ? lines : fitToTerminalHeight(lines, budget, rule);
+    return this.frame === 'none' ? fitted.slice(1, -1) : fitted;
   }
 
   // === Input routing internals ===
@@ -287,7 +312,7 @@ export class ModalDialog<TResult> implements Component, Focusable {
     if (title !== undefined) lines.push(singleLine(title, width));
 
     const labels = this.options.tabs.map(tab => tab.label);
-    lines.push(renderTabStrip(this.theme, labels, this.activeTabIndex, width));
+    lines.push(renderTabStrip(this.theme, labels, this.activeTabIndex, width, { bracketTabs: this.options.bracketTabs }));
     const bottomNotices = this.options.noticePlacement === 'bottom';
     if (!bottomNotices) lines.push(...this.noticeLines(width));
 
@@ -302,7 +327,7 @@ export class ModalDialog<TResult> implements Component, Focusable {
     const layer = this.topLayer();
     if (layer?.rendersHints) {
       const trail: Hint[] = this.options.tabs.length > 1 ? [['Tab', 'Switch']] : [];
-      trail.push(['Esc', 'Back']);
+      trail.push(...this.resolvedExtraHints(), ['Esc', 'Back']);
       layer.setShellHints?.(this.scheme.hints('Scroll'), trail);
     }
     const content = this.content().render(width, contentHeight);
@@ -346,12 +371,16 @@ export class ModalDialog<TResult> implements Component, Focusable {
     return typeof notices === 'function' ? notices() : notices;
   }
 
+  private resolvedExtraHints(): Hint[] {
+    return (typeof this.extraHints === 'function' ? this.extraHints() : this.extraHints) ?? [];
+  }
+
   private footerHints(): Hint[] {
     const layer = this.topLayer();
     const target = layer ?? this.activeTab;
     const hints: Hint[] = [...this.scheme.hints(layer === undefined ? 'Navigate' : 'Scroll'), ...target.hints()];
     if (this.options.tabs.length > 1) hints.push(['Tab', 'Switch']);
-    hints.push(['Esc', layer === undefined ? 'Close' : 'Back']);
+    hints.push(...this.resolvedExtraHints(), ['Esc', layer === undefined ? 'Close' : 'Back']);
     return hints;
   }
 }
