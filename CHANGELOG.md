@@ -1,5 +1,11 @@
 # @0xkahi/pi-arsenal
 
+## 0.10.6
+
+### Patch Changes
+
+- 8b0d798: Show responsive context meters and harness icons in the Council roster, with text badges on terminals without Kitty graphics. Use bracketed Council tabs, leave a council name blank to generate one, and press 1–4 in Arsenal to open a feature directly.
+
 ## 0.10.5
 
 ### Patch Changes
