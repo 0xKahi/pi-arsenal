@@ -116,7 +116,7 @@ export function createSpawnTool(host: SpawnToolHost): ToolDefinition<typeof spaw
       'Run subagent tasks concurrently and wait for replies. Use `action: "create"` for a new session or `action: "continue"` with a previous `childSessionId` to reuse existing context. Optional `tasks[].skills` grants persist across continuations.',
     promptSnippet: 'spawn({context, tasks[]}): delegate tasks to subagents',
     promptGuidelines: [
-      'Use spawn to delegate independent tasks in a single parallel call. Put shared context in `context` and task-specific instructions in `tasks[].task`.',
+      'When delegation is justified, batch ready independent tasks in one spawn call. Put shared context in `context` and task-specific instructions in `tasks[].task`.',
     ],
     parameters: spawnParameters,
     async execute(_toolCallId, params, signal, onUpdate, ctx): Promise<AgentToolResult<SpawnToolDetails>> {

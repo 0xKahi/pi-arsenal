@@ -28,7 +28,10 @@ describe('createSpawnTool', () => {
     expect(tool.label).toBe('spawn');
     expect(tool.promptSnippet).toContain('spawn(');
     for (const term of ['subagent', 'tasks[].skills', 'persist across continuations']) expect(tool.description).toContain(term);
-    expect(tool.promptGuidelines?.join('\n')).toContain('tasks[].task');
+    const guidelines = tool.promptGuidelines?.join('\n') ?? '';
+    expect(guidelines).toContain('When delegation is justified');
+    expect(guidelines).toContain('tasks[].task');
+    expect(guidelines).not.toContain('Use spawn to delegate independent tasks');
   });
 
   it('returns the enveloped body plus structured interaction details', async () => {

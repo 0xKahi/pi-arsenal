@@ -16,11 +16,10 @@ metadata:
   - "Permissions: write_access"
   - "Purpose: help implement code changes efficiently, is Execution-focused — no research, no architectural decisions, weak on design and taste"
   - >-
-    **USE WHEN:** For implementation work, think and triage first. If the
-    change is non-trivial or multi-file, hand bounded execution to @fixer •
-    Parallelization benefits: Task involves multiple folders and multiple files
-    modification, scoping work per folder and spawning parallel @fixer instances
-    for each folder.
+    **USE WHEN:** Bounded, well-defined, multi-step or multi-file
+    implementation. Keep implementation and its tests in the same @fixer
+    instance. Spawn parallel @fixer instances only for substantial, decoupled
+    modules (no shared files or interfaces being designed together).
   - "**AVOID WHEN:** Needs discovery/research/decisions • Single small change (<20 lines, one file) • Unclear requirements needing iteration • Tight integration with your current work"
   - "**Rule of thumb:** Headless/mechanical implementation → @fixer. Design and taste stay with you."
 ---

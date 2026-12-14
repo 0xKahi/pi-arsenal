@@ -10,11 +10,11 @@ import { PresetPromptCache } from './agents/preset-system-prompts.ts';
 import { renderSubagentPrompt, validatePromptTags } from './agents/prompt-tags.ts';
 import { SessionRoleState } from './agents/session-role-state.ts';
 import type { SubagentDefinition } from './agents/subagent-definition.ts';
-import { type PresetSelection, SubAgentModelResolver } from './agents/subagent-model-resolver.ts';
+import { buildPresetSelections, nextPresetSelection, type PresetSelection, SubAgentModelResolver } from './agents/subagent-model-resolver.ts';
 import { discoverOrderedSubagentPaths, SUBAGENT_PROMPTS_DIRECTORY } from './agents/subagent-paths.ts';
 import { SubAgentRegistry } from './agents/subagent-registry.ts';
 import { buildChildSessionSnapshots, type ChildSessionSnapshot } from './child-sessions/child-session-projection.ts';
-import { AGENT_COLORS, COMMAND_NAME, MULTIVERSE_DEBUG, PI_VIM_KEY_EVENT_ID } from './constants.ts';
+import { AGENT_COLORS, COMMAND_NAME, MULTIVERSE_DEBUG, PI_VIM_CYCLE_PRESET_KEY_EVENT_ID, PI_VIM_KEY_EVENT_ID } from './constants.ts';
 import { PromptCache } from './debug/prompt-cache.ts';
 import { createPromptResolver, MEGAMIND_DEBUG_LABEL } from './debug/prompt-resolver.ts';
 import { openMultiverseModal } from './modal/open-multiverse-modal.ts';
@@ -161,7 +161,7 @@ export function registerMultiverse(pi: ExtensionAPI, dependencies: MultiverseDep
   pi.on('session_start', async (event, ctx) => {
     liveSpawnRows.disposeAll();
     const settings = dependencies.config.getMultiverse();
-    if (!settings.enabled) {
+    if (!settings.enabled && !startSession) {
       modelResolver.reset(settings);
       PiToolManager.removeActive(pi, [SPAWN_TOOL_NAME]);
       ctx.ui.setStatus?.(PRESET_STATUS_KEY, undefined);
@@ -183,6 +183,8 @@ function activateMultiverse(
 ): (reason: string | undefined, ctx: ExtensionContext) => Promise<void> {
   const { roleState, parentAgentState, subAgents } = runtime;
   let latestCtx = initialCtx;
+  let sessionGeneration = 0;
+  let presetSwitchInFlight = false;
 
   //--- Internal Session Logic START ---
   const config = dependencies.config.getMultiverse();
@@ -229,7 +231,11 @@ function activateMultiverse(
   //--- Internal Session Logic END ---
 
   // Pi's setModel resets reasoning, so capture the prior level first and reapply it afterwards.
-  const applyParentAction = async (ctx: ExtensionContext, override: ReturnType<SubAgentModelResolver['presetOverride']>): Promise<boolean> => {
+  const applyParentAction = async (
+    ctx: ExtensionContext,
+    override: ReturnType<SubAgentModelResolver['presetOverride']>,
+    generation = sessionGeneration,
+  ): Promise<boolean> => {
     if (!override) return true;
     const prior = pi.getThinkingLevel();
     if (override.provider !== undefined || override.modelId !== undefined) {
@@ -250,6 +256,7 @@ function activateMultiverse(
       try {
         switched = await pi.setModel(target);
       } catch {}
+      if (sessionGeneration !== generation) return false;
       if (!switched) {
         ctx.ui.notify(
           `multiverse: could not switch parent to ${provider}/${modelId} (missing authorization or refused); parent settings unchanged.`,
@@ -284,12 +291,36 @@ function activateMultiverse(
     ctx.ui.setStatus?.(PRESET_STATUS_KEY, name ? `🧠 ${name}` : undefined);
   };
 
+  const applyPresetSelection = async (ctx: ExtensionContext, selection: PresetSelection): Promise<boolean> => {
+    if (presetSwitchInFlight) return false;
+    presetSwitchInFlight = true;
+    const generation = sessionGeneration;
+    try {
+      if (!(await applyParentAction(ctx, runtime.modelResolver.presetOverride('megamind', selection), generation))) return false;
+      if (sessionGeneration !== generation || !dependencies.config.getMultiverse().enabled || roleState.get().kind !== 'parent') return false;
+      runtime.modelResolver.select(selection);
+      recordSelection(selection);
+      refreshPresetStatus(ctx);
+      return true;
+    } finally {
+      presetSwitchInFlight = false;
+    }
+  };
+
   const startSession = async (reason: string | undefined, ctx: ExtensionContext): Promise<void> => {
+    sessionGeneration += 1;
+    const generation = sessionGeneration;
     latestCtx = ctx;
     // Clean our entry from the sections we mutated before ownership is dropped.
     releasePresetSection();
     runtime.registeredSubAgentSession = undefined;
     const settings = dependencies.config.getMultiverse();
+    if (!settings.enabled) {
+      runtime.modelResolver.reset(settings);
+      PiToolManager.removeActive(pi, [SPAWN_TOOL_NAME]);
+      refreshPresetStatus(ctx);
+      return;
+    }
     const entries = ctx.sessionManager.getEntries();
     const role = roleState.classify(entries);
     if (role.kind !== 'parent') {
@@ -343,8 +374,9 @@ function activateMultiverse(
       // Pi reuses CLI options across runtime replacements, including /new. Suppress the entire
       // automatic action (reasoning too), not manual confirmation or the selected child lineup.
       if (parseArgs(dependencies.argv ?? process.argv.slice(2)).model === undefined) {
-        await applyParentAction(ctx, runtime.modelResolver.presetOverride('megamind', selection));
+        await applyParentAction(ctx, runtime.modelResolver.presetOverride('megamind', selection), generation);
       }
+      if (sessionGeneration !== generation) return;
       recordSelection(selection);
     }
     refreshPresetStatus(ctx);
@@ -477,8 +509,7 @@ function activateMultiverse(
       agentNames: readonly string[],
       ctx: ExtensionContext,
     ) => {
-      const selections: PresetSelection[] = [{ kind: 'baseline' }];
-      for (const name of Object.keys(config.presets ?? {})) selections.push({ kind: 'named', name });
+      const selections = buildPresetSelections(config);
       return {
         selection: resolver.currentSelection(),
         options: selections.map(selection => ({
@@ -551,10 +582,7 @@ function activateMultiverse(
     if (result.action === 'select') selectParentAgent(result.agent);
     // Keep preset selection parent-only even if a stale or synthetic modal result is returned.
     if (result.action === 'select-preset' && roleState.get().kind === 'parent') {
-      if (!(await applyParentAction(ctx, runtime.modelResolver.presetOverride('megamind', result.selection)))) return;
-      runtime.modelResolver.select(result.selection);
-      recordSelection(result.selection);
-      refreshPresetStatus(ctx);
+      await applyPresetSelection(ctx, result.selection);
     }
   };
 
@@ -575,6 +603,27 @@ function activateMultiverse(
     void openModal(latestCtx).catch(error => {
       latestCtx.ui.notify(`multiverse: failed to open modal: ${formatError(error)}`, 'error');
     });
+  });
+
+  pi.events.on(PI_VIM_CYCLE_PRESET_KEY_EVENT_ID, async () => {
+    const ctx = latestCtx;
+    const settings = dependencies.config.getMultiverse();
+    if (presetSwitchInFlight || !settings.enabled || roleState.get().kind !== 'parent' || !ctx.hasUI || ctx.mode !== 'tui') return;
+    const selections = buildPresetSelections(settings);
+    if (selections.length === 1) {
+      ctx.ui.notify('multiverse: no named presets configured.', 'info');
+      return;
+    }
+    const generation = sessionGeneration;
+    try {
+      runtime.modelResolver.updateConfig(settings);
+      const selection = nextPresetSelection(selections, runtime.modelResolver.currentSelection());
+      if ((await applyPresetSelection(ctx, selection)) && sessionGeneration === generation) {
+        ctx.ui.notify(`multiverse: preset -> ${selection.kind === 'named' ? selection.name : '[default]'}`, 'info');
+      }
+    } catch (error) {
+      if (sessionGeneration === generation) ctx.ui.notify(`multiverse: failed to cycle preset: ${formatError(error)}`, 'error');
+    }
   });
 
   return startSession;

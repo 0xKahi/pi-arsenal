@@ -6,6 +6,17 @@ export type PresetSelection = { kind: 'baseline' } | { kind: 'named'; name: stri
 
 const baseline = (): PresetSelection => ({ kind: 'baseline' });
 
+export function buildPresetSelections(config: MultiverseConfig): PresetSelection[] {
+  return [baseline(), ...Object.keys(config.presets ?? {}).map((name): PresetSelection => ({ kind: 'named', name }))];
+}
+
+export function nextPresetSelection(selections: readonly PresetSelection[], current: PresetSelection): PresetSelection {
+  const index = selections.findIndex(
+    selection => selection.kind === current.kind && (selection.kind === 'baseline' || (current.kind === 'named' && selection.name === current.name)),
+  );
+  return selections[(index + 1) % selections.length] ?? baseline();
+}
+
 /** Owns the session-local preset choice and pure field-level model composition. */
 export class SubAgentModelResolver {
   private config: MultiverseConfig;

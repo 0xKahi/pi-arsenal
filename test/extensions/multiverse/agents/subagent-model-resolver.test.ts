@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'bun:test';
-import { SubAgentModelResolver } from '../../../../src/extensions/multiverse/agents/subagent-model-resolver.ts';
+import {
+  buildPresetSelections,
+  nextPresetSelection,
+  SubAgentModelResolver,
+} from '../../../../src/extensions/multiverse/agents/subagent-model-resolver.ts';
 import type { MultiverseConfig } from '../../../../src/schemas/multiverse.config.schema.ts';
 
 const config = (overrides: Record<string, unknown> = {}) =>
@@ -13,6 +17,29 @@ const config = (overrides: Record<string, unknown> = {}) =>
     },
     ...overrides,
   }) as MultiverseConfig;
+
+describe('preset cycling', () => {
+  it('orders baseline before named presets in configuration order and wraps around', () => {
+    const selections = buildPresetSelections(config({ presets: { fast: {}, smart: {} } }));
+    expect(selections).toEqual([{ kind: 'baseline' }, { kind: 'named', name: 'fast' }, { kind: 'named', name: 'smart' }]);
+    expect(nextPresetSelection(selections, { kind: 'baseline' })).toEqual({ kind: 'named', name: 'fast' });
+    expect(nextPresetSelection(selections, { kind: 'named', name: 'fast' })).toEqual({ kind: 'named', name: 'smart' });
+    expect(nextPresetSelection(selections, { kind: 'named', name: 'smart' })).toEqual({ kind: 'baseline' });
+  });
+
+  it('returns the first selection when the current selection is absent', () => {
+    const selections = buildPresetSelections(config({ presets: { fast: {} } }));
+    expect(nextPresetSelection(selections, { kind: 'named', name: 'removed' })).toEqual({ kind: 'baseline' });
+  });
+
+  it('keeps a named default distinct from baseline and handles absent presets', () => {
+    const selections = buildPresetSelections(config({ presets: { default: {} } }));
+    expect(nextPresetSelection(selections, { kind: 'baseline' })).toEqual({ kind: 'named', name: 'default' });
+    expect(nextPresetSelection(selections, { kind: 'named', name: 'default' })).toEqual({ kind: 'baseline' });
+    expect(buildPresetSelections(config())).toEqual([{ kind: 'baseline' }]);
+    expect(nextPresetSelection([{ kind: 'baseline' }], { kind: 'baseline' })).toEqual({ kind: 'baseline' });
+  });
+});
 
 describe('SubAgentModelResolver', () => {
   it('uses a valid configured default and distinguishes named default from baseline', () => {
