@@ -126,6 +126,7 @@ export function buildCouncilModalFactory(
       tabs: [tab, new SetupTab(theme, { config: p2pCouncilConfig, cwd }), settingsTab],
       notices: () => (notice.changed ? ['reload for changes to take effect'] : []),
       noticePlacement: 'bottom',
+      bracketTabs: true,
       navigation: new VimNavigationScheme(),
       frame,
       height: 'auto',

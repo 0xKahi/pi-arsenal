@@ -13,7 +13,7 @@ const theme = {
   bold: (text: string) => `[bold]${text}`,
 } as Theme;
 const keybindings = { matches: () => false } as unknown as KeybindingsManager;
-const visibleText = (lines: readonly string[]) => lines.join('\n').replace(/\[[a-z]+\]/g, '');
+const visibleText = (lines: readonly string[]) => lines.join('\n').replace(/\[[A-Za-z]+\]/g, '');
 
 describe('Arsenal modal', () => {
   let root: string;
@@ -65,10 +65,10 @@ describe('Arsenal modal', () => {
     const lines = open().render();
     const rule = `[accent]${'─'.repeat(240)}`;
     expect(lines.slice(0, 3)).toEqual([rule, '  [accent][bold]Arsenal', '']);
-    expect(lines[3]).toMatch(/^\[accent\]→ \[accent\]\[bold\]Multiverse +\[accent\]\[bold\]disabled · global, project override$/);
-    expect(lines[4]).toMatch(/^  P2P Council +\[muted\]enabled · global$/);
-    expect(lines[5]).toMatch(/^  Ask User +\[muted\]enabled · default, project override$/);
-    expect(lines[6]).toMatch(/^  Tmux Popup +\[muted\]disabled · default$/);
+    expect(lines[3]).toMatch(/^\[accent\]→ \[mdHeading\]1\. \[accent\]\[bold\]Multiverse +\[accent\]\[bold\]disabled · global, project override$/);
+    expect(lines[4]).toMatch(/^  \[mdHeading\]2\. P2P Council +\[muted\]enabled · global$/);
+    expect(lines[5]).toMatch(/^  \[mdHeading\]3\. Ask User +\[muted\]enabled · default, project override$/);
+    expect(lines[6]).toMatch(/^  \[mdHeading\]4\. Tmux Popup +\[muted\]disabled · default$/);
     const statusColumns = visibleText(lines.slice(3, 7)).split('\n').map(line => line.search(/(?:enabled|disabled) · /));
     expect(new Set(statusColumns).size).toBe(1);
     expect(lines.slice(7)).toEqual(['', '  [dim]enter [muted]manage[dim] • [dim]esc [muted]close', rule]);
@@ -84,18 +84,18 @@ describe('Arsenal modal', () => {
   test.each(['\x1b', 'q'])('navigates with Vim keys and uses %j to pop settings before closing', dismiss => {
     const modal = open();
     modal.input('j', 'j', '\r');
-    expect(modal.render()).toContain('  [accent][bold]Ask User');
+    expect(modal.render().join('\n')).toContain('[bold]Ask User');
     expect(visibleText(modal.render())).toMatch(/→ Enable +saved to the global config\.json/);
     expect(visibleText(modal.render())).toContain('enter select • esc back');
     modal.input(dismiss);
     expect(modal.completed).toEqual([]);
-    expect(visibleText(modal.render())).toMatch(/→ Ask User +disabled · default/);
+    expect(visibleText(modal.render())).toMatch(/→ 3\. Ask User +disabled · default/);
     modal.input('k');
-    expect(visibleText(modal.render())).toMatch(/→ P2P Council +disabled · default/);
+    expect(visibleText(modal.render())).toMatch(/→ 2\. P2P Council +disabled · default/);
     modal.input('\x1b[B');
-    expect(visibleText(modal.render())).toMatch(/→ Ask User +disabled · default/);
+    expect(visibleText(modal.render())).toMatch(/→ 3\. Ask User +disabled · default/);
     modal.input('\x1b[A');
-    expect(visibleText(modal.render())).toMatch(/→ P2P Council +disabled · default/);
+    expect(visibleText(modal.render())).toMatch(/→ 2\. P2P Council +disabled · default/);
     modal.input(dismiss);
     expect(modal.completed).toEqual([{ action: 'close' }]);
   });
@@ -105,7 +105,7 @@ describe('Arsenal modal', () => {
     modal.input('\r');
     writeConfig(globalPath, '{"multiverse":{"enabled":true}}');
     modal.input('q');
-    expect(visibleText(modal.render())).toMatch(/→ Multiverse +enabled · global/);
+    expect(visibleText(modal.render())).toMatch(/→ 1\. Multiverse +enabled · global/);
     expect(modal.render().join('\n')).not.toContain('reload for changes to take effect');
   });
 
@@ -119,14 +119,14 @@ describe('Arsenal modal', () => {
 
     modal.input('q');
     const list = modal.render();
-    expect(visibleText(list)).toMatch(/→ Tmux Popup +enabled · global/);
+    expect(visibleText(list)).toMatch(/→ 4\. Tmux Popup +enabled · global/);
     expect(list.at(-3)).toBe(footer);
     expect(visibleText(list.slice(-2, -1))).toBe('  enter manage • esc close');
 
     modal.input('q');
     expect(modal.completed).toEqual([{ action: 'close' }]);
     const reopened = open(factory).render();
-    expect(visibleText(reopened)).toMatch(/  Tmux Popup +enabled · global/);
+    expect(visibleText(reopened)).toMatch(/  4\. Tmux Popup +enabled · global/);
     expect(reopened).not.toContain(footer);
   });
 
@@ -137,6 +137,52 @@ describe('Arsenal modal', () => {
     modal.input('j', 'j', '\r');
     await modal.confirmWrite();
     modal.input('q');
-    expect(visibleText(modal.render())).toMatch(/→ Ask User +enabled · global, project override/);
+    expect(visibleText(modal.render())).toMatch(/→ 3\. Ask User +enabled · global, project override/);
+  });
+
+  test('digit shortcuts activate rows like Enter from any cursor position', () => {
+    const modal = open(buildArsenalModalFactory({ store, isActive: id => id !== 'p2p_council' }));
+    modal.input('j', 'j', '2');
+    expect(modal.completed).toEqual([]);
+    expect(visibleText(modal.render())).toContain('Enable');
+    modal.input('q');
+    expect(visibleText(modal.render())).toMatch(/→ 2\. P2P Council/);
+
+    const active = open(buildArsenalModalFactory({ store, isActive: () => true }));
+    active.input('j', 'j', 'j', '2');
+    expect(active.completed).toEqual([{ action: 'open-feature', id: 'p2p_council' }]);
+  });
+
+  test('shortcut 1 opens Multiverse when active and settings for 3 and 4', () => {
+    const active = open(buildArsenalModalFactory({ store, isActive: () => true }));
+    active.input('1');
+    expect(active.completed).toEqual([{ action: 'open-feature', id: 'multiverse' }]);
+    for (const [key, name] of [['3', 'Ask User'], ['4', 'Tmux Popup']] as const) {
+      const modal = open();
+      modal.input(key);
+      expect(modal.completed).toEqual([]);
+      expect(visibleText(modal.render())).toContain('Enable');
+      modal.input('q');
+      expect(visibleText(modal.render())).toMatch(new RegExp(`→ ${key}\\. ${name}`));
+    }
+  });
+
+  test('a pending g is reset by a shortcut and does not turn the next g into gg', () => {
+    const modal = open();
+    modal.input('j', 'j', 'g', '4', 'q', 'g');
+    expect(visibleText(modal.render())).toMatch(/→ 4\. Tmux Popup/);
+    modal.input('g');
+    expect(visibleText(modal.render())).toMatch(/→ 1\. Multiverse/);
+  });
+
+  test('ignores unmapped digits and digits inside settings', () => {
+    const modal = open();
+    modal.input('0', '5', '9');
+    expect(visibleText(modal.render())).toMatch(/→ 1\. Multiverse/);
+    modal.input('\r', '3', '4');
+    expect(modal.completed).toEqual([]);
+    expect(visibleText(modal.render())).toMatch(/→ Enable/);
+    modal.input('q');
+    expect(visibleText(modal.render())).toMatch(/→ 1\. Multiverse/);
   });
 });

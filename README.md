@@ -22,7 +22,7 @@ Feature objects are shallow-merged, so a project override only replaces the fiel
 
 ### Manage features in the TUI
 
-Run `/open-arsenal` or emit the Pi Vim key event `pi.vimKeys.event:pi-arsenal.open_arsenal` to open the Arsenal menu, even when every feature is disabled. Each row shows the on-disk enabled state and its base scope (`global` or `default`), followed by `, project override` when the trusted project sets `enabled`. Use `j`/`k` or the arrow keys to move, Enter to select, and Esc or `q` to go back.
+Run `/open-arsenal` or emit the Pi Vim key event `pi.vimKeys.event:pi-arsenal.open_arsenal` to open the Arsenal menu, even when every feature is disabled. Each row shows the on-disk enabled state and its base scope (`global` or `default`), followed by `, project override` when the trusted project sets `enabled`. Use `j`/`k` or the arrow keys to move, Enter to select, and Esc or `q` to go back. On the feature list, press `1` Multiverse, `2` P2P Council, `3` Ask User or `4` Tmux Popup to select that row immediately, as if you pressed Enter on it; digits do nothing elsewhere.
 
 If Multiverse or p2p council is active in the current session, selecting it opens its own modal. Other selections open feature settings. Settings offer only **Enable** or **Disable**, whichever changes the current state. Without a project override, that action saves globally, and a trusted project also gets **Enable in this project** or **Disable in this project**. With a project override, **Enable** or **Disable** saves to the project instead, and **Reset project override** restores the global or default value.
 

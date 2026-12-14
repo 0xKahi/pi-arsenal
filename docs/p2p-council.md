@@ -91,6 +91,8 @@ create:  create new  →  council name  →  member name  →  member role  → 
 join:    council     →  detail view   →  Join         →  member name  →  member role  →  join the council
 ```
 
+When creating, leave the council name blank (or whitespace only) in either Vim mode to get a generated six-character lowercase hex name such as `dae18a`; the field hints at this. A generated candidate that matches a live council is retried automatically, up to five attempts, before an error is shown on the name step. The resolved name is written back into the field and shown in the next heading, so after Esc back from member name you can edit it, or clear it to generate a fresh one. Nothing is reserved: the council is created only after the role step, and if the name is taken meanwhile the final conflict error is shown. Manually typed names keep the usual validation and duplicate check, and member names are still required.
+
 The mini-vim inputs start in insert mode. Member name and role are prefilled from the resolved defaults, with the caret at the end. Enter confirms in either mode. Use Shift+Enter to add a newline in the role editor. You can submit an empty role, including by clearing the prefill. With the default Vim bindings, press Esc once to switch to normal mode, then again to go back one step without connecting.
 
 - The name must be **at least one character** and contain **no whitespace**.
@@ -210,7 +212,43 @@ Inbound Pi messages appear in a rounded `p2p-council` box with a message count, 
 
 ### Status widget
 
-When connected in TUI mode, the widget below the editor frames the council name and member count. Each aligned member row shows a status indicator (green = idle, yellow = thinking, accent color = tool use), a colored harness badge, the agent name, and the model ID and context usage bar when available. The widget adapts to terminal width and updates as members join, leave, or change status, model, or context usage.
+When connected in TUI mode, the widget below the editor frames the council name and member count. Each aligned member row shows a status indicator (green = idle, yellow = thinking, accent color = tool use), a colored harness badge, the agent name, and the model ID and context meter when available. The widget adapts to terminal width and updates as members join, leave, or change status, model, or context usage.
+
+The context meter matches Spawn's eight pressure-colored segments (green up to 20%, yellow up to 50%, red above) with a one-decimal percentage, but the percentage stays cyan at every width. Full width:
+
+```text
+┏━ review-council ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+ ●  [pi]      rex   gpt-5.6-sol  ctx ▰▱▱▱▱▱▱▱ 17% (100k)
+ ●  [claude]  peer  opus-5       ctx ▰▰▱▱▱▱▱▱ 25% (500k)
+ ●  [gemini]  adv   gemini-3     ctx ?
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━3 members ┛
+```
+
+As space shrinks, every row drops detail together: first the window, then the `ctx` label, then the bar. Only the percentage remains before the model is truncated and omitted. Unknown usage (unreported tokens or an invalid window) shows `ctx ?`, or just `?` once the label is gone, and is never shown as `0%`. A member with no context snapshot has a blank context field. Compact (36 columns):
+
+```text
+┏━ review-council ━━━━━━━━━━━━━━━━━┓
+ ● [pi]     rex  gpt-5.6-sol 17%
+ ● [claude] peer opus-5      25%
+ ● [gemini] adv  gemini-3    ?
+┗━━━━━━━━━━━━━━━━━━━━━━━━3 members ┛
+```
+
+#### Harness icons
+
+When Pi reports Kitty graphics support (for example in Rex), the harness badge in each row is replaced by the Pi, Claude Code or Antigravity logo in a two-column, one-row slot. Icons load lazily, only for harnesses that are visible, and the colored text badge stays until the icon is ready. A failed load keeps the badge. Rows keep their alignment; the icon is simply two cells wide in place of the badge:
+
+```text
+┏━ review-council ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+ ●  <pi>  rex   gpt-5.6-sol  ctx ▰▱▱▱▱▱▱▱ 17% (100k)
+ ●  <cl>  peer  opus-5       ctx ▰▰▱▱▱▱▱▱ 25% (500k)
+ ●  <ag>  adv   gemini-3     ctx ?
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━3 members ┛
+```
+
+`<pi>`, `<cl>` and `<ag>` stand for the two-cell images. Without Kitty graphics (for example in tmux or an unsupported terminal) nothing is loaded or emitted and the unchanged colored text badges shown above are used. Tool-result badges (`p2p_ls`, `p2p_chat`, `p2p_council`) are always text. Icons are removed when a member leaves, rows reorder, the terminal narrows until the harness column is dropped, or the council disconnects.
+
+Pi's compositor leaves out an overlay's text on any row that carries an image, even when the icon sits outside the overlay's columns. While an overlay (such as the modal in `overlay` layout) is open, the widget therefore keeps each icon's two-column slot blank instead of swapping to the wider text badge, so columns do not shift. Icons return when the overlay closes. Removed, moved, reassigned or hidden icons are deleted once, at the start of the first affected row.
 
 ## Modal Interface
 
@@ -218,7 +256,7 @@ The `/p2p-council` command and its Pi Vim key event open on the **Councils** tab
 
 The **Council Detail** view is a selectable list. Highlight **Join** or **Leave** and press Enter to act on the connection. Member rows show model, harness, working directory, connection type (host or client), and a shortened role (or `no role defined`). Highlight a member and press Enter to see their full details and role.
 
-Use `Tab` or `Shift+Tab` to switch between **Councils**, **Setup**, and **Settings**. When a name or role field is focused, those keys stay with the input instead of switching tabs. The modal uses the configured `p2p_council.layout`: `"inline"` (rendered in-place) or `"overlay"` (floating above content).
+The tab strip shows bracketed labels, `[Councils]  [Setup]  [Settings]`, with the active tab highlighted in both inline and overlay layouts. Use `Tab` or `Shift+Tab` to switch between them. When a name or role field is focused, those keys stay with the input instead of switching tabs. The modal uses the configured `p2p_council.layout`: `"inline"` (rendered in-place) or `"overlay"` (floating above content).
 
 **Setup** shows the terminal requirement for agent-managed membership, allowed harnesses, and separate **Pi variants**, **Claude variants**, and **Gemini variants** sections. Gemini rows show the variant name and any available `model:` and `effort:` values. Without a supported pane it reports `p2p_council: disabled (requires tmux or rex terminal)`. This does not prevent manual connections or use of the messaging tools.
 

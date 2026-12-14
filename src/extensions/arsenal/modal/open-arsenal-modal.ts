@@ -26,10 +26,11 @@ export function buildArsenalModalFactory({ store, isActive }: ArsenalModalOption
       label: 'Features',
       items: ARSENAL_FEATURES,
       renderRow: (feature, selected) => {
+        const prefix = `${ARSENAL_FEATURES.indexOf(feature) + 1}.`;
         const { enabled, global, project } = snapshot.features[feature.id];
         const scope = `${global === undefined ? 'default' : 'global'}${project === undefined ? '' : ', project override'}`;
         const status = `${enabled ? 'enabled' : 'disabled'} · ${scope}`;
-        return renderMenuRow(theme, feature.label, status, selected, NAME_WIDTH);
+        return renderMenuRow(theme, feature.label, status, selected, NAME_WIDTH, prefix);
       },
       onConfirm: feature => {
         if (feature.hasOwnModal && isActive(feature.id)) {
@@ -62,6 +63,15 @@ export function buildArsenalModalFactory({ store, isActive }: ArsenalModalOption
         return [rule, ...body, rule];
       },
       handleInput(data) {
+        const shortcut = settings === undefined ? /^[1-9]$/.test(data) && ARSENAL_FEATURES[Number(data) - 1] : undefined;
+        if (shortcut) {
+          navigation.reset();
+          list.handleNavigation('first');
+          for (let i = 1; i < Number(data); i++) list.handleNavigation('step-forward');
+          list.handleNavigation('confirm');
+          tui.requestRender();
+          return;
+        }
         const { action } = navigation.consume(data);
         if (action === 'dismiss') {
           if (!settings) {

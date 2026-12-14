@@ -293,6 +293,168 @@ describe('buildCouncilModalFactory', () => {
     expect(rendered).toContain('Register Council Name');
   });
 
+  test('tab strip is bracketed with active styling following the selection', () => {
+    const state = spawn('agent-a');
+    const theme = { ...miniVimTestTheme, bold: (t: string) => t, fg: (c: string, t: string) => (c === 'accent' ? `<<${t}>>` : t) } as Theme;
+    for (const layout of ['inline', 'bordered'] as const) {
+      const { tui } = createFakeVimTui();
+      const dialog = buildCouncilModalFactory(state, [], modalOptions())(tui, theme, keybindings, () => {}, layout) as CouncilDialog;
+      dialogs.push(dialog);
+      const expectActive = (active: string) => {
+        const text = renderText(dialog, 80);
+        for (const l of ['Councils', 'Setup', 'Settings']) {
+          expect(text).toContain(l === active ? `<<[${l}]>>` : `[${l}]`);
+          if (l !== active) expect(text).not.toContain(`<<[${l}]>>`);
+        }
+        expect(dialog.activeTab.label).toBe(active);
+      };
+      expectActive('Councils');
+      for (const label of ['Setup', 'Settings', 'Councils']) {
+        dialog.handleInput('\t');
+        expectActive(label);
+      }
+      dialog.handleInput('\x1b[Z');
+      expectActive('Settings');
+    }
+  });
+
+  for (const mode of ['insert', 'normal'] as const) {
+    for (const blank of ['', '   ']) {
+      test(`blank council name (${JSON.stringify(blank)}) in ${mode} mode generates a hex name used on creation`, async () => {
+        const state = spawn('agent-a');
+        const { dialog } = makeDialog(buildCouncilModalFactory(state, [], modalOptions()));
+        dialog.focused = true;
+        dialog.handleInput('\r');
+        expect(renderText(dialog)).toContain('Leave blank for an automatic name');
+        for (const char of blank) dialog.handleInput(char);
+        if (mode === 'normal') dialog.handleInput('\x1b');
+        dialog.handleInput('\r');
+        await Bun.sleep(30);
+
+        const match = /Create "([0-9a-f]{6})" as/.exec(renderText(dialog));
+        expect(match).not.toBeNull();
+        const name = match?.[1] ?? '';
+        expect(state.isConnected()).toBe(false);
+        dialog.handleInput('\r');
+        await Bun.sleep(0);
+        dialog.handleInput('\r');
+        await Bun.sleep(30);
+        expect(state.getCouncilName()).toBe(name);
+      });
+    }
+  }
+
+  test('generated name stays editable after back-navigation and clearing regenerates', async () => {
+    const state = spawn('agent-a');
+    const { dialog } = makeDialog(buildCouncilModalFactory(state, [], modalOptions()));
+    dialog.focused = true;
+    dialog.handleInput('\r');
+    dialog.handleInput(' ');
+    dialog.handleInput('\r');
+    await Bun.sleep(30);
+    const first = /Create "([0-9a-f]{6})" as/.exec(renderText(dialog))?.[1];
+    expect(first).toBeDefined();
+
+    dialog.handleInput('\x1b');
+    dialog.handleInput('\x1b');
+    expect(renderText(dialog)).toContain(`I ${first}`);
+    expect(state.isConnected()).toBe(false);
+
+    dialog.handleInput('x');
+    dialog.handleInput('\r');
+    await Bun.sleep(30);
+    expect(renderText(dialog)).toContain(`Create "${first}x" as`);
+
+    dialog.handleInput('\x1b');
+    dialog.handleInput('\x1b');
+    for (let i = 0; i < 10; i++) dialog.handleInput('\x7f');
+    dialog.handleInput('\r');
+    await Bun.sleep(30);
+    expect(/Create "([0-9a-f]{6})" as/.test(renderText(dialog))).toBe(true);
+  });
+
+  test('generated names retry up to five conflicts then error without advancing', async () => {
+    const state = spawn('agent-a');
+    const candidates: string[] = [];
+    let conflicts = 4;
+    state.findLiveCouncilConflict = async name => {
+      candidates.push(name);
+      return conflicts-- > 0 ? 'taken' : undefined;
+    };
+    const { dialog } = makeDialog(buildCouncilModalFactory(state, [], modalOptions()));
+    dialog.handleInput('\r');
+    dialog.handleInput('\r');
+    await Bun.sleep(30);
+    expect(candidates).toHaveLength(5);
+    for (const c of candidates) expect(c).toMatch(/^[0-9a-f]{6}$/);
+    expect(renderText(dialog)).toContain(`Create "${candidates[4]}" as`);
+
+    dialog.handleInput('\x1b');
+    dialog.handleInput('\x1b');
+    candidates.length = 0;
+    conflicts = 5;
+    for (let i = 0; i < 6; i++) dialog.handleInput('\x7f');
+    dialog.handleInput('\r');
+    await Bun.sleep(30);
+    expect(candidates).toHaveLength(5);
+    const rendered = renderText(dialog);
+    expect(rendered).toContain('Could not generate a free council name');
+    expect(rendered).toContain('Register Council Name');
+    expect(state.isConnected()).toBe(false);
+  });
+
+  test('lookup errors while generating propagate immediately', async () => {
+    const state = spawn('agent-a');
+    let calls = 0;
+    state.findLiveCouncilConflict = async () => {
+      calls++;
+      throw new Error('registry down');
+    };
+    const { dialog } = makeDialog(buildCouncilModalFactory(state, [], modalOptions()));
+    dialog.handleInput('\r');
+    dialog.handleInput('\r');
+    await Bun.sleep(30);
+    expect(calls).toBe(1);
+    expect(renderText(dialog)).toContain('registry down');
+  });
+
+  test('manual names are validated and member name stays required', async () => {
+    const state = spawn('agent-a');
+    const { dialog } = makeDialog(buildCouncilModalFactory(state, [], modalOptions()));
+    dialog.focused = true;
+    dialog.handleInput('\r');
+    for (const char of 'a/b') dialog.handleInput(char);
+    dialog.handleInput('\r');
+    await Bun.sleep(10);
+    expect(renderText(dialog)).toContain('path separators');
+
+    for (let i = 0; i < 3; i++) dialog.handleInput('\x7f');
+    for (const char of 'ok') dialog.handleInput(char);
+    dialog.handleInput('\r');
+    await Bun.sleep(30);
+    for (let i = 0; i < 20; i++) dialog.handleInput('\x7f');
+    dialog.handleInput('\r');
+    expect(renderText(dialog)).toContain('Member name is required.');
+    expect(state.isConnected()).toBe(false);
+  });
+
+  test('a generated name taken while editing the role fails at final creation', async () => {
+    const state = spawn('agent-a');
+    const { dialog } = makeDialog(buildCouncilModalFactory(state, [], modalOptions()));
+    dialog.handleInput('\r');
+    dialog.handleInput('\r');
+    await Bun.sleep(30);
+    const name = /Create "([0-9a-f]{6})" as/.exec(renderText(dialog))?.[1] ?? '';
+    dialog.handleInput('\r');
+    await Bun.sleep(0);
+    const other = spawn('host-b');
+    await other.createCouncil(name);
+    dialog.handleInput('\r');
+    await Bun.sleep(30);
+    expect(renderText(dialog)).toContain('already exists');
+    expect(state.isConnected()).toBe(false);
+  });
+
   test('a duplicate council name never reaches the member-name step', async () => {
     const host = spawn('host-a');
     await host.createCouncil('taken-council');

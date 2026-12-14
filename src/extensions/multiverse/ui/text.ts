@@ -1,4 +1,5 @@
-import { formatTokens } from '../../../libs/format/tokens.ts';
+export { formatCompactTokens, formatPercent } from '../../../libs/format/context-meter.ts';
+
 import { SKILLS_LABEL } from '../constants.ts';
 import type { UiTheme } from './meters.ts';
 
@@ -80,16 +81,6 @@ function stripStack(text: string): string {
 
 function collapse(text: string): string {
   return sanitizeSingleLine(text).replace(/\s+/g, ' ').trim();
-}
-
-/** Compact token count: `999`, `1.5k`, `500k`, `1.0M`. */
-export function formatCompactTokens(count: number): string {
-  return formatTokens(count);
-}
-
-/** One decimal, trailing `.0` removed: `25`, `0.4`, `12.5`. */
-export function formatPercent(percent: number): string {
-  return percent.toFixed(1).replace(/\.0$/, '');
 }
 
 /** `[a, b]` with each name sanitized. */
