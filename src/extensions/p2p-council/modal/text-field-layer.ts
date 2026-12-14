@@ -4,7 +4,7 @@ import type { TUI } from '@earendil-works/pi-tui';
 import type { ModalVim } from '../../../libs/mini-vim';
 import { fitLine, type Hint, hintRow, type ModalLayer } from '../../../libs/modal';
 
-export type SubmitResult = { success: true } | { success: false; error: string };
+export type SubmitResult = { success: true; value?: string } | { success: false; error: string };
 
 export interface TextFieldLayerOptions {
   theme: Theme;
@@ -12,6 +12,8 @@ export interface TextFieldLayerOptions {
   vim: ModalVim;
   heading: string;
   initialText?: string;
+  /** Muted line shown under the input. */
+  hint?: string;
   confirmLabel: string;
   busyLabel: string;
   busyMessage: string;
@@ -69,8 +71,9 @@ export class TextFieldLayer implements ModalLayer {
   }
 
   public render(width: number, height: number | undefined): string[] {
-    const { theme, heading, busyMessage } = this.options;
+    const { theme, heading, busyMessage, hint } = this.options;
     const lines = [theme.fg('mdHeading', heading), '', ...this.input.render(width)];
+    if (hint) lines.push(theme.fg('muted', hint));
     if (this.busy) lines.push('', theme.fg('muted', busyMessage));
     else if (this.error) lines.push('', theme.fg('error', this.error));
     lines.push('', hintRow(theme, this.hints()));
@@ -94,7 +97,7 @@ export class TextFieldLayer implements ModalLayer {
     if (!this.active || this.busy) return;
     const { tui, normalize, validate, onSubmit, onAccepted } = this.options;
     const raw = this.input.getValue();
-    const value = normalize ? normalize(raw) : raw;
+    let value = normalize ? normalize(raw) : raw;
     this.error = validate(value);
     if (this.error) {
       tui.requestRender();
@@ -110,6 +113,11 @@ export class TextFieldLayer implements ModalLayer {
         if (!result.success) {
           this.error = result.error;
           return;
+        }
+        if (result.value !== undefined) {
+          value = result.value;
+          this.input.setValue(value);
+          this.input.handleInput('\x1b[F'); // keep the caret at the end for edits after Back
         }
       }
       const accepted = onAccepted(value);

@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { dye } from '@0xkahi/cli-dye';
 import type { Theme } from '@earendil-works/pi-coding-agent';
-import { visibleWidth } from '@earendil-works/pi-tui';
+import { getCapabilities, resetCapabilitiesCache, setCapabilities, visibleWidth } from '@earendil-works/pi-tui';
+import { COMMON_COLORS } from '../../../../src/constants';
 import { STATUS_WIDGET_KEY } from '../../../../src/extensions/p2p-council/constants';
 import { P2pCouncilState, type P2pCouncilStateDeps } from '../../../../src/extensions/p2p-council/p2p-council-state';
 import { CouncilRegistry } from '../../../../src/extensions/p2p-council/registry.util';
@@ -47,7 +48,10 @@ function makeUiSpy() {
 
 function mountWidget(call: { content: unknown }, requestRender = () => {}) {
   expect(typeof call.content).toBe('function');
-  const factory = call.content as (tui: { requestRender: () => void }, theme: Theme) => {
+  const factory = call.content as (
+    tui: { requestRender: () => void },
+    theme: Theme,
+  ) => {
     render: (width: number) => string[];
     invalidate: () => void;
   };
@@ -64,11 +68,14 @@ describe('status widget controller', () => {
   const created: P2pCouncilState[] = [];
 
   beforeEach(() => {
+    // Pin text-only rendering regardless of the host terminal.
+    setCapabilities({ ...getCapabilities(), images: null });
     dir = mkdtempSync(join(tmpdir(), 'p2p-widget-'));
     registry = new CouncilRegistry(PathUtil.findFile(dir));
   });
 
   afterEach(() => {
+    resetCapabilitiesCache();
     for (const state of created) state.dispose();
     created.length = 0;
     rmSync(dir, { recursive: true, force: true });
@@ -177,13 +184,13 @@ describe('status widget controller', () => {
       };
       expect(column(piRow, 'model-a')).toBe(column(claudeRow, 'model-b'));
       expect(column(piRow, 'model-a')).toBe(column(geminiRow, 'model-c'));
-      expect(column(piRow, '[#')).toBe(column(claudeRow, '[#'));
+      expect(column(piRow, '▰')).toBe(column(claudeRow, '▰'));
       expect(column(piRow, '17%')).toBe(column(claudeRow, '100%'));
 
       const narrow = P2PWidgetController.renderLines(state, theme, 17);
       expect(narrow.every(line => visibleWidth(line) <= 17)).toBe(true);
-      expect(dye.strip(narrow[1] ?? '')).toMatch(/\[pi\]\s+… 17%$/);
-      expect(dye.strip(narrow[2] ?? '')).toMatch(/\[claude\]\s+… 100%$/);
+      expect(dye.strip(narrow[1] ?? '')).toMatch(/\[pi\]\s+…\s+17%$/);
+      expect(dye.strip(narrow[2] ?? '')).toMatch(/\[claude\]\s+…\s+100%$/);
     } finally {
       dye.setEnabled(undefined);
       roster.mockRestore();
@@ -225,5 +232,140 @@ describe('status widget controller', () => {
     expect(dye.strip(renderCall(calls[0]!, 12)[1] ?? '')).toMatch(/\[pi\]\s+… 17%$/);
     expect(dye.strip(renderCall(calls[0]!, 5)[1] ?? '')).toContain('[pi]');
     expect(dye.strip(renderCall(calls[0]!, 1)[1] ?? '')).toBe('●');
+  });
+  describe('context meter', () => {
+    type Context = { tokens: number | null; contextWindow: number } | undefined;
+    const rosterOf = (state: P2pCouncilState, members: { name: string; context?: Context; model?: string; harness?: 'claude' }[]) =>
+      spyOn(state, 'getRoster').mockReturnValue(
+        members.map(({ name, context, model, harness }) => ({
+          identity: { name, model, harness, context },
+          connectionType: 'client' as const,
+          isSelf: false,
+          status: { kind: 'idle' as const, since: 0 },
+        })),
+      );
+    const rows = (state: P2pCouncilState, width: number) => P2PWidgetController.renderLines(state, theme, width).slice(1, -1);
+    const plain = (lines: string[]) => lines.map(line => dye.strip(line).trimEnd());
+    const cyan = '\x1b[38;2;';
+
+    test('renders the full Spawn-style meter with cyan percentage', () => {
+      const state = spawn('m');
+      const roster = rosterOf(state, [{ name: 'a', context: { tokens: 125_000, contextWindow: 500_000 } }]);
+      dye.setEnabled(true);
+      try {
+        const [row = ''] = rows(state, 80);
+        expect(dye.strip(row)).toContain('ctx ▰▰▱▱▱▱▱▱ 25% (500k)');
+        expect(dye.strip(row)).not.toContain('(500k) ');
+        expect(row).toContain(dye.colorize('25%', { fg: dye.hex(COMMON_COLORS.shinyCyan) }));
+        expect(row.includes(cyan)).toBe(true);
+      } finally {
+        dye.setEnabled(undefined);
+        roster.mockRestore();
+      }
+    });
+
+    test('uses Spawn pressure thresholds and decimal precision', () => {
+      const state = spawn('m');
+      const colors: Record<string, string> = {};
+      const colorTheme = { fg: (color: string, text: string) => `<${color}>${text}</${color}>`, bold: (t: string) => t } as Theme;
+      const roster = rosterOf(state, [
+        { name: 'a', context: { tokens: 4, contextWindow: 1000 } },
+        { name: 'b', context: { tokens: 200, contextWindow: 1000 } },
+        { name: 'c', context: { tokens: 201, contextWindow: 1000 } },
+        { name: 'd', context: { tokens: 500, contextWindow: 1000 } },
+        { name: 'e', context: { tokens: 501, contextWindow: 1000 } },
+      ]);
+      try {
+        const lines = P2PWidgetController.renderLines(state, colorTheme, 100).slice(1, -1);
+        for (const [i, name] of ['a', 'b', 'c', 'd', 'e'].entries()) colors[name] = /<(\w+)>▰/.exec(lines[i] ?? '')?.[1] ?? '';
+        expect(colors).toEqual({ a: 'success', b: 'success', c: 'warning', d: 'warning', e: 'error' });
+        const text = plain(lines);
+        expect(text[0]).toContain('0.4%');
+        expect(text[2]).toContain('20.1%');
+        expect(text[1]).toContain(' 20% ');
+      } finally {
+        roster.mockRestore();
+      }
+    });
+
+    test('keeps cyan percentage at every width and never rounds narrow values to integers', () => {
+      const state = spawn('m');
+      const roster = rosterOf(state, [
+        { name: 'a', context: { tokens: 125, contextWindow: 1000 } },
+        { name: 'b', context: { tokens: 4, contextWindow: 1000 } },
+      ]);
+      dye.setEnabled(true);
+      try {
+        for (const width of [80, 44, 40, 30, 17]) {
+          const [first = '', second = ''] = rows(state, width);
+          expect(first).toContain(dye.colorize('12.5%', { fg: dye.hex(COMMON_COLORS.shinyCyan) }));
+          expect(second).toContain(dye.colorize('0.4%', { fg: dye.hex(COMMON_COLORS.shinyCyan) }));
+        }
+      } finally {
+        dye.setEnabled(undefined);
+        roster.mockRestore();
+      }
+    });
+
+    test('contracts window, label, then bar for the whole roster before touching the model', () => {
+      const state = spawn('m');
+      const roster = rosterOf(state, [
+        { name: 'aa', model: 'mm', context: { tokens: 50, contextWindow: 100 } },
+        { name: 'bb', model: 'mm', context: { tokens: null, contextWindow: 100 } },
+        { name: 'cc', model: 'mm' },
+      ]);
+      try {
+        const at = (width: number) => plain(rows(state, width));
+        expect(at(60)).toEqual([' ●  [pi]  aa  mm  ctx ▰▰▰▰▱▱▱▱ 50% (100)', ' ●  [pi]  bb  mm  ctx ?', ' ●  [pi]  cc  mm']);
+        expect(at(33)).toEqual([' ● [pi] aa mm ctx ▰▰▰▰▱▱▱▱ 50%', ' ● [pi] bb mm ctx ?', ' ● [pi] cc mm']);
+        expect(at(29)).toEqual([' ● [pi] aa mm ▰▰▰▰▱▱▱▱ 50%', ' ● [pi] bb mm ?', ' ● [pi] cc mm']);
+        expect(at(19)).toEqual([' ● [pi] aa mm 50%', ' ● [pi] bb mm ?', ' ● [pi] cc mm']);
+        const tight = at(17);
+        expect(tight[0]).toMatch(/mm 50%$|m… 50%$|… 50%$/);
+        expect(tight[1]).toMatch(/\?$/);
+      } finally {
+        roster.mockRestore();
+      }
+    });
+
+    test('distinguishes unknown usage from a missing snapshot and invalid windows', () => {
+      const state = spawn('m');
+      const roster = rosterOf(state, [
+        { name: 'a', context: { tokens: null, contextWindow: 100 } },
+        { name: 'b', context: { tokens: 10, contextWindow: 0 } },
+        { name: 'c' },
+      ]);
+      try {
+        const [a, b, c] = plain(rows(state, 80));
+        expect(a).toMatch(/a\s+ctx \?$/);
+        expect(b).toMatch(/b\s+ctx \?$/);
+        expect(c).toMatch(/c$/);
+        expect(a).not.toContain('0%');
+        const [compactA, , compactC] = plain(rows(state, 12));
+        expect(compactA).toMatch(/\?$/);
+        expect(compactA).not.toContain('ctx');
+        expect(compactC).not.toMatch(/\?|%/);
+      } finally {
+        roster.mockRestore();
+      }
+    });
+
+    test('never overflows across narrow widths with mixed rows and wide names', () => {
+      const state = spawn('m');
+      const roster = rosterOf(state, [
+        { name: '界界界界界界界界', model: 'provider/long-model-id', harness: 'claude', context: { tokens: 1_234_567, contextWindow: 2_000_000 } },
+        { name: 'b', model: 'x', context: { tokens: null, contextWindow: 1 } },
+        { name: 'c', context: undefined },
+      ]);
+      try {
+        for (let width = 40; width >= 0; width--) {
+          const lines = P2PWidgetController.renderLines(state, theme, width);
+          expect(lines.every(line => visibleWidth(line) <= width)).toBe(true);
+        }
+        expect(plain(rows(state, 40))[0]).toMatch(/61\.7%$/);
+      } finally {
+        roster.mockRestore();
+      }
+    });
   });
 });

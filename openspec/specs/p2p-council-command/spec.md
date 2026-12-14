@@ -74,7 +74,7 @@ Selecting a council SHALL open a `PresetsTab`-style selectable detail view showi
 
 ### Requirement: Create-council view
 
-The `create new` entry SHALL push a council-name view, then the member-name step, then the member-role editor step inside the configured modal layout. Submitting council name advances to member name without creating; submitting member name advances to role; submitting role (including empty) creates and hosts the council. Esc in normal mode pops one step at a time without creating.
+The `create new` entry SHALL push a council-name view, then the member-name step, then the member-role editor step inside the configured modal layout. A blank or whitespace-only submission SHALL generate a six-character lowercase hexadecimal name. Submitting a resolved council name advances to member name without creating; submitting member name advances to role; submitting role (including empty) creates and hosts the council. Esc in normal mode pops one step at a time without creating.
 
 #### Scenario: Creating and connecting
 - **WHEN** the user enters council name `my-council`, submits member name `fixer`, and submits role `coordinate frontend tasks` (or empty role)
@@ -103,6 +103,20 @@ The `create new` entry SHALL push a council-name view, then the member-name step
 #### Scenario: Rejecting a duplicate name
 - **WHEN** the user submits a name that matches a live registered council
 - **THEN** the create view shows an error, the member-name step is not shown, and no council is created
+
+#### Scenario: Automatic name
+- **WHEN** the user opens creation and submits the blank field in insert or normal mode
+- **THEN** the field has advertised automatic naming and the next heading shows the generated name such as `dae18a`
+- **AND** submitting member name and role creates the council with that same name
+
+#### Scenario: Back to generated name
+- **WHEN** the user returns from member name after submitting only spaces
+- **THEN** the resolved name remains editable and clearing it permits a fresh generation
+
+#### Scenario: Generated conflict
+- **WHEN** a generated candidate matches a live council
+- **THEN** the modal automatically retries with a fresh candidate and advances only on a free name
+- **AND** exhausting the bounded attempts shows an error on the council-name step without creating anything
 
 ### Requirement: Member-name step before registering
 
@@ -177,7 +191,7 @@ Outside a text-focused view, the modal SHALL support vim-style navigation (j/k a
 
 ### Requirement: Council modal Settings tab
 
-The council modal SHALL have three tabs: the council list, `Setup`, and `Settings`, and SHALL open on the council list. Tab and Shift+Tab SHALL switch tabs only while no text-focused view is shown. The `Settings` tab SHALL offer the feature settings actions specified by open-arsenal for `p2p_council` only, with the same persistence and reload notice, in the configured modal layout.
+The council modal SHALL have three tabs: the council list, `Setup`, and `Settings`, and SHALL open on the council list. The strip SHALL show `[Councils]`, `[Setup]` and `[Settings]` with standard tab spacing. Tab and Shift+Tab SHALL switch tabs only while no text-focused view is shown. The `Settings` tab SHALL offer the feature settings actions specified by open-arsenal for `p2p_council` only, with the same persistence and reload notice, in the configured modal layout.
 
 #### Scenario: Opening shows the council list
 - **WHEN** the user runs `/p2p-council` or emits its Pi Vim key event
@@ -198,6 +212,10 @@ The council modal SHALL have three tabs: the council list, `Setup`, and `Setting
 #### Scenario: Overlay layout
 - **WHEN** `p2p_council.layout` is `overlay` and the user switches to the `Setup` or `Settings` tab
 - **THEN** the tab is shown in the same overlay interaction
+
+#### Scenario: Switching bracketed tabs
+- **WHEN** the user switches tabs in inline or overlay layout
+- **THEN** all three labels remain bracketed and active styling follows the selected tab
 
 ### Requirement: Member-role editor step
 
