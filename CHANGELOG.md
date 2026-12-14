@@ -1,5 +1,11 @@
 # @0xkahi/pi-arsenal
 
+## 0.10.7
+
+### Patch Changes
+
+- 8322ef6: Refine Megamind orchestration prompt, subagent metadata, spawn/p2p_chat tool guidelines, and add the `pi.vimKeys.event:pi-arsenal.multiverse.cycle_preset` Pi Vim key event for forward-cycling Multiverse presets.
+
 ## 0.10.6
 
 ### Patch Changes
