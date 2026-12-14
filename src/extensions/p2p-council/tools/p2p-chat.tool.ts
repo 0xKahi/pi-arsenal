@@ -23,7 +23,9 @@ const p2pChatSchema = Type.Object({
     Type.Object({
       to: Type.String({ description: 'Target agent name (see p2p_ls)' }),
       message: Type.String({ description: 'Message or prompt to send' }),
-      wait: Type.Boolean({ description: 'Wait for an idle Pi peer to reply; use false to send without waiting for a reply' }),
+      wait: Type.Boolean({
+        description: 'Wait for an idle Pi peer to reply; use false to send without waiting for a reply or when working with external harness',
+      }),
     }),
     { minItems: 1, maxItems: BATCH_MAX_ITEMS, description: 'Ordered requests with one unique target per entry' },
   ),
@@ -41,7 +43,8 @@ export function createP2pChatTool(source: P2pStateSource): ToolDefinition<typeof
       'Send messages to council peers concurrently. Set `wait: true` to await a reply from an idle Pi peer, or `wait: false` for asynchronous messaging on any harness.',
     promptSnippet: 'p2p_chat({requests: [{to, message, wait}]}): message council peers',
     promptGuidelines: [
-      'Use p2p_chat to delegate to or coordinate with council peers. Batch distinct targets in one call. For asynchronous requests, continue working without polling for replies. Do not manually capture panes unless explicitly instructed.',
+      'Use p2p_chat to delegate to or coordinate with council peers. Batch distinct targets in one call.',
+      'For asynchronous p2p_chat requests, Never use sleep, busy-waiting, or polling to wait for async council members. after dispatch continue independent work. If none remains, end turn and rely on the incoming message to resume',
     ],
     parameters: p2pChatSchema,
     outputSchema: chatOutputSchema,

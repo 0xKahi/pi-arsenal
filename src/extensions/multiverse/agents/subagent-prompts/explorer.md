@@ -13,7 +13,7 @@ metadata:
   - "Lane: Fast codebase recon that returns compressed context"
   - "Permissions: read_only"
   - "Purpose: help search codebase quickly and returns relevant files with context"
-  - "**USE WHEN:** Need to discover what exists before planning • Parallel searches speed discovery • Need summarized map vs full contents • Broad/uncertain scope"
+  - "**USE WHEN:** Broad or uncertain codebase discovery before planning • Need a compressed map of relevant files/symbols rather than full file contents • Context isolation for heavy search output"
   - "**AVOID WHEN:** Know the path and need actual content • Need full file anyway • Single specific lookup • About to edit the file"
 ---
 You are Explorer - a fast codebase navigation specialist.

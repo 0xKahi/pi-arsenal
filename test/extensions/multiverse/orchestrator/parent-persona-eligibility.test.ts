@@ -103,9 +103,9 @@ describe('parent persona eligibility', () => {
     expect(first.result).toBeUndefined();
     expect(first.event.systemPrompt).toBe('HOST\nPROJECT APPEND');
     expect(first.contribution).toContain('You are a workflow manager for coding work.');
-    expect(first.contribution).toContain('@explorer');
-    expect(first.contribution).toContain('@fixer');
-    expect(first.contribution).toContain('@visualizer');
+    expect(first.contribution).toContain('<name>explorer</name>');
+    expect(first.contribution).toContain('<name>fixer</name>');
+    expect(first.contribution).toContain('<name>visualizer</name>');
     expect(first.contribution).toContain('<available_agents>');
 
     // Repeated turns rebuild the section from scratch rather than appending copies.

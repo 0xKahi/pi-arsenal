@@ -13,6 +13,7 @@ import type {
 } from '@earendil-works/pi-coding-agent';
 import type { ConfigProvider } from '../../../src/config/config-loader.ts';
 import { SUBAGENT_IDENTITY_CUSTOM_TYPE } from '../../../src/extensions/multiverse/agents/session-identity.ts';
+import { PI_VIM_CYCLE_PRESET_KEY_EVENT_ID, PI_VIM_KEY_EVENT_ID } from '../../../src/extensions/multiverse/constants.ts';
 import { registerMultiverse } from '../../../src/extensions/multiverse/multiverse.extension.ts';
 import { PARENT_AGENT_CUSTOM_TYPE } from '../../../src/extensions/multiverse/orchestrator/parent-agent.ts';
 import { SPAWN_MANIFEST_CUSTOM_TYPE, type SpawnManifest } from '../../../src/extensions/multiverse/tools/spawn/spawn-manifest.ts';
@@ -32,6 +33,7 @@ const setup = (initialEntries: SessionEntry[] = [], persona: 'default' | 'megami
   const tools: Array<ToolDefinition<never, never>> = [];
   let activeTools: string[] = ['read', 'bash'];
   const renderers: string[] = [];
+  const vimHandlers = new Map<string, () => unknown>();
 
   const pi = {
     on: (eventName: string, handler: (event: never, ctx: ExtensionContext) => unknown) => {
@@ -47,7 +49,7 @@ const setup = (initialEntries: SessionEntry[] = [], persona: 'default' | 'megami
     getActiveTools: () => activeTools,
     getAllTools: () => ['read', 'grep', 'find', 'ls', 'bash', 'edit', 'write', 'spawn'].map(name => ({ name })),
     getCommands: () => [],
-    events: { emit: () => {}, on: () => {} },
+    events: { emit: () => {}, on: (name: string, handler: () => unknown) => vimHandlers.set(name, handler) },
   } as unknown as ExtensionAPI;
 
   const config: ConfigProvider = {
@@ -90,8 +92,34 @@ const setup = (initialEntries: SessionEntry[] = [], persona: 'default' | 'megami
 
   const beforeAgentStart = (systemPromptOptions: Pick<BeforeAgentStartEvent['systemPromptOptions'], 'skills' | 'sections'>) =>
     handlers.get('before_agent_start')?.[0]?.({ type: 'before_agent_start', systemPrompt: '', systemPromptOptions } as never, ctx);
-  return { handlers, activation, entries, ctx, tools, renderers, notifications, beforeAgentStart, skillPools, activeTools: () => activeTools };
+  return {
+    handlers,
+    vimHandlers,
+    activation,
+    entries,
+    ctx,
+    tools,
+    renderers,
+    notifications,
+    beforeAgentStart,
+    skillPools,
+    activeTools: () => activeTools,
+  };
 };
+
+describe('preset key event wiring', () => {
+  it('registers a dedicated cycle event alongside the existing modal event', async () => {
+    const runtime = setup();
+    // Let the asynchronous fresh-session initialization finish recording its baseline.
+    await Promise.resolve();
+    expect(PI_VIM_CYCLE_PRESET_KEY_EVENT_ID).toBe('pi.vimKeys.event:pi-arsenal.multiverse.cycle_preset');
+    expect(runtime.vimHandlers.has(PI_VIM_KEY_EVENT_ID)).toBe(true);
+    expect(runtime.vimHandlers.has(PI_VIM_CYCLE_PRESET_KEY_EVENT_ID)).toBe(true);
+    const before = runtime.entries.length;
+    await runtime.vimHandlers.get(PI_VIM_CYCLE_PRESET_KEY_EVENT_ID)?.();
+    expect(runtime.entries).toHaveLength(before);
+  });
+});
 
 describe('spawn manifest persistence', () => {
   it('writes exactly one recoverable manifest entry per dispatched batch', async () => {

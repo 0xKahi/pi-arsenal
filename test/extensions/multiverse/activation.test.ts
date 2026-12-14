@@ -6,7 +6,7 @@ import type { JsonValue } from '@earendil-works/pi-ai';
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from '@earendil-works/pi-coding-agent';
 import type { ConfigProvider } from '../../../src/config/config-loader.ts';
 import * as promptResolver from '../../../src/extensions/multiverse/debug/prompt-resolver.ts';
-import { PI_VIM_KEY_EVENT_ID } from '../../../src/extensions/multiverse/constants.ts';
+import { PI_VIM_CYCLE_PRESET_KEY_EVENT_ID, PI_VIM_KEY_EVENT_ID } from '../../../src/extensions/multiverse/constants.ts';
 import { registerMultiverse } from '../../../src/extensions/multiverse/multiverse.extension.ts';
 import type { SpawnOrchestratorDependencies } from '../../../src/extensions/multiverse/orchestrator/spawn-orchestrator.ts';
 import { SpawnProgress } from '../../../src/extensions/multiverse/tools/spawn/spawn-progress.ts';
@@ -89,7 +89,7 @@ describe('Multiverse activation lifecycle', () => {
     const agentNameEvents: string[] = [];
     const executions: SpawnOrchestratorDependencies[] = [];
     const handlers = new Map<string, (event: never, ctx: ExtensionContext) => unknown>();
-    const vimHandlers = new Map<string, () => void>();
+    const vimHandlers = new Map<string, () => unknown>();
     let command: { handler: (args: string, ctx: ExtensionContext) => Promise<void> } | undefined;
     let modalResult: unknown = { action: 'close' };
     let modalOpenCount = 0;
@@ -99,6 +99,7 @@ describe('Multiverse activation lifecycle', () => {
       level: 'low',
       model: { provider: 'one', id: 'model' },
       refuse: false,
+      waitForModel: undefined as Promise<void> | undefined,
       clamp: undefined as ((level: string) => string) | undefined,
     };
     const flags: { name: string; options: unknown }[] = [];
@@ -123,6 +124,7 @@ describe('Multiverse activation lifecycle', () => {
       },
       setModel: async (model: { provider: string; id: string }) => {
         host.calls.push(`model:${model.provider}/${model.id}`);
+        if (host.waitForModel) await host.waitForModel;
         if (host.refuse) return false;
         host.model = model;
         host.level = 'off'; // Pi resets reasoning on a model switch.
@@ -137,11 +139,12 @@ describe('Multiverse activation lifecycle', () => {
         entries.push({ type: 'custom', id: `entry-${entries.length}`, parentId: null, timestamp: '', customType, data } as SessionEntry),
       events: {
         emit: (_name: string, payload: { agentName: string }) => agentNameEvents.push(payload.agentName),
-        on: (name: string, handler: () => void) => vimHandlers.set(name, handler),
+        on: (name: string, handler: () => unknown) => vimHandlers.set(name, handler),
       },
     } as unknown as ExtensionAPI;
     const ctx = {
       mode: 'tui',
+      hasUI: true,
       cwd: '/tmp/project',
       getSystemPrompt: () => 'HOST',
       get model() {
@@ -203,7 +206,12 @@ describe('Multiverse activation lifecycle', () => {
         },
       };
       const result = handlers.get('before_agent_start')?.(event as never, ctx) as { systemPrompt?: string } | undefined;
-      return { result, options: event.systemPromptOptions, contribution: event.systemPromptOptions.sections.orchestrator_role, sections: event.systemPromptOptions.sections };
+      return {
+        result,
+        options: event.systemPromptOptions,
+        contribution: event.systemPromptOptions.sections.orchestrator_role,
+        sections: event.systemPromptOptions.sections,
+      };
     };
     const spawn = (agent = 'researcher') =>
       tool.execute('call', { context: 'shared', tasks: [{ action: 'create', agent, task: 'work' }] } as never, undefined, undefined, ctx);
@@ -249,11 +257,16 @@ describe('Multiverse activation lifecycle', () => {
     expect(runtime.agentNameEvents).toEqual(['MEGAMIND']);
   });
 
-  it.each(['<pi-arsenal insert="unknown" />', '<pi-arsenal insert="pi-tools" broken />', '<pi-arsenal insert="unknown" wrap=yes foo="bar">'])('warns once at activation and strips invalid tag %s without disabling the agent', tag => {
+  it.each([
+    '<pi-arsenal insert="unknown" />',
+    '<pi-arsenal insert="pi-tools" broken />',
+    '<pi-arsenal insert="unknown" wrap=yes foo="bar">',
+  ])('warns once at activation and strips invalid tag %s without disabling the agent', tag => {
     writeFileSync(path.join(directory, 'different-name.md'), source(`before\n${tag}\nafter`));
     const runtime = setup([identity()]);
     runtime.start();
-    const warnings = () => runtime.notifications.filter(message => message.includes('Agent remains available.') && !message.includes('unknown tools'));
+    const warnings = () =>
+      runtime.notifications.filter(message => message.includes('Agent remains available.') && !message.includes('unknown tools'));
     expect(warnings()).toHaveLength(1);
     expect(warnings()[0]).toContain(tag);
     expect(warnings().every(message => message.includes('different-name.md'))).toBe(true);
@@ -1079,6 +1092,192 @@ describe('Multiverse activation lifecycle', () => {
     expect(existsSync(reviewerFile)).toBe(true);
   });
 
+  describe('preset cycling key event', () => {
+    const cycle = (runtime: ReturnType<typeof setup>) => runtime.vimHandlers.get(PI_VIM_CYCLE_PRESET_KEY_EVENT_ID)?.();
+    const configure = (runtime: ReturnType<typeof setup>, persona: 'default' | 'megamind' = 'megamind') =>
+      runtime.setConfig(
+        MultiverseConfigSchema.parse({
+          enabled: true,
+          defaultAgent: persona,
+          presets: { fast: {}, smart: { megamind: { provider: 'two', modelId: 'big', reasoning: 'high' } } },
+        }),
+      );
+
+    it.each(['megamind', 'default'] as const)('cycles forward and wraps with footer and toast feedback under %s', async persona => {
+      const runtime = setup([], true, persona);
+      configure(runtime, persona);
+      await runtime.start('resume');
+      for (const label of ['fast', 'smart', '[default]']) {
+        await cycle(runtime);
+        expect(runtime.notifications.at(-1)).toBe(`multiverse: preset -> ${label}`);
+        expect(runtime.statuses.get('multiverse-preset')).toBe(label === '[default]' ? undefined : `🧠 ${label}`);
+        expect(runtime.activation.parentAgentState.getActive()).toBe(persona);
+      }
+      expect(runtime.entries.map(entry => (entry.type === 'custom' ? entry.customType : ''))).toEqual(Array(3).fill('arsenal-multiverse-preset'));
+      expect(runtime.host.calls).toEqual(['model:two/big', 'level:high']);
+    });
+
+    it('preserves the previous preset on failure and retries without skipping ahead', async () => {
+      const runtime = setup();
+      configure(runtime);
+      await runtime.start('resume');
+      await cycle(runtime);
+      runtime.host.refuse = true;
+      await cycle(runtime);
+      await cycle(runtime);
+      expect(runtime.entries).toHaveLength(1);
+      expect(runtime.statuses.get('multiverse-preset')).toBe('🧠 fast');
+      expect(runtime.host.calls).toEqual(['model:two/big', 'model:two/big']);
+      expect(runtime.notifications.at(-1)).toContain('missing authorization or refused');
+      runtime.host.refuse = false;
+      await cycle(runtime);
+      expect(runtime.entries).toHaveLength(2);
+      expect(runtime.statuses.get('multiverse-preset')).toBe('🧠 smart');
+    });
+
+    it('notices empty presets without recording', async () => {
+      const runtime = setup();
+      await runtime.start('resume');
+      await cycle(runtime);
+      expect(runtime.entries).toEqual([]);
+      expect(runtime.notifications.at(-1)).toBe('multiverse: no named presets configured.');
+    });
+
+    it('suppresses re-entrant events until the parent action completes', async () => {
+      const runtime = setup();
+      configure(runtime);
+      await runtime.start('resume');
+      await cycle(runtime);
+      let release!: () => void;
+      runtime.host.waitForModel = new Promise<void>(resolve => {
+        release = resolve;
+      });
+      const pending = cycle(runtime);
+      await cycle(runtime);
+      expect(runtime.host.calls).toEqual(['model:two/big']);
+      expect(runtime.entries).toHaveLength(1);
+      release();
+      await pending;
+      expect(runtime.entries).toHaveLength(2);
+      await cycle(runtime);
+      expect(runtime.statuses.has('multiverse-preset')).toBe(false);
+    });
+
+    it.each(['child', 'disabled', 'non-TUI', 'no UI'] as const)('does nothing for %s sessions', async kind => {
+      const runtime = setup(kind === 'child' ? [identity()] : []);
+      configure(runtime);
+      await runtime.start('resume');
+      if (kind === 'disabled') runtime.setConfig(MultiverseConfigSchema.parse({ enabled: false }));
+      if (kind === 'non-TUI') Object.assign(runtime.ctx, { mode: 'rpc' });
+      if (kind === 'no UI') Object.assign(runtime.ctx, { hasUI: false });
+      const before = runtime.entries.length;
+      const notices = runtime.notifications.length;
+      await cycle(runtime);
+      expect(runtime.entries).toHaveLength(before);
+      expect(runtime.host.calls).toEqual([]);
+      expect(runtime.notifications).toHaveLength(notices);
+    });
+
+    it('clears preset status and ignores cycling when a later session starts disabled', async () => {
+      const runtime = setup();
+      configure(runtime);
+      await runtime.start('resume');
+      await cycle(runtime);
+      expect(runtime.statuses.get('multiverse-preset')).toBe('🧠 fast');
+      runtime.setConfig(MultiverseConfigSchema.parse({ enabled: false }));
+      await runtime.start('resume');
+      const notices = runtime.notifications.length;
+      await cycle(runtime);
+      expect(runtime.statuses.has('multiverse-preset')).toBe(false);
+      expect(runtime.entries).toHaveLength(1);
+      expect(runtime.host.calls).toEqual([]);
+      expect(runtime.notifications).toHaveLength(notices);
+    });
+
+    it('normalizes a removed live selection to baseline before advancing', async () => {
+      const runtime = setup();
+      configure(runtime);
+      await runtime.start('resume');
+      await cycle(runtime);
+      runtime.setConfig(MultiverseConfigSchema.parse({ enabled: true, presets: { replacement: {}, last: {} } }));
+      await cycle(runtime);
+      expect(runtime.statuses.get('multiverse-preset')).toBe('🧠 replacement');
+      expect(runtime.notifications.at(-1)).toBe('multiverse: preset -> replacement');
+      expect(runtime.entries).toHaveLength(2);
+    });
+
+    it.each(['modal', 'cycle'] as const)('excludes concurrent modal and cycle switches while %s is pending', async source => {
+      const runtime = setup();
+      configure(runtime);
+      await runtime.start('resume');
+      await cycle(runtime);
+      let release!: () => void;
+      runtime.host.waitForModel = new Promise<void>(resolve => {
+        release = resolve;
+      });
+      runtime.setModalResult({ action: 'select-preset', selection: { kind: 'named', name: 'smart' } });
+      const pending = source === 'modal' ? runtime.command()?.handler('', runtime.ctx) : cycle(runtime);
+      await Promise.resolve();
+      if (source === 'modal') await cycle(runtime);
+      else await runtime.command()?.handler('', runtime.ctx);
+      expect(runtime.host.calls).toEqual(['model:two/big']);
+      expect(runtime.entries).toHaveLength(1);
+      release();
+      await pending;
+      expect(runtime.entries).toHaveLength(2);
+    });
+
+    it('allows a new command context in the same session while cycling is in flight', async () => {
+      const runtime = setup();
+      configure(runtime);
+      await runtime.start('resume');
+      await cycle(runtime);
+      let release!: () => void;
+      runtime.host.waitForModel = new Promise<void>(resolve => {
+        release = resolve;
+      });
+      const pending = cycle(runtime);
+      const commandCtx = Object.create(runtime.ctx) as ExtensionContext;
+      await runtime.command()?.handler('', commandCtx);
+      release();
+      await pending;
+      expect(runtime.host.calls).toEqual(['model:two/big', 'level:high']);
+      expect(runtime.statuses.get('multiverse-preset')).toBe('🧠 smart');
+      expect(runtime.entries).toHaveLength(2);
+    });
+
+    it('discards an in-flight stale switch and uses the new session context', async () => {
+      const runtime = setup();
+      configure(runtime);
+      await runtime.start('resume');
+      await cycle(runtime);
+      let release!: () => void;
+      runtime.host.waitForModel = new Promise<void>(resolve => {
+        release = resolve;
+      });
+      const pending = cycle(runtime);
+      const notices: string[] = [];
+      const statuses: (string | undefined)[] = [];
+      const second = Object.create(runtime.ctx, {
+        sessionManager: { value: { getEntries: () => [], getBranch: () => [], getSessionId: () => 'second' } },
+        ui: {
+          value: { notify: (message: string) => notices.push(message), setStatus: (_key: string, value: string | undefined) => statuses.push(value) },
+        },
+      }) as ExtensionContext;
+      runtime.setConfig(MultiverseConfigSchema.parse({ enabled: true, presets: { secondOnly: {}, another: {} } }));
+      await runtime.start('resume', second);
+      release();
+      await pending;
+      expect(runtime.host.calls).not.toContain('level:high');
+      expect(runtime.entries).toHaveLength(1);
+      expect(notices).toEqual([]);
+      expect(statuses).toEqual([undefined]);
+      await cycle(runtime);
+      expect(notices).toEqual(['multiverse: preset -> secondOnly']);
+      expect(statuses.at(-1)).toBe('🧠 secondOnly');
+    });
+  });
+
   describe('preset system prompts and footer', () => {
     const prompt = (body = 'Body', enabled = 'true', section = 'orchestrator_role_hint') =>
       `---\nsection: ${section}\nenabled: ${enabled}\n---\n${body}`;
@@ -1329,7 +1528,7 @@ describe('Multiverse activation lifecycle', () => {
         }
       };
 
-      it('passes this session\'s applied section as previous even when the base sections lack it', async () => {
+      it("passes this session's applied section as previous even when the base sections lack it", async () => {
         writeFileSync(path.join(globalDirectory, 'smart.md'), prompt('Smart body'));
         const runtime = setup([], true, 'megamind', pdirs());
         withPresets(runtime);
@@ -1343,7 +1542,7 @@ describe('Multiverse activation lifecycle', () => {
         expect(foreign.presetSection).toBeUndefined();
       });
 
-      it('does not treat a previous session\'s ownership as owning a later live prompt', async () => {
+      it("does not treat a previous session's ownership as owning a later live prompt", async () => {
         writeFileSync(path.join(globalDirectory, 'smart.md'), prompt('Smart body'));
         const runtime = setup([], true, 'megamind', pdirs());
         withPresets(runtime);

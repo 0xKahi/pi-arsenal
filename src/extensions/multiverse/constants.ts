@@ -7,6 +7,7 @@ export const SPAWN_TOOL_NAME = 'spawn';
 
 export const COMMAND_NAME = 'multiverse';
 export const PI_VIM_KEY_EVENT_ID = piVimKeyEventId(COMMAND_NAME);
+export const PI_VIM_CYCLE_PRESET_KEY_EVENT_ID = piVimKeyEventId(COMMAND_NAME, ['cycle_preset']);
 
 /** Durable custom session entry types written by Multiverse. */
 export const SUBAGENT_IDENTITY_CUSTOM_TYPE = 'arsenal-subagent';
