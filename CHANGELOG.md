@@ -1,5 +1,11 @@
 # @0xkahi/pi-arsenal
 
+## 0.10.8
+
+### Patch Changes
+
+- a19feb6: Add opt-in Codex CLI external harness support to `p2p_council` with invocation-scoped native HTTP MCP access, variant configuration, unified pane liveness checks, Setup/roster/widget presentation, and documentation.
+
 ## 0.10.7
 
 ### Patch Changes
