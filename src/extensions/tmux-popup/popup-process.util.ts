@@ -9,9 +9,14 @@ export type PopupLaunchResult = { success: true } | { success: false; error: str
  * shell command as a single argument. The child is detached, its stdio is
  * ignored, and the returned promise resolves as soon as the process spawns.
  */
-export function launchTmuxPopup(width: number, height: number, popupCommand: string): Promise<PopupLaunchResult> {
+export function launchTmuxPopup(
+  width: number,
+  height: number,
+  popupCommand: string,
+  spawnFn: typeof spawn = spawn,
+): Promise<PopupLaunchResult> {
   return new Promise(resolve => {
-    const child = spawn('tmux', ['display-popup', '-w', `${width}%`, '-h', `${height}%`, '-E', popupCommand], {
+    const child = spawnFn('tmux', ['display-popup', '-w', `${width}%`, '-h', `${height}%`, '-E', popupCommand], {
       detached: true,
       stdio: 'ignore',
     });

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, mock } from 'bun:test';
-import type { ChildProcess } from 'node:child_process';
+import type { ChildProcess, spawn } from 'node:child_process';
 import { launchTmuxPopup } from '../../../src/extensions/tmux-popup/popup-process.util';
 
 const createMockChild = (): ChildProcess & { emitSpawn: () => void; emitError: (error: Error) => void } => {
@@ -32,22 +32,21 @@ const createMockChild = (): ChildProcess & { emitSpawn: () => void; emitError: (
 describe('launchTmuxPopup', () => {
   let spawnCalls: { command: string; args: string[] }[] = [];
   let lastChild: ReturnType<typeof createMockChild> | undefined;
+  let fakeSpawn: typeof spawn;
 
   beforeEach(() => {
     spawnCalls = [];
     lastChild = undefined;
-    mock.module('node:child_process', () => ({
-      spawn: (command: string, args: string[]) => {
-        spawnCalls.push({ command, args });
-        lastChild = createMockChild();
-        queueMicrotask(() => lastChild?.emitSpawn());
-        return lastChild;
-      },
-    }));
+    fakeSpawn = ((command: string, args: string[]) => {
+      spawnCalls.push({ command, args });
+      lastChild = createMockChild();
+      queueMicrotask(() => lastChild?.emitSpawn());
+      return lastChild;
+    }) as unknown as typeof spawn;
   });
 
   it('spawns tmux display-popup with percentage dimensions and -E', async () => {
-    const result = await launchTmuxPopup(50, 50, "nvim '/tmp/file.ts'");
+    const result = await launchTmuxPopup(50, 50, "nvim '/tmp/file.ts'", fakeSpawn);
     expect(result.success).toBe(true);
     expect(spawnCalls).toHaveLength(1);
     const call = spawnCalls[0];
@@ -58,20 +57,18 @@ describe('launchTmuxPopup', () => {
   });
 
   it('unrefs the child after spawn', async () => {
-    await launchTmuxPopup(50, 50, "nvim '/tmp/file.ts'");
+    await launchTmuxPopup(50, 50, "nvim '/tmp/file.ts'", fakeSpawn);
     expect(lastChild?.unref).toHaveBeenCalled();
   });
 
   it('reports spawn errors', async () => {
-    mock.module('node:child_process', () => ({
-      spawn: () => {
-        lastChild = createMockChild();
-        queueMicrotask(() => lastChild?.emitError(new Error('ENOENT')));
-        return lastChild;
-      },
-    }));
+    const failingSpawn = (() => {
+      lastChild = createMockChild();
+      queueMicrotask(() => lastChild?.emitError(new Error('ENOENT')));
+      return lastChild;
+    }) as unknown as typeof spawn;
 
-    const result = await launchTmuxPopup(50, 50, "nvim '/tmp/file.ts'");
+    const result = await launchTmuxPopup(50, 50, "nvim '/tmp/file.ts'", failingSpawn);
     expect(result.success).toBe(false);
   });
 });
