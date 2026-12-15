@@ -59,6 +59,7 @@ export interface P2pCouncilStateDeps extends P2pCouncilRuntimeBinding {
   externalReadyTimeoutMs?: number;
   geminiHomeDir?: string;
   trustClaudeWorkspace?: (cwd: string) => void | Promise<void>;
+  resolveCodexDefaults?: () => HarnessDefaultModel;
   resolveClaudeDefaultModel?: (cwd: string) => HarnessDefaultModel;
   terminalMux?: Pick<TerminalMux, 'computeSplitTarget' | 'splitPane' | 'isPaneAlive' | 'sendText' | 'closePane'>;
   createHostServer?: (listener: RequestListener) => HttpServer;
@@ -164,6 +165,7 @@ export class P2pCouncilState {
       claudeReadyTimeoutMs: deps.claudeReadyTimeoutMs,
       externalReadyTimeoutMs: deps.externalReadyTimeoutMs,
       trustClaudeWorkspace: deps.trustClaudeWorkspace,
+      resolveCodexDefaults: deps.resolveCodexDefaults,
       resolveClaudeDefaultModel: deps.resolveClaudeDefaultModel,
       memberIdentity: hostIdentity,
       session: hostSession,

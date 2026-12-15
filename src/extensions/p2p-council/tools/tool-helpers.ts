@@ -19,7 +19,7 @@ export function resolveState(source: P2pStateSource): P2pCouncilState | undefine
 }
 
 export const toolErrorSchema = Type.Object({ ok: Type.Literal(false), error: Type.String() });
-export const toolHarnessSchema = Type.Union([Type.Literal('pi'), Type.Literal('claude'), Type.Literal('gemini')]);
+export const toolHarnessSchema = Type.Union([Type.Literal('pi'), Type.Literal('claude'), Type.Literal('gemini'), Type.Literal('codex')]);
 
 export function textResult<T>(text: string, details: T, structuredContent: NonNullable<AgentToolResult<T>['structuredContent']>): AgentToolResult<T> {
   return { content: [{ type: 'text', text }], details, structuredContent };
@@ -65,7 +65,7 @@ export function variantNames(variants: Record<string, unknown> = {}): string[] {
 export function renderVariantsHeader(theme: Pick<Theme, 'fg'>, width: number, variants: Record<P2pHarness, string[] | undefined>): string[] {
   const prefix = theme.fg('dim', '│ ');
   const lines = [prefix + theme.fg('muted', 'variants:')];
-  for (const harness of ['pi', 'claude', 'gemini'] as const) {
+  for (const harness of ['pi', 'claude', 'gemini', 'codex'] as const) {
     const names = variants[harness]?.map(ToolFormatUtil.singleLine);
     lines.push(prefix + HarnessCatalog.badge(harness) + theme.fg('muted', names ? `: [${names.join(', ')}]` : ': none'));
   }

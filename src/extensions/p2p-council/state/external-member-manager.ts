@@ -1,7 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { isAbsolute, relative, sep } from 'node:path';
-import type { ExternalHarness, ExternalVariant, HarnessDefaultModel } from '../../../schemas/p2p-council.config.schema.ts';
+import { fileURLToPath } from 'node:url';
+import type { CodexVariant, ExternalHarness, ExternalVariant, HarnessDefaultModel } from '../../../schemas/p2p-council.config.schema.ts';
 import { PathUtil } from '../../../utils/path.util.ts';
 import { ensureClaudeWorkspaceTrusted } from '../claude-trust.util.ts';
 import {
@@ -16,7 +17,7 @@ import {
 import { ensureGeminiMcpBridge, removeGeminiSessionSettings, writeGeminiSessionSettings } from '../gemini-agy.util.ts';
 import { ensureGeminiPiDocs } from '../gemini-pi-docs.ts';
 import { HarnessCatalog } from '../harness-catalog.util.ts';
-import { resolveClaudeDefaultModel, resolveGeminiDefaultModel } from '../harness-defaults.util.ts';
+import { resolveClaudeDefaultModel, resolveCodexDefaultModel, resolveGeminiDefaultModel } from '../harness-defaults.util.ts';
 import type { ChatMsg, ManageMemberResult, P2pIdentity, P2pStatus } from '../protocol.types.ts';
 import type { CouncilRegistry } from '../registry.util.ts';
 import type { DetectedMux } from '../terminal-mux.ts';
@@ -37,17 +38,22 @@ export interface SpawnExternalOptions {
   role?: string;
   cwd?: string;
   variant: string;
-  variantConfig?: ExternalVariant;
+  variantConfig?: ExternalVariant | CodexVariant;
   lineage: string[];
 }
 type ExternalIdentity = P2pIdentity & DetectedMux & { harness: ExternalHarness };
 export type ExternalSnapshot = { identity: ExternalIdentity; status?: P2pStatus };
 type ExternalMemberFiles = { configPath?: string; settingsPath?: string };
-type ExternalMember = ExternalMemberFiles & { identity: ExternalIdentity; token?: string; spillFiles: string[] };
+type ExternalMember = ExternalMemberFiles & {
+  identity: ExternalIdentity;
+  token?: string;
+  spillFiles: string[];
+  lastDelivery?: Promise<ChatDeliveryResult>;
+};
 type SpawnExternalResult = SpawnResult<ExternalIdentity>;
 
 export function isExternalIdentity(identity: P2pIdentity): identity is ExternalIdentity {
-  return (identity.harness === 'claude' || identity.harness === 'gemini') && Boolean(identity.paneId && identity.mux);
+  return (identity.harness === 'claude' || identity.harness === 'gemini' || identity.harness === 'codex') && Boolean(identity.paneId && identity.mux);
 }
 
 async function getTrustedWorkspaceCwd(callerCwd: string, cwd: string): Promise<string | undefined> {
@@ -87,6 +93,7 @@ interface ExternalMemberManagerDeps {
   claudeReadyTimeoutMs?: number;
   externalReadyTimeoutMs?: number;
   trustClaudeWorkspace?: (cwd: string) => void | Promise<void>;
+  resolveCodexDefaults?: () => HarnessDefaultModel;
   resolveClaudeDefaultModel?: (cwd: string) => HarnessDefaultModel;
   memberIdentity: (name: string) => P2pIdentity | undefined;
   session: () => HostSession | undefined;
@@ -143,17 +150,24 @@ export class ExternalMemberManager {
 
   deliverChat(msg: ChatMsg): Promise<ChatDeliveryResult> | undefined {
     const member = this.externalMembers.get(msg.to);
-    return member && this.deliverExternalChat(member, msg);
+    if (!member) return undefined;
+    if (member.identity.mux !== 'tmux') return this.deliverExternalChat(member, msg);
+
+    // Keep each paste and its Enter together. A queued send checks the
+    // original membership again on dispatch, even if the name has been reused.
+    const send = () => this.deliverExternalChat(member, msg);
+    member.lastDelivery = member.lastDelivery ? member.lastDelivery.then(send, send) : send();
+    return member.lastDelivery;
   }
 
   restore(session: HostSession, snapshots: readonly ExternalSnapshot[]): void {
     for (const { identity, status } of snapshots) {
       const configPath = this.registry.findMcpConfig(session.name, identity.name);
-      const recoveredToken = configPath && this.registry.readMcpConfigToken(configPath);
+      const recoveredToken = configPath ? this.registry.readMcpConfigToken(configPath) : undefined;
       const files: ExternalMemberFiles = { configPath };
-      if (identity.harness === 'gemini') {
-        if (configPath) files.settingsPath = geminiSettingsPath(configPath);
-        if (recoveredToken === undefined) {
+      if (identity.harness !== 'claude') {
+        if (identity.harness === 'gemini' && configPath) files.settingsPath = geminiSettingsPath(configPath);
+        if (!recoveredToken) {
           this.removeExternalMemberFiles(files);
           void this.deps.panes.terminalMux.closePane({ mux: identity.mux, paneId: identity.paneId }).catch(() => {});
           continue;
@@ -231,6 +245,27 @@ export class ExternalMemberManager {
           `You are member ${JSON.stringify(name)} of the council ${JSON.stringify(councilName)}.`,
           role ? `Your role: ${role}` : 'No specific role was assigned.',
         ];
+        if (harness === 'codex') {
+          const endpoint = `http://127.0.0.1:${councilPort}/mcp?member=${encodeURIComponent(name)}`;
+          prompt.push(
+            `Use the council MCP server "${COUNCIL_MCP_SERVER_NAME}" with ${P2P_LS_TOOL_NAME} to list members and ${P2P_CHAT_TOOL_NAME}({ requests: [{ to, message }] }) to message or reply asynchronously.`,
+            'Wait for council messages before acting unless your role requires immediate action.',
+            '',
+            renderPiDocs(),
+          );
+          const launcher = fileURLToPath(new URL('../codex-launcher.mjs', import.meta.url));
+          const command = [
+            process.execPath,
+            launcher,
+            configPath,
+            endpoint,
+            variantConfig?.model ?? '',
+            variantConfig?.effort ?? '',
+            prompt.join('\n'),
+          ];
+          const model = variantConfig?.model ?? (this.deps.resolveCodexDefaults ?? resolveCodexDefaultModel)().model ?? 'default';
+          return { command, model };
+        }
         const command = harness === 'gemini' ? ['env', `P2P_COUNCIL_MCP_CONFIG=${configPath}`, 'agy'] : ['claude', '--name', name];
         if (variantConfig?.model) command.push('--model', variantConfig.model);
         if (variantConfig?.effort) command.push('--effort', variantConfig.effort);
@@ -425,6 +460,7 @@ export class ExternalMemberManager {
       await this.deps.panes.terminalMux.sendText({
         paneId,
         mux,
+        ...(harness === 'codex' && mux === 'tmux' ? { tmuxSubmitDelayMs: 1000 } : {}),
         text: `[Council message from ${JSON.stringify(msg.from)}]: ${msg.content} (Reply using the ${replyTool} tool.)`,
         onSpillFile: filePath => {
           if (this.externalMembers.get(name) === member) member.spillFiles.push(filePath);

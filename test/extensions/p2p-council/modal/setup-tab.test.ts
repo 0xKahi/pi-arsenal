@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { Theme } from '@earendil-works/pi-coding-agent';
 import { visibleWidth } from '@earendil-works/pi-tui';
@@ -63,7 +64,7 @@ describe('SetupTab', () => {
 
     const empty = render({});
     expect(empty.find(line => line.includes('Allowed harnesses'))?.split(':')[1]?.trim()).toBe('pi');
-    for (const harness of ['pi', 'claude', 'gemini']) expect(variantRows(empty, harness)).toEqual(['default']);
+    for (const harness of ['pi', 'claude', 'gemini', 'codex']) expect(variantRows(empty, harness)).toEqual(['default']);
 
     const partial = render({ pi: { reasoning: 'high' }, claude: { effort: 'low' } });
     expect(variantRows(partial, 'pi')).toEqual([expect.stringMatching(/^default\W+reasoning: high\W*$/)]);
@@ -141,5 +142,48 @@ describe('SetupTab', () => {
     tab.handleNavigation('confirm');
     expect(tab.render(20, 3)).toEqual(lines);
     expect(tab.hints()).toEqual([]);
+  });
+
+  test('renders Codex defaults from CODEX_HOME with named overrides', () => {
+    const home = mkdtempSync(join(tmpdir(), 'codex-setup-'));
+    const previous = process.env.CODEX_HOME;
+    try {
+      process.env.CODEX_HOME = home;
+      const codexConfig = P2pCouncilConfigSchema.parse({
+        externalHarnesses: ['codex'],
+        variants: { codex: { deep: { model: 'gpt-deep', effort: 'high' }, lite: { effort: 'low' }, inherited: {} } },
+      });
+      const render = () => new SetupTab(theme, { config: codexConfig, detectedMux: undefined, cwd: home }).render(120);
+
+      expect(variantRows(render(), 'codex')[0]).toBe('default');
+
+      writeFileSync(join(home, 'config.toml'), 'model = "gpt-file"\nmodel_reasoning_effort = "medium"\n');
+      const rows = variantRows(render(), 'codex');
+      expect(rows).toEqual([
+        'default · model: gpt-file · effort: medium',
+        expect.stringMatching(/^deep\W+model: gpt-deep\W+effort: high$/),
+        'lite · effort: low',
+        'inherited',
+      ]);
+
+      writeFileSync(join(home, 'config.toml'), 'model = [broken');
+      expect(variantRows(render(), 'codex')[0]).toBe('default');
+    } finally {
+      if (previous === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = previous;
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test('shows Codex as not allowed when disabled while keeping its Setup section', () => {
+    const lines = new SetupTab(theme, { config, detectedMux: undefined, defaults: { codex: { model: 'gpt-x' } } }).render(100);
+    expect(lines.find(line => line.includes('Allowed harnesses'))).not.toContain('codex');
+    expect(variantRows(lines, 'codex')).toEqual(['default · model: gpt-x']);
+    const enabled = new SetupTab(theme, {
+      config: P2pCouncilConfigSchema.parse({ externalHarnesses: ['codex'] }),
+      detectedMux: undefined,
+      defaults: {},
+    }).render(100);
+    expect(enabled.find(line => line.includes('Allowed harnesses'))).toContain('codex');
   });
 });

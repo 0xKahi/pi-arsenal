@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { ReasoningLevelSchema } from './shared-config.schema.ts';
 
-export const ExternalHarnessSchema = z.enum(['claude', 'gemini']);
+export const ExternalHarnessSchema = z.enum(['claude', 'gemini', 'codex']);
 export type ExternalHarness = z.infer<typeof ExternalHarnessSchema>;
 
 export const PiVariantSchema = z.object({
@@ -20,6 +20,13 @@ export const ExternalVariantSchema = z.object({
 
 export type ExternalVariant = z.infer<typeof ExternalVariantSchema>;
 
+export const CodexVariantSchema = z.object({
+  model: z.string().regex(/\S/, 'Must contain a non-whitespace character').optional(),
+  effort: z.enum(['none', 'minimal', 'low', 'medium', 'high', 'xhigh']).optional(),
+});
+
+export type CodexVariant = z.infer<typeof CodexVariantSchema>;
+
 // On-disk settings can name an effort outside the configured variant enum.
 export type HarnessDefaultModel = Omit<ExternalVariant, 'effort'> & { effort?: string };
 
@@ -27,12 +34,14 @@ export const P2pCouncilVariantsSchema = z.object({
   pi: z.record(z.string(), PiVariantSchema).default({}),
   claude: z.record(z.string(), ExternalVariantSchema).default({}),
   gemini: z.record(z.string(), ExternalVariantSchema).default({}),
+  codex: z.record(z.string(), CodexVariantSchema).default({}),
 });
 
 export const P2pCouncilVariantsPartialSchema = z.object({
   pi: z.record(z.string(), PiVariantSchema).optional(),
   claude: z.record(z.string(), ExternalVariantSchema).optional(),
   gemini: z.record(z.string(), ExternalVariantSchema).optional(),
+  codex: z.record(z.string(), CodexVariantSchema).optional(),
 });
 
 export const P2pCouncilFloatLayoutSchema = z.object({
@@ -69,7 +78,7 @@ export const P2pCouncilConfigSchema = z.object({
     float: { width: 0.7, height: 0.7, layout: 'vertical' },
   }),
   externalHarnesses: z.array(ExternalHarnessSchema).default([]),
-  variants: P2pCouncilVariantsSchema.default({ pi: {}, claude: {}, gemini: {} }),
+  variants: P2pCouncilVariantsSchema.default({ pi: {}, claude: {}, gemini: {}, codex: {} }),
 });
 
 export type P2pCouncilConfig = z.infer<typeof P2pCouncilConfigSchema>;

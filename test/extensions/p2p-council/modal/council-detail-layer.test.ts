@@ -83,7 +83,7 @@ describe('CouncilDetailLayer', () => {
 
   test('peeks an unjoined council and renders host/client blocks without joining', async () => {
     const host = spawn('host-a');
-    await host.createCouncil('detail-council');
+    await host.createCouncil('detail-council', { harness: 'codex', variant: 'review' });
     const entry = registry.read('detail-council');
     if (!entry) throw new Error('missing entry');
     const client = spawn('client-a');
@@ -102,6 +102,10 @@ describe('CouncilDetailLayer', () => {
     expect(rendered).toContain('> [Join]');
     expect(rendered).toContain('model: gpt-5.6-sol');
     expect(rendered).toContain('harness: pi');
+    expect(rendered).toContain('harness: codex');
+    const live = new CouncilDetailLayer(miniVimTestTheme, tui, vim, entry, host, () => {});
+    expect(live.render(60, undefined).join('\n')).toContain('harness: codex');
+    live.dispose?.();
     expect(rendered).toContain('cwd: /tmp/host-a');
     expect(rendered).toContain('type: host');
     expect(rendered).toContain('type: client');

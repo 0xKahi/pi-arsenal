@@ -13,11 +13,12 @@ import { miniVimTestTheme } from '../../../libs/mini-vim-test-support.ts';
 
 const config = P2pCouncilConfigSchema.parse({
   enabled: true,
-  externalHarnesses: ['claude', 'gemini'],
+  externalHarnesses: ['claude', 'gemini', 'codex'],
   variants: {
     pi: { fast: { provider: 'openai', modelId: 'gpt-test' } },
     claude: { default: {}, deep: { effort: 'high' } },
     gemini: { quick: { effort: 'low' } },
+    codex: { review: { model: 'gpt-test', effort: 'high' } },
   },
 });
 const mux: DetectedMux = { mux: 'tmux', paneId: '%5' };
@@ -62,6 +63,7 @@ describe('p2p_council', () => {
     expect(tool.promptGuidelines?.join('\n')).toContain('p2p_ls');
     expect(tool.promptGuidelines?.join('\n')).toContain('batch');
     expect(Value.Check(tool.parameters, { action: 'add', members: [{ name: 'advisor', harness: 'gemini' }] })).toBe(true);
+    expect(Value.Check(tool.parameters, { action: 'add', members: [{ name: 'coder', harness: 'codex', variant: 'review' }] })).toBe(true);
   });
 
   test('returns a non-throwing disconnected error before detecting the mux', async () => {
@@ -108,6 +110,7 @@ describe('p2p_council', () => {
       allowedPiVariants: ['default', 'fast'],
       allowedClaudeVariants: ['default', 'deep'],
       allowedGeminiVariants: ['default', 'quick'],
+      allowedCodexVariants: ['default', 'review'],
     });
     expect(Value.Check(tool.outputSchema!, result.structuredContent)).toBe(true);
     expect(result.structuredContent).toEqual({ ok: true, ...result.details });
@@ -147,7 +150,7 @@ describe('p2p_council', () => {
 
     const collapsed = render(tool, result, false) ?? [];
     expect(collapsed[0]).toMatch(/p2p_council.*add/);
-    for (const [harness, variant] of [['pi', 'fast'], ['claude', 'deep'], ['gemini', 'quick']] as const) {
+    for (const [harness, variant] of [['pi', 'fast'], ['claude', 'deep'], ['gemini', 'quick'], ['codex', 'review']] as const) {
       const row = collapsed.find(line => line.includes(`[${harness}]:`));
       expect(row).toContain('default');
       expect(row).toContain(variant);
@@ -176,7 +179,7 @@ describe('p2p_council', () => {
       expect(fg).toHaveBeenCalledWith('text', 'helper-2');
       expect(fg).toHaveBeenCalledWith('text', 'taken');
       expect(fg).toHaveBeenCalledWith('muted', 'variants:');
-      for (const harness of ['pi', 'claude', 'gemini']) {
+      for (const harness of ['pi', 'claude', 'gemini', 'codex']) {
         const variantRow = styled?.find(line => dye.strip(line).includes(`[${harness}]:`));
         expect(variantRow).toContain(HarnessCatalog.badge(harness));
       }
@@ -196,12 +199,44 @@ describe('p2p_council', () => {
     expect(result.structuredContent).toMatchObject({ ok: true, action: 'add', results: [{ name: 'helper', ok: true }] });
     expect(result.details).not.toHaveProperty('allowedClaudeVariants');
     expect(result.details).not.toHaveProperty('allowedGeminiVariants');
+    expect(result.details).not.toHaveProperty('allowedCodexVariants');
     const lines = render(tool, result, false) ?? [];
-    for (const harness of ['claude', 'gemini']) {
+    for (const harness of ['claude', 'gemini', 'codex']) {
       expect(lines.find(line => line.includes(`[${harness}]:`))).toContain('none');
     }
     expect(lines.find(line => line.includes('[pi]:'))).toMatch(/default.*fast/);
     expect(lines.find(line => line.includes('helper'))).toMatch(/✓.*helper.*\[pi\].*fast/);
     expect(lines.at(-1)).toMatch(/1 success.*0 fail/);
+  });
+
+  test('adds and kicks Codex members with no-color output and restores pre-Codex history', async () => {
+    const added: ManageMemberResult[] = [{ name: 'cx', ok: true, harness: 'codex', variant: 'review', paneId: '%7' }];
+    const { state } = makeState(true, added);
+    const tool = createP2pCouncilTool(state, { getConfig: () => config, detectMux: () => mux });
+    dye.setEnabled(false);
+    try {
+      const result = await execute(tool, { action: 'add', members: [{ name: 'cx', harness: 'codex', variant: 'review' }] });
+      expect(Value.Check(tool.outputSchema!, result.structuredContent)).toBe(true);
+      expect(result.structuredContent).toMatchObject({ ok: true, allowedCodexVariants: ['default', 'review'], results: [{ harness: 'codex' }] });
+      const lines = render(tool, result, false) ?? [];
+      expect(lines.some(line => line.includes('\x1b'))).toBe(false);
+      expect(lines.find(line => line.includes('[codex]:'))).toMatch(/default.*review/);
+      expect(lines.find(line => line.includes('cx'))).toMatch(/✓.*cx.*\[codex\].*review/);
+      expect(resultText(result)).toMatch(/cx \(codex, review\)/);
+
+      const kick = makeState(true, [{ name: 'cx', ok: true, harness: 'codex' }]);
+      const kickTool = createP2pCouncilTool(kick.state, { detectMux: () => mux });
+      const kicked = await execute(kickTool, { action: 'kick', members: [{ name: 'cx' }] });
+      expect(kicked.details).not.toHaveProperty('allowedCodexVariants');
+      expect(render(kickTool, kicked, false)?.find(line => line.includes('cx'))).toMatch(/✓.*cx.*\[codex\]/);
+
+      const old = { action: 'add', results: [{ name: 'g', ok: true, harness: 'gemini', variant: 'quick' }], allowedPiVariants: ['default'], allowedGeminiVariants: ['default', 'quick'] };
+      const restored = tool.renderResult?.({ content: [{ type: 'text', text: 'old' }], details: old }, { expanded: false, isPartial: false }, miniVimTestTheme, undefined as never)
+        .render(90).map(line => dye.strip(line)) ?? [];
+      expect(restored.find(line => line.includes('[codex]:'))).toContain('none');
+      expect(restored.find(line => line.includes('[gemini]:'))).toMatch(/default.*quick/);
+    } finally {
+      dye.setEnabled(undefined);
+    }
   });
 });

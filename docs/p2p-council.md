@@ -2,7 +2,7 @@
 
 ## Architecture
 
-p2p_council connects local Pi sessions over a **hub-and-spoke WebSocket network** on `127.0.0.1`. One Pi agent acts as the **host**, and other Pi sessions connect as clients. If the host disconnects, a Pi client can **promote** itself to host, preserving the council. The host can also manage Claude Code and Gemini (Antigravity CLI) sessions as external members via MCP and terminal panes.
+p2p_council connects local Pi sessions over a **hub-and-spoke WebSocket network** on `127.0.0.1`. One Pi agent acts as the **host**, and other Pi sessions connect as clients. If the host disconnects, a Pi client can **promote** itself to host, preserving the council. The host can also manage Claude Code, Gemini (Antigravity CLI), and Codex sessions as external members via MCP and terminal panes.
 
 ### Connection lifecycle
 
@@ -35,7 +35,7 @@ Set `p2p_council` in [global or trusted-project configuration](../README.md#conf
       "layout": "float",
       "float": { "width": 0.7, "height": 0.7, "layout": "vertical" }
     },
-    "externalHarnesses": ["claude", "gemini"],
+    "externalHarnesses": ["claude", "gemini", "codex"],
     "variants": {
       "pi": {
         "reviewer": { "provider": "anthropic", "modelId": "claude-sonnet-4", "reasoning": "high", "multiversePreset": "review-team" },
@@ -45,6 +45,7 @@ Set `p2p_council` in [global or trusted-project configuration](../README.md#conf
       "claude": {
         "reviewer": { "model": "sonnet", "effort": "high" }
       },
+      "codex": { "review": { "effort": "high" } },
       "gemini": {
         "reviewer": { "effort": "high" }
       }
@@ -58,11 +59,12 @@ Set `p2p_council` in [global or trusted-project configuration](../README.md#conf
 - `councilLayout.layout` is `"default"` (default) or `"float"` and controls spawned member panes.
 - `councilLayout.float.width` / `councilLayout.float.height` are fractional window dimensions in `(0, 1]`, each defaulting to `0.7`.
 - `councilLayout.float.layout` is `"vertical"` (default) or `"horizontal"`, using tmux-style directions: `"vertical"` splits right and `"horizontal"` splits below.
-- `externalHarnesses` defaults to `[]`. Include `"claude"` to allow Claude Code, `"gemini"` to allow Gemini, or both. Pi is always allowed when the feature is enabled.
+- `externalHarnesses` defaults to `[]`. Include `"claude"` to allow Claude Code, `"gemini"` to allow Gemini, and/or `"codex"` for Codex. Pi is always allowed when the feature is enabled.
 - `variants.pi` maps names to Pi variants. Each needs non-empty `provider` and `modelId` strings. Optional `reasoning` is `off`, `minimal`, `low`, `medium`, `high`, or `xhigh`. Optional `multiversePreset` is a nonblank string resolved in the member's working directory, not checked against the host's presets. In the example, `reviewer` selects the member-local `review-team` lineup, `baseline` explicitly selects the baseline lineup with literal `default`, and `inherited` omits the selector and follows the member's configured `defaultPreset`. The built-in council `default` also omits the selector. A trusted-project replacement that omits `multiversePreset` does not inherit the global selector. **Setup** displays configured selectors separately as `multiversePreset: <value>`; omitted selectors have no such label.
 - `variants.claude` maps names to Claude variants. `model` is an optional non-empty string; `effort` is optional and accepts `low`, `medium`, `high`, `xhigh`, or `max`.
 - `variants.gemini` maps names to Gemini variants. `variants.gemini.<name>.model` is an optional model ID from `agy models`; `effort` is optional and accepts `"low"`, `"medium"`, `"high"`, `"xhigh"`, or `"max"`.
-- All three variant maps default to `{}`. The built-in `default` variant launches a harness without model or reasoning overrides. For Gemini, the council reads the top-level `model` (and `effort` if present) from `~/.gemini/antigravity-cli/settings.json` for the default display in **Setup**. It uses the configured default model for roster metadata when a variant omits `model`. These defaults are not passed as launch flags.
+- `variants.codex` accepts an optional nonblank `model` and optional `effort` (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`). This does not enable Codex.
+- All four variant maps default to `{}`. The built-in `default` variant launches a harness without model or reasoning overrides. For Gemini, the council reads the top-level `model` (and `effort` if present) from `~/.gemini/antigravity-cli/settings.json` for the default display in **Setup**. It uses the configured default model for roster metadata when a variant omits `model`. These defaults are not passed as launch flags.
 
 In Rex with `councilLayout.layout: "float"`, the first spawned member opens in a centered floating layer without stealing focus. Subsequent members split inside that same layer using `councilLayout.float.layout`. On `tmux`, `"float"` falls back to the `"default"` tiled layout.
 
@@ -117,14 +119,29 @@ Pi exposes three council tools: `p2p_chat` for messaging, `p2p_ls` for inspectin
 
 ### Inspect the roster (`p2p_ls`)
 
-Call `p2p_ls` with no arguments. The Pi tool output includes `Your Role`, `Allowed Harnesses`, `allowed_pi_variants`, and one line per allowed external harness: `allowed_claude_variants` and/or `allowed_gemini_variants`. Each member entry shows its assigned name, whether it is you, role (if set), harness, variant, working directory (`cwd`), status, and `can_kick` from your perspective. The listing omits model, context usage, and network connection type.
+Call `p2p_ls` with no arguments. The Pi tool output includes `Your Role`, `Allowed Harnesses`, `allowed_pi_variants`, and one line per allowed external harness: `allowed_claude_variants`, `allowed_gemini_variants`, or `allowed_codex_variants`. The structured `allowedCodexVariants` is `[]` when disabled. Each member entry shows its assigned name, whether it is you, role (if set), harness, variant, working directory (`cwd`), status, and `can_kick` from your perspective. The listing omits model, context usage, and network connection type.
 
 ### Manage membership (`p2p_council`)
 
 `p2p_council({ action, members })` is active only when the feature is enabled, Pi is connected, and the terminal is `rex` (detected via `$REX_BLOCK`) or `tmux` (detected via `$TMUX`). Pass `"add"` or `"kick"` as `action` and a `members` array of 1–20 entries. The host handles each batch and reports per-member outcomes, so one member's failure does not undo successful operations for others.
 
-- `action: "add"` takes `members: [{ name, harness?, role?, cwd?, variant? }]`. `harness` defaults to `"pi"` and can also be `"claude"` or `"gemini"` when enabled. `cwd` defaults to the caller's working directory and `variant` to `"default"`. With the `"default"` tiled layout (also the fallback for `"float"` on tmux), the first spawned pane opens to the right of the caller. Later panes open below the most recently spawned pane that is still live in that multiplexer. If no spawned pane is live, the next one opens to the right of the caller again. In Rex with `"float"`, members instead open in the shared centered floating layer described under [Configuration](#configuration). For Pi, success means the new session has registered with the council.
+- `action: "add"` takes `members: [{ name, harness?, role?, cwd?, variant? }]`. `harness` defaults to `"pi"` and can also be `"claude"`, `"gemini"`, or `"codex"` when enabled. `cwd` defaults to the caller's working directory and `variant` to `"default"`. With the `"default"` tiled layout (also the fallback for `"float"` on tmux), the first spawned pane opens to the right of the caller. Later panes open below the most recently spawned pane that is still live in that multiplexer. If no spawned pane is live, the next one opens to the right of the caller again. In Rex with `"float"`, members instead open in the shared centered floating layer described under [Configuration](#configuration). For Pi, success means the new session has registered with the council.
 - `action: "kick"` takes `members: [{ name }]`, using assigned roster names. Kicking closes the target pane and removes the member. Only ancestors in the target's spawn lineage have permission (`can_kick: true` in `p2p_ls`). A grandparent can kick a grandchild even if the intermediate member leaves; a child cannot kick a parent, and manually joined members without spawn lineage cannot be kicked.
+
+### External Codex harness
+
+Upgrade participating Pi sessions first. Install and sign in to a Codex CLI that supports interactive `codex --no-daemon`, native HTTP MCP, and invocation-scoped `-c` settings. Make it available on the Rex or tmux pane's PATH. Enable `"codex"` in `externalHarnesses`. With the configuration above, use:
+
+```js
+p2p_council({ action: "add", members: [{ name: "critic", harness: "codex", variant: "review" }] })
+p2p_chat({ requests: [{ to: "critic", message: "Review the diff and reply", wait: false }] })
+```
+
+Codex inherits workspace trust, sandbox and approval settings. Respond to prompts in its pane. No profile is selected. **Setup** shows any top-level `model` and `model_reasoning_effort` from `$CODEX_HOME/config.toml` (normally `~/.codex/config.toml`) on the `default` row and displays only configured fields on named variants, matching Claude and Gemini. Only explicit model and effort values become `--model` and `model_reasoning_effort` overrides. Codex decides which combinations it supports.
+
+Each pane bypasses the shared daemon. The launcher checks for a conflicting `p2p-council` server before passing a private bearer token in the Codex child environment. No global MCP registration is needed. Unrelated servers remain available. Treat child processes as trusted: they may inherit the environment. The member's 0600 registry file identifies its loopback HTTP endpoint and credential. A promoted Pi host reuses these or closes the pane if recovery fails. Kick, pane exit or orderly shutdown revokes access and removes temporary files.
+
+The initial prompt supplies the role, Pi docs guidance and MCP instructions. Codex can call only `p2p_ls` and asynchronous `p2p_chat({ requests: [{ to, message }] })` on the council server. A live pane can register before approvals finish. A successful send means submission, not execution. Multiline or long messages use temporary files that may require permission to read; approve individually if appropriate or send shorter single-line messages. To roll back, kick Codex members and remove the allowlist entry and variants before downgrading. No persistent Codex edits are required.
 
 ### External Claude harness
 
@@ -174,8 +191,8 @@ From Pi, call `p2p_chat({ requests: [{ to, message, wait }] })` with a non-empty
 }
 ```
 
-- **`wait: true` — wait for an idle Pi peer's reply.** The peer starts a remote prompt and its final reply returns automatically; it does not need to call `p2p_chat`. A busy Pi peer declines immediately. An external harness (Claude or Gemini) is rejected for that entry with guidance to use `wait: false`; sibling entries continue normally.
-- **`wait: false` — send without waiting for a reply.** A Pi send settles on transport acceptance. The recipient queues the message and starts a new turn once idle, batching queued messages with their senders identified. Pi batches are capped at 20 items or 16,000 characters, whichever comes first; a busy recipient retries delivery every 500ms. For Claude and Gemini, success confirms pane submission, not that the agent read or processed the message. If you need a response, ask the recipient to send one back.
+- **`wait: true` — wait for an idle Pi peer's reply.** The peer starts a remote prompt and its final reply returns automatically; it does not need to call `p2p_chat`. A busy Pi peer declines immediately. An external harness (Claude, Gemini, or Codex) is rejected for that entry with guidance to use `wait: false`; sibling entries continue normally.
+- **`wait: false` — send without waiting for a reply.** A Pi send settles on transport acceptance. The recipient queues the message and starts a new turn once idle, batching queued messages with their senders identified. Pi batches are capped at 20 items or 16,000 characters, whichever comes first; a busy recipient retries delivery every 500ms. For Claude, Gemini, and Codex, success confirms pane submission, not that the agent read or processed the message. If you need a response, ask the recipient to send one back.
 
 There is no non-triggering steer mode for peer chat. Joining, adding, or kicking a member updates the roster without sending a steer message to other agents.
 
@@ -190,7 +207,7 @@ A target sends periodic keepalive status updates (every 30s) while processing a 
 
 ## TUI rendering
 
-The three Pi tools use a shared `spawn`-style tree and the same colored `[pi]`, `[claude]`, and `[gemini]` harness badges as the status widget. The `[gemini]` badge uses the eight-stop Antigravity (`agy`) icon gradient: `#67B9F4`, `#67B9F4`, `#6DC694`, `#9EC345`, `#DBB131`, `#F2922E`, `#F0583B`, `#8373B0`, mapped to `[`, `g`, `e`, `m`, `i`, `n`, `i`, `]` in that order. Tool status symbols are colored separately from agent names.
+The three Pi tools use a shared `spawn`-style tree and the same colored `[pi]`, `[claude]`, `[gemini]`, and `[codex]` harness badges as the status widget. The `[gemini]` badge uses the eight-stop Antigravity (`agy`) icon gradient: `#67B9F4`, `#67B9F4`, `#6DC694`, `#9EC345`, `#DBB131`, `#F2922E`, `#F0583B`, `#8373B0`, mapped to `[`, `g`, `e`, `m`, `i`, `n`, `i`, `]` in that order. Tool status symbols are colored separately from agent names.
 
 - **`p2p_chat (<N>)`** lists one row per target, with an animated spinner while pending and `✓` or `✗` when settled. Wait rows show elapsed time and mark successful replies with `↩ replied`; fire-and-forget successes show ` sent`. Separate footer lines count replies, pending requests, and failures (`↩`) and sends (``). Expand to see each soft-wrapped outbound message and the settled replies or errors.
 - **`p2p_ls · <council>`** shows a `variants:` header and member rows with harness badges, a `(you)` marker on your row, variants, and statuses. Expand for the full listing.
@@ -203,6 +220,7 @@ The shared TUI header lists `default` and configured names for allowed harnesses
 │ [pi]: [default]
 │ [claude]: none
 │ [gemini]: [default, reviewer]
+│ [codex]: none
 │
 ```
 
@@ -236,7 +254,7 @@ As space shrinks, every row drops detail together: first the window, then the `c
 
 #### Harness icons
 
-When Pi reports Kitty graphics support (for example in Rex), the harness badge in each row is replaced by the Pi, Claude Code or Antigravity logo in a two-column, one-row slot. Icons load lazily, only for harnesses that are visible, and the colored text badge stays until the icon is ready. A failed load keeps the badge. Rows keep their alignment; the icon is simply two cells wide in place of the badge:
+When Pi reports Kitty graphics support (for example in Rex), the harness badge in each row is replaced by the Pi, Claude Code, Antigravity or Codex logo (white knot on emerald, with `#10B981` text fallback or plain `[codex]` without color) in a two-column, one-row slot. Icons load lazily, only for harnesses that are visible, and the colored text badge stays until the icon is ready. A failed load keeps the badge. Rows keep their alignment; the icon is simply two cells wide in place of the badge:
 
 ```text
 ┏━ review-council ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
@@ -258,7 +276,7 @@ The **Council Detail** view is a selectable list. Highlight **Join** or **Leave*
 
 The tab strip shows bracketed labels, `[Councils]  [Setup]  [Settings]`, with the active tab highlighted in both inline and overlay layouts. Use `Tab` or `Shift+Tab` to switch between them. When a name or role field is focused, those keys stay with the input instead of switching tabs. The modal uses the configured `p2p_council.layout`: `"inline"` (rendered in-place) or `"overlay"` (floating above content).
 
-**Setup** shows the terminal requirement for agent-managed membership, allowed harnesses, and separate **Pi variants**, **Claude variants**, and **Gemini variants** sections. Gemini rows show the variant name and any available `model:` and `effort:` values. Without a supported pane it reports `p2p_council: disabled (requires tmux or rex terminal)`. This does not prevent manual connections or use of the messaging tools.
+**Setup** shows the terminal requirement for agent-managed membership, allowed harnesses, and separate **Pi variants**, **Claude variants**, **Gemini variants**, and **Codex variants** sections. External harness rows show the variant name and any available `model:` and `effort:` values. Without a supported pane it reports `p2p_council: disabled (requires tmux or rex terminal)`. This does not prevent manual connections or use of the messaging tools.
 
 **Settings** shows the on-disk enabled state of `p2p_council` and the config paths. It offers only the toggle opposite to the current state: **Enable** or **Disable**.
 

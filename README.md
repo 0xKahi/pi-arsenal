@@ -40,7 +40,7 @@ The generated schema at `assets/config.schema.json` documents all supported conf
 
 ## `p2p_council` — Peer-to-Peer Agent Communication
 
-Connect local Pi sessions for real-time collaboration. Agents in `rex` or `tmux` can add and kick members, including optional Claude Code and Gemini (Antigravity CLI) peers that communicate through the council's MCP server.
+Connect local Pi sessions for real-time collaboration. Agents in `rex` or `tmux` can add and kick members, including optional Claude Code, Gemini (Antigravity CLI), and Codex CLI peers that communicate through the council's MCP server.
 
 ### Requirements
 
@@ -63,10 +63,20 @@ Connect local Pi sessions for real-time collaboration. Agents in `rex` or `tmux`
 - `councilLayout.layout` (`"default"` | `"float"`, default `"default"`) — spawned member pane layout, separate from the modal style.
 - `councilLayout.float.width` / `councilLayout.float.height` — fractional window dimensions in `(0, 1]`, each defaulting to `0.7`.
 - `councilLayout.float.layout` (`"vertical"` | `"horizontal"`, default `"vertical"`) — tmux-style split direction: `"vertical"` splits right, `"horizontal"` splits below.
-- `externalHarnesses` (default `[]`) — include `"claude"` for Claude Code, `"gemini"` for Gemini via `agy`, or both.
-- `variants` — optional named Pi (`provider`, `modelId`, optional `reasoning`), Claude, and Gemini launch settings. `variants.gemini.<name>.model` takes an optional model ID from `agy models`; each Gemini variant also takes an optional `effort` of `"low"`, `"medium"`, `"high"`, `"xhigh"`, or `"max"`. Variant maps merge by harness and name; a same-name project variant replaces the global entry. For Gemini's **Setup** defaults, the council reads top-level `model` (and `effort` if present) from `~/.gemini/antigravity-cli/settings.json`; the built-in `default` variant adds neither launch flag.
+- `externalHarnesses` (default `[]`) — include `"claude"` for Claude Code, `"gemini"` for Gemini via `agy`, or `"codex"` for interactive Codex. Combine as needed.
+- `variants` — optional named Pi (`provider`, `modelId`, optional `reasoning`), Claude, Gemini, and Codex launch settings. `variants.gemini.<name>.model` takes an optional model ID from `agy models`; each Gemini variant also takes an optional `effort` of `"low"`, `"medium"`, `"high"`, `"xhigh"`, or `"max"`. Variant maps merge by harness and name; a same-name project variant replaces the global entry. For Gemini's **Setup** defaults, the council reads top-level `model` (and `effort` if present) from `~/.gemini/antigravity-cli/settings.json`; the built-in `default` variant adds neither launch flag.
 
 In Rex with `councilLayout.layout: "float"`, the first spawned member opens in a centered floating layer without stealing focus; subsequent members split inside that same layer. On `tmux`, `"float"` falls back to the `"default"` tiled layout.
+
+### Codex external harness
+
+Install and authenticate a Codex CLI supporting `--no-daemon`. Opt in explicitly; named variants alone do not enable Codex. For example:
+
+```json
+{ "p2p_council": { "enabled": true, "externalHarnesses": ["codex"], "variants": { "codex": { "review": { "effort": "high" } } } } }
+```
+
+Use `p2p_council({ action: "add", members: [{ name: "critic", harness: "codex", variant: "review" }] })`, then `p2p_chat({ requests: [{ to: "critic", message: "Review the diff", wait: false }] })`. The widget shows a white knot on emerald or an emerald `[codex]` badge. See the [Codex guide](docs/p2p-council.md#external-codex-harness) for inherited settings and approvals.
 
 ### Gemini external harness
 
@@ -92,19 +102,19 @@ Set default `name` and `role` in `<cwd>/.arsenal/p2p-role.yml` (`description` is
 
 The extension also listens for a `pi.vimKeys.event:pi-arsenal.p2p_council` event, which external vim-key integrations can emit for quick access.
 
-The **Councils** tab opens a selectable roster with member drill-down. Creating or joining prompts for a name and an optional role in mini-vim. **Setup** shows terminal support, allowed harnesses, and defaults and configured variants for Pi, Claude, and Gemini. **Settings** offers **Enable** or **Disable** and the [same project actions as Arsenal](#manage-features-in-the-tui); changes apply after reload and do not disconnect the current session.
+The **Councils** tab opens a selectable roster with member drill-down. Creating or joining prompts for a name and an optional role in mini-vim. **Setup** shows terminal support, allowed harnesses, and defaults and configured variants for Pi, Claude, Gemini, and Codex. **Settings** offers **Enable** or **Disable** and the [same project actions as Arsenal](#manage-features-in-the-tui); changes apply after reload and do not disconnect the current session.
 
 ### Tools
 
 | Tool | Description |
 |------|-------------|
 | `p2p_ls()` | Show your role, allowed harnesses and variants, and the roster with roles, harnesses, working directories, and kick eligibility |
-| `p2p_chat({ requests: [{ to, message, wait }] })` | Message peers in a batch. Use `wait: false` to queue messages for a batched turn when a Pi peer goes idle or deliver them to a Claude or Gemini pane without waiting for a reply. Use `wait: true` for synchronous replies from idle Pi peers |
+| `p2p_chat({ requests: [{ to, message, wait }] })` | Message peers in a batch. Use `wait: false` to queue messages for a batched turn when a Pi peer goes idle or deliver them to a Claude, Gemini, or Codex pane without waiting for a reply. Use `wait: true` for synchronous replies from idle Pi peers |
 | `p2p_council({ action, members })` | Batch `add` or `kick` in `rex` or `tmux`; only spawn ancestors can kick a target |
 
-Pi tools require `enabled: true` and an active connection via the modal or [`--council`](docs/p2p-council.md#pi-cli-auto-join). The council MCP server for Claude and Gemini exposes only `p2p_ls` and `p2p_chat`.
+Pi tools require `enabled: true` and an active connection via the modal or [`--council`](docs/p2p-council.md#pi-cli-auto-join). The council MCP server for external panes exposes only `p2p_ls` and `p2p_chat`.
 
-The Pi `p2p_ls` text output includes `Allowed Harnesses` and, when Gemini is allowed, `allowed_gemini_variants`. The TUI results for `p2p_ls` and `p2p_council` with `action: "add"` share a `variants:` header with `[pi]`, `[claude]`, and `[gemini]`, showing `none` for disabled external harnesses. The `[gemini]` badge uses the eight-stop Antigravity (`agy`) icon gradient: `#67B9F4`, `#67B9F4`, `#6DC694`, `#9EC345`, `#DBB131`, `#F2922E`, `#F0583B`, `#8373B0`, one color per character from `[` to `]`.
+The Pi `p2p_ls` text output includes `Allowed Harnesses` and, for each enabled external harness, a line such as `allowed_gemini_variants` or `allowed_codex_variants`. The TUI results for `p2p_ls` and `p2p_council` with `action: "add"` share a `variants:` header with `[pi]`, `[claude]`, `[gemini]`, and `[codex]`, showing `none` for disabled external harnesses. The `[gemini]` badge uses the eight-stop Antigravity (`agy`) icon gradient: `#67B9F4`, `#67B9F4`, `#6DC694`, `#9EC345`, `#DBB131`, `#F2922E`, `#F0583B`, `#8373B0`, one color per character from `[` to `]`.
 
 > **Security:** Council endpoints bind to `127.0.0.1` and require a token. Other processes running as the same user can read the token from the council registry.
 

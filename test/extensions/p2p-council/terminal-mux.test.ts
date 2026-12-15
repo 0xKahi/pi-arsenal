@@ -225,9 +225,23 @@ describe('splitPane', () => {
   });
 });
 
-const cases: { type: MuxType; paneId: string; closeArgs: string[]; inspectArgs: string[] }[] = [
-  { type: 'rex', paneId: 'block-1', closeArgs: ['block', 'close', 'block-1'], inspectArgs: ['block', 'inspect', 'block-1', '--json'] },
-  { type: 'tmux', paneId: '%1', closeArgs: ['kill-pane', '-t', '%1'], inspectArgs: ['display-message', '-p', '-t', '%1', '#{pane_id}'] },
+const cases: { type: MuxType; paneId: string; closeArgs: string[]; inspectArgs: string[]; aliveStdout: string; deadStdout: string }[] = [
+  {
+    type: 'rex',
+    paneId: 'block-1',
+    closeArgs: ['block', 'close', 'block-1'],
+    inspectArgs: ['block', 'call', '-b', 'block-1', 'process'],
+    aliveStdout: JSON.stringify({ child: { pid: 42 }, last_exit: null }),
+    deadStdout: JSON.stringify({ child: null, last_exit: { exit_code: 1 } }),
+  },
+  {
+    type: 'tmux',
+    paneId: '%1',
+    closeArgs: ['kill-pane', '-t', '%1'],
+    inspectArgs: ['display-message', '-p', '-t', '%1', '#{pane_id}:#{pane_dead}'],
+    aliveStdout: ' %1:0\n',
+    deadStdout: '%1:1\n',
+  },
 ];
 
 function sendCalls(type: MuxType, paneId: string, payload: string): [MuxType, string[]][] {
@@ -239,7 +253,7 @@ function sendCalls(type: MuxType, paneId: string, payload: string): [MuxType, st
       ];
 }
 
-for (const { type, paneId, closeArgs, inspectArgs } of cases) {
+for (const { type, paneId, closeArgs, inspectArgs, aliveStdout, deadStdout } of cases) {
   describe(type, () => {
     test('splitPane propagates command failures', async () => {
       const { mux, run } = setup();
@@ -289,10 +303,12 @@ for (const { type, paneId, closeArgs, inspectArgs } of cases) {
       expect(run.mock.calls).toEqual([[type, closeArgs]]);
     });
 
-    test('isPaneAlive checks the specified pane and handles nonzero exit', async () => {
-      const { mux, run } = setup(type === 'rex' ? '' : ` ${paneId}\n`);
+    test('isPaneAlive checks that the pane has a running process and handles dead panes or nonzero exit', async () => {
+      const { mux, run } = setup(aliveStdout);
       expect(await mux.isPaneAlive({ mux: type, paneId })).toBe(true);
       expect(run.mock.calls).toEqual([[type, inspectArgs]]);
+      run.mockResolvedValueOnce({ stdout: deadStdout });
+      expect(await mux.isPaneAlive({ mux: type, paneId })).toBe(false);
       run.mockRejectedValueOnce(new Error('pane not found'));
       expect(await mux.isPaneAlive({ mux: type, paneId })).toBe(false);
     });
@@ -309,8 +325,25 @@ test('tmux sends literal text and Enter in separate invocations so TUIs submit r
   ]);
 });
 
-test('tmux isPaneAlive rejects blank output and a different pane ID', async () => {
-  for (const stdout of [' \n', '%2\n']) {
+test('delays Codex Enter until after the tmux paste burst', async () => {
+  const { mux, run } = setup();
+  const sent = mux.sendText({ mux: 'tmux', paneId: '%1', text: 'hello', tmuxSubmitDelayMs: 50 });
+  await Promise.resolve();
+  expect(run).toHaveBeenCalledTimes(1);
+  await sent;
+  expect(run.mock.calls[1]).toEqual(['tmux', ['send-keys', '-t', '%1', 'Enter']]);
+});
+
+test('isPaneAlive rejects empty paneId without invoking mux commands', async () => {
+  for (const muxType of ['rex', 'tmux'] as const) {
+    const { mux, run } = setup();
+    expect(await mux.isPaneAlive({ mux: muxType, paneId: '' })).toBe(false);
+    expect(run).not.toHaveBeenCalled();
+  }
+});
+
+test('tmux isPaneAlive rejects blank output, dead panes, and a different pane ID', async () => {
+  for (const stdout of [' \n', '%1:1\n', '%2:0\n']) {
     const { mux } = setup(stdout);
     expect(await mux.isPaneAlive({ mux: 'tmux', paneId: '%1' })).toBe(false);
   }

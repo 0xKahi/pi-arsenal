@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { resolveClaudeDefaultModel, resolveGeminiDefaultModel, resolvePiDefaultModel } from '../../../src/extensions/p2p-council/harness-defaults.util.ts';
+import { resolveClaudeDefaultModel, resolveCodexDefaultModel, resolveGeminiDefaultModel, resolvePiDefaultModel } from '../../../src/extensions/p2p-council/harness-defaults.util.ts';
 
 describe('harness model defaults', () => {
   let root: string;
@@ -64,6 +64,23 @@ describe('harness model defaults', () => {
       effort: 'max',
     });
     expect(resolveClaudeDefaultModel({ homeDir, env: { CLAUDE_CONFIG_DIR: ' ' } })).toEqual({ model: 'home-model' });
+  });
+
+  test('Codex reads independent top-level TOML defaults from CODEX_HOME or ~/.codex', () => {
+    writeSettings(join(homeDir, '.codex', 'config.toml'), 'model = "home"');
+    expect(resolveCodexDefaultModel({ homeDir, env: {} })).toEqual({ model: 'home' });
+    expect(resolveCodexDefaultModel({ homeDir, env: { CODEX_HOME: ' ' } })).toEqual({ model: 'home' });
+    const options = { homeDir, env: { CODEX_HOME: cwd } };
+    const settings = join(cwd, 'config.toml');
+    expect(resolveCodexDefaultModel(options)).toEqual({});
+    writeSettings(settings, 'model_reasoning_effort = "low"');
+    expect(resolveCodexDefaultModel(options)).toEqual({ effort: 'low' });
+    writeSettings(settings, 'model = "gpt-x"\nmodel_reasoning_effort = "high"');
+    expect(resolveCodexDefaultModel(options)).toEqual({ model: 'gpt-x', effort: 'high' });
+    for (const toml of ['model = [', 'model = " "\nmodel_reasoning_effort = 3\n[profiles.x]\nmodel = "nested"']) {
+      writeSettings(settings, toml);
+      expect(resolveCodexDefaultModel(options)).toEqual({});
+    }
   });
 
   test('Gemini reads and trims model and effort from Antigravity CLI home settings', () => {

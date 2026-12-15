@@ -17,7 +17,7 @@ Anything a remote agent needs — file paths, task state, expected output, where
 
 **Selection Guide:**
 - Need answers back now? Use `wait: true` for idle Pi peers. Batch independent requests to run them concurrently.
-- Need to delegate work or send a follow-up? Use `wait: false`. It starts a turn on a Pi recipient once idle or submits the message to a Claude pane. Claude only supports `wait: false` from Pi, and there is no silent notification mode.
+- Need to delegate work or send a follow-up? Use `wait: false`. It starts a turn on a Pi recipient once idle or submits the message to a Claude, Gemini, or Codex pane. External panes only support `wait: false` from Pi, and there is no silent notification mode.
 
 **Guardrails:**
 - With `wait: false`, there is no automatic reply. Ask the recipient to report back if you need a result.

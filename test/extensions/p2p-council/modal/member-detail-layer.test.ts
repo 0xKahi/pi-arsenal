@@ -7,14 +7,14 @@ import { createFakeVimTui, miniVimTestTheme } from '../../../libs/mini-vim-test-
 const theme = { ...miniVimTestTheme, fg: (color: string, value: string) => `[${color}]${value}` } as Theme;
 
 describe('MemberDetailLayer', () => {
-  test('shows full role and member metadata', () => {
+  test.each(['claude', 'codex'] as const)('shows full role and %s member metadata', harness => {
     const { tui } = createFakeVimTui();
     const layer = new MemberDetailLayer(theme, tui, {
       identity: {
         name: 'agent-a',
         role: 'Coordinates implementation work\nReviews regressions independently',
         lineage: ['agent1', 'agent2'],
-        harness: 'claude',
+        harness,
         variant: 'review',
         model: 'opus',
         cwd: '/tmp/worktree',
@@ -28,7 +28,7 @@ describe('MemberDetailLayer', () => {
       '[text]  Coordinates implementation work',
       '[text]  Reviews regressions independently',
       'Added by: agent1 → agent2',
-      '[syntaxKeyword]  Harness: claude',
+      `[syntaxKeyword]  Harness: ${harness}`,
       'Variant: review',
       '[syntaxString]  Model: opus',
       '[warning]  Type: host',

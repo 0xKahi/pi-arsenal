@@ -150,6 +150,7 @@ export class ConfigLoader implements ConfigProvider {
           pi: { ...base.p2p_council.variants.pi, ...override.p2p_council?.variants?.pi },
           claude: { ...base.p2p_council.variants.claude, ...override.p2p_council?.variants?.claude },
           gemini: { ...base.p2p_council.variants.gemini, ...override.p2p_council?.variants?.gemini },
+          codex: { ...base.p2p_council.variants.codex, ...override.p2p_council?.variants?.codex },
         },
       },
       multiverse: {

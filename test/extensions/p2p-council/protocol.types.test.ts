@@ -35,6 +35,8 @@ const chat: ChatMsg = { type: 'chat', from: 'client-a', to: 'host-a', content: '
 const validMessages: P2pMessage[] = [
   { type: 'register', name: 'client-a', context: { tokens: null, contextWindow: 10 } },
   welcome,
+  { ...welcome, clients: [{ ...managedIdentity, harness: 'codex', variant: 'default' }] },
+  { type: 'manage_request', id: 'codex', action: 'add', members: [{ name: 'coder', harness: 'codex', variant: 'review' }] },
   { type: 'member_joined', identity: { name: 'client-a', description: 'description', cwd: '/tmp' } },
   { type: 'member_joined', identity: managedIdentity },
   { type: 'member_joined', identity: geminiIdentity },

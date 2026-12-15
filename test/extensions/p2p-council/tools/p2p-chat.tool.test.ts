@@ -28,6 +28,7 @@ function fixture(ops: Partial<Pick<P2pCouncilState, 'askPrompt' | 'sendChat'>> =
     { identity: { name: 'alpha' } },
     { identity: { name: 'beta', harness: 'pi' } },
     { identity: { name: 'claude-peer', harness: 'claude' } },
+    { identity: { name: 'codex-peer', harness: 'codex' } },
   ];
   const askPrompt = mock<P2pCouncilState['askPrompt']>(ops.askPrompt ?? (async () => ({ response: 'reply' })));
   const sendChat = mock<P2pCouncilState['sendChat']>(ops.sendChat ?? (() => ({ success: true })));
@@ -193,9 +194,10 @@ describe('p2p_chat execution', () => {
 
   test('rejects external waits per entry without blocking a Pi sibling', async () => {
     const { tool, askPrompt, sendChat } = fixture();
-    const result = await execute(tool, [request('claude-peer'), request('alpha')]);
+    const result = await execute(tool, [request('claude-peer'), request('codex-peer'), request('alpha')]);
     expect(entries(result)).toEqual([
       expect.objectContaining({ to: 'claude-peer', harness: 'claude', error: 'unsupported_harness' }),
+      expect.objectContaining({ to: 'codex-peer', harness: 'codex', error: 'unsupported_harness' }),
       expect.objectContaining({ to: 'alpha', state: 'success' }),
     ]);
     expect(Value.Check(tool.outputSchema!, result.structuredContent)).toBe(true);
@@ -203,6 +205,7 @@ describe('p2p_chat execution', () => {
       ok: true,
       entries: [
         { to: 'claude-peer', state: 'failure', error: 'unsupported_harness' },
+        { to: 'codex-peer', state: 'failure', error: 'unsupported_harness' },
         { to: 'alpha', state: 'success', reply: 'reply' },
       ],
     });
