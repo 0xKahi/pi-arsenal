@@ -198,7 +198,9 @@ describe('p2p-council tools', () => {
       allowedPiVariants: ['default'],
       allowedClaudeVariants: [],
       allowedGeminiVariants: [],
+      allowedCodexVariants: [],
     });
+    expect(text).not.toContain('allowed_codex_variants');
   });
 
   test('p2p_ls reports machine-readable status alongside the formatted status', async () => {
@@ -257,10 +259,11 @@ describe('p2p-council tools', () => {
         pi: { fast: { provider: 'openai', modelId: 'private-model' } },
         claude: { careful: { effort: 'high' } },
         gemini: { quick: { effort: 'low' } },
+        codex: { review: { model: 'gpt-test' } },
       },
     };
     const tool = createP2pLsTool(host, () => config);
-    config.externalHarnesses = ['claude', 'gemini']; // Read the current policy at execution, not at registration.
+    config.externalHarnesses = ['claude', 'gemini', 'codex']; // Read the current policy at execution, not at registration.
     const grandchild = await child.manageMembers({
       action: 'add',
       members: [{ name: 'grandchild', harness: 'claude', role: 'reviewer', cwd: '/tmp/grandchild', variant: 'careful' }],
@@ -269,7 +272,8 @@ describe('p2p-council tools', () => {
     const result = await tool.execute('id', {}, undefined, undefined, undefined as never);
     const text = result.content[0]?.type === 'text' ? result.content[0].text : '';
     expect(text).toContain('Your Role: coordinator');
-    expect(text).toContain('Allowed Harnesses: pi, claude, gemini');
+    expect(text).toContain('Allowed Harnesses: pi, claude, gemini, codex');
+    expect(text).toContain('allowed_codex_variants: default, review');
     expect(text).toContain('allowed_pi_variants: default, fast');
     expect(text).toContain('allowed_claude_variants: default, careful');
     expect(text).toContain('allowed_gemini_variants: default, quick');
@@ -289,20 +293,22 @@ describe('p2p-council tools', () => {
     expect(result.details).toMatchObject({
       councilName: 'ls-council',
       selfRole: 'coordinator',
-      allowedHarnesses: ['pi', 'claude', 'gemini'],
+      allowedHarnesses: ['pi', 'claude', 'gemini', 'codex'],
       allowedPiVariants: ['default', 'fast'],
       allowedClaudeVariants: ['default', 'careful'],
       allowedGeminiVariants: ['default', 'quick'],
+      allowedCodexVariants: ['default', 'review'],
     });
     expect(Value.Check(tool.outputSchema!, result.structuredContent)).toBe(true);
     expect(result.structuredContent).toMatchObject({
       ok: true,
       councilName: 'ls-council',
       selfRole: 'coordinator',
-      allowedHarnesses: ['pi', 'claude', 'gemini'],
+      allowedHarnesses: ['pi', 'claude', 'gemini', 'codex'],
       allowedPiVariants: ['default', 'fast'],
       allowedClaudeVariants: ['default', 'careful'],
       allowedGeminiVariants: ['default', 'quick'],
+      allowedCodexVariants: ['default', 'review'],
       members: expect.arrayContaining([
         expect.objectContaining({
           name: 'grandchild',
@@ -352,7 +358,9 @@ describe('p2p-council tools', () => {
     expect(piOnly.details.allowedHarnesses).toEqual(['pi']);
     expect(piOnly.details.allowedClaudeVariants).toEqual([]);
     expect(piOnly.details.allowedGeminiVariants).toEqual([]);
-    expect(piOnly.content[0]?.type === 'text' ? piOnly.content[0].text : '').not.toMatch(/allowed_(claude|gemini)_variants/);
+    expect(piOnly.details.allowedCodexVariants).toEqual([]);
+    expect(piOnly.structuredContent).toMatchObject({ allowedCodexVariants: [] });
+    expect(piOnly.content[0]?.type === 'text' ? piOnly.content[0].text : '').not.toMatch(/allowed_(claude|gemini|codex)_variants/);
   });
 
   test('p2p_ls renders a compact member tree and reveals full output when expanded', () => {
@@ -364,10 +372,11 @@ describe('p2p-council tools', () => {
     const details: P2pLsDetails = {
       councilName: 'example',
       selfRole: 'lead',
-      allowedHarnesses: ['pi', 'claude', 'gemini'],
+      allowedHarnesses: ['pi', 'claude', 'gemini', 'codex'],
       allowedPiVariants: ['default', 'fast'],
       allowedClaudeVariants: ['default', 'careful'],
       allowedGeminiVariants: ['default', 'quick'],
+      allowedCodexVariants: ['default', 'review'],
       members: [
         { name: 'agent', status: 'idle', isSelf: true, harness: 'pi', canKick: false, role: 'lead' },
         { name: 'peer', status: 'thinking', isSelf: false, harness: 'claude', variant: 'careful', canKick: true, role: 'reviewer' },
@@ -382,6 +391,7 @@ describe('p2p-council tools', () => {
       ['[pi]:', /default.*fast/],
       ['[claude]:', /default.*careful/],
       ['[gemini]:', /default.*quick/],
+      ['[codex]:', /default.*review/],
       ['agent', /\[pi\].*\(you\).*default.*idle/],
       ['peer', /\[claude\].*careful.*thinking/],
     ] as const) {
@@ -389,15 +399,26 @@ describe('p2p-council tools', () => {
     }
     expect(rows.join('\n')).not.toContain('/tmp/agent');
     const narrow = component.render(28);
-    expect(narrow).toHaveLength(8);
+    expect(narrow).toHaveLength(9);
     expect(narrow.every(line => visibleWidth(line) <= 28)).toBe(true);
-    expect(dye.strip(narrow[7] ?? '')).not.toContain('thinking');
+    expect(dye.strip(narrow[8] ?? '')).not.toContain('thinking');
 
     const piOnly = new P2pLsResultComponent(theme, { ...details, allowedHarnesses: ['pi'] }, output, false).render(120);
-    for (const harness of ['claude', 'gemini']) {
+    for (const harness of ['claude', 'gemini', 'codex']) {
       expect(piOnly.map(line => dye.strip(line)).find(line => line.includes(`[${harness}]:`))).toContain('none');
     }
     expect(piOnly.map(line => dye.strip(line)).find(line => line.includes('[pi]:'))).toMatch(/default.*fast/);
+
+    const { allowedCodexVariants: _omitted, ...legacy } = details;
+    const restored = tool.renderResult?.(
+      { content: [{ type: 'text', text: output }], details: { ...legacy, allowedHarnesses: ['pi', 'claude', 'gemini'] } },
+      { expanded: false, isPartial: false },
+      theme as never,
+      undefined as never,
+    );
+    const restoredRows = restored?.render(120).map(line => dye.strip(line)) ?? [];
+    expect(restoredRows.find(line => line.includes('[codex]:'))).toContain('none');
+    expect(restoredRows.find(line => line.includes('[gemini]:'))).toMatch(/default.*quick/);
 
     const expanded = new P2pLsResultComponent(theme, details, output, true).render(120);
     expect(expanded.slice(0, collapsed.length)).toEqual(collapsed);

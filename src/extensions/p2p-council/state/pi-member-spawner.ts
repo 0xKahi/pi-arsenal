@@ -196,7 +196,6 @@ export class PiMemberSpawner {
     return `${requested}-${i}`;
   }
 
-  /** Host: send to clients only; host-side state and notifications are handled locally. */
   async isPaneAlive(pane: DetectedMux): Promise<boolean> {
     try {
       return await this.terminalMux.isPaneAlive({ mux: pane.mux, paneId: pane.paneId });

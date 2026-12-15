@@ -67,7 +67,8 @@
         "variants": {
           "pi": {},
           "claude": {},
-          "gemini": {}
+          "gemini": {},
+          "codex": {}
         }
       },
       "type": "object",
@@ -142,7 +143,8 @@
             "type": "string",
             "enum": [
               "claude",
-              "gemini"
+              "gemini",
+              "codex"
             ]
           }
         },
@@ -150,7 +152,8 @@
           "default": {
             "pi": {},
             "claude": {},
-            "gemini": {}
+            "gemini": {},
+            "codex": {}
           },
           "type": "object",
           "properties": {
@@ -240,6 +243,33 @@
                       "high",
                       "xhigh",
                       "max"
+                    ]
+                  }
+                }
+              }
+            },
+            "codex": {
+              "default": {},
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "model": {
+                    "type": "string",
+                    "pattern": "\\S"
+                  },
+                  "effort": {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "minimal",
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh"
                     ]
                   }
                 }

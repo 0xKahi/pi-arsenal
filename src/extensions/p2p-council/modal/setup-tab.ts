@@ -3,10 +3,16 @@ import { BODY_INDENT, fitLine, type Hint, type ModalTab, type NavigationAction }
 import type { HarnessDefaultModel, P2pCouncilConfig } from '../../../schemas/p2p-council.config.schema.ts';
 import { renderMenuTitle } from '../../arsenal/menu-style.ts';
 import { HarnessCatalog } from '../harness-catalog.util.ts';
-import { type PiDefaultModel, resolveClaudeDefaultModel, resolveGeminiDefaultModel, resolvePiDefaultModel } from '../harness-defaults.util.ts';
+import {
+  type PiDefaultModel,
+  resolveClaudeDefaultModel,
+  resolveCodexDefaultModel,
+  resolveGeminiDefaultModel,
+  resolvePiDefaultModel,
+} from '../harness-defaults.util.ts';
 import { type DetectedMux, detectTerminalMux } from '../terminal-mux.ts';
 
-type SetupDefaults = { pi?: PiDefaultModel; claude?: HarnessDefaultModel; gemini?: HarnessDefaultModel };
+type SetupDefaults = { pi?: PiDefaultModel; claude?: HarnessDefaultModel; gemini?: HarnessDefaultModel; codex?: HarnessDefaultModel };
 
 export class SetupTab implements ModalTab {
   public readonly label = 'Setup';
@@ -32,8 +38,9 @@ export class SetupTab implements ModalTab {
       pi: resolvePiDefaultModel({ cwd }),
       claude: resolveClaudeDefaultModel({ cwd }),
       gemini: resolveGeminiDefaultModel(),
+      codex: resolveCodexDefaultModel(),
     };
-    const { pi = {}, claude = {}, gemini = {} } = this.defaults;
+    const { pi = {}, claude = {}, gemini = {}, codex = {} } = this.defaults;
     const piReasoning = pi.reasoning ? ` (reasoning: ${pi.reasoning})` : '';
     const piModel = pi.modelId ? `: ${pi.provider ? `${pi.provider}/` : ''}${pi.modelId}` : '';
     const theme = this.theme;
@@ -65,6 +72,10 @@ export class SetupTab implements ModalTab {
       title(`${HarnessCatalog.label('gemini')} variants`),
       externalVariantLine('default', gemini),
       ...Object.entries(config.variants.gemini).map(([name, variant]) => externalVariantLine(name, variant)),
+      '',
+      title(`${HarnessCatalog.label('codex')} variants`),
+      externalVariantLine('default', codex),
+      ...Object.entries(config.variants.codex).map(([name, variant]) => externalVariantLine(name, variant)),
     ];
     return height === undefined ? lines : lines.slice(0, Math.max(0, height));
   }

@@ -64,15 +64,16 @@ const idsOf = (lines: string[]) => lines.flatMap(line => [...line.matchAll(/,i=(
 describe('status widget harness icons', () => {
   test('uses text badges without Kitty support and never loads assets', async () => {
     tui.setCapabilities({ ...previous, images: null });
-    const { widget, requestRender } = mount([member('a'), member('b', 'claude')]);
+    const { widget, requestRender } = mount([member('a'), member('b', 'claude'), member('c', 'codex')]);
     expect(widget.render(80).join('')).not.toContain(IMAGE);
     await settle();
     expect(requestRender).not.toHaveBeenCalled();
     expect(plain(widget.render(80)[2] ?? '')).toContain('[claude]');
+    expect(plain(widget.render(80)[3] ?? '')).toContain('[codex]');
   });
 
   test('swaps badges for aligned icons after a successful load and requests a redraw', async () => {
-    const { widget, requestRender } = mount([member('aa'), member('bb', 'claude'), member('cc', 'gemini')]);
+    const { widget, requestRender } = mount([member('aa'), member('bb', 'claude'), member('cc', 'gemini'), member('dd', 'codex')]);
     const before = widget.render(80);
     expect(before.join('')).not.toContain(IMAGE);
     await settle();
@@ -80,8 +81,8 @@ describe('status widget harness icons', () => {
     const lines = widget.render(80);
     const rows = lines.slice(1, -1);
     expect(rows.every(row => row.includes(IMAGE) && row.includes(ADVANCE))).toBe(true);
-    expect(rows.join('')).not.toMatch(/\[(pi|claude|gemini)\]/);
-    expect(new Set(idsOf(rows)).size).toBe(3);
+    expect(rows.join('')).not.toMatch(/\[(pi|claude|gemini|codex)\]/);
+    expect(new Set(idsOf(rows)).size).toBe(4);
     // Text columns align: the model starts at the same column on every row (image is two cells).
     const columns = rows.map(row => visibleWidth(plain(row).split('model')[0] ?? ''));
     expect(new Set(columns).size).toBe(1);

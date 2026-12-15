@@ -1290,7 +1290,7 @@ describe('P2pCouncilState', () => {
     expect(mux.closePane.mock.calls).toEqual([[{ mux: 'tmux', paneId: '%1' }]]);
   });
 
-  describe.each(['claude', 'gemini'] as const)('%s external members', harness => {
+  describe.each(['claude', 'gemini', 'codex'] as const)('%s external members', harness => {
     const council = 'external-council';
     const member = 'worker';
     const config = P2pCouncilConfigSchema.parse({
@@ -1332,6 +1332,111 @@ describe('P2pCouncilState', () => {
       expect(response.results).toHaveLength(1);
       return response.results[0];
     }
+
+    if (harness === 'codex') {
+      test('validates host-routed adds and launches only explicit overrides with one docs section', async () => {
+        let settings = P2pCouncilConfigSchema.parse({});
+        const { host, entry } = await start({ getConfig: () => settings, resolveCodexDefaults: () => ({model:'file', effort:'low'}) });
+        const caller = externalState('caller');
+        expect((await caller.joinCouncil(entry)).success).toBe(true);
+        expect(await add(caller)).toMatchObject({ok:false});
+        settings = P2pCouncilConfigSchema.parse({externalHarnesses:[harness], variants:{codex:{review:{model:'chosen'}, deep:{effort:'xhigh'}}}});
+        expect(await add(caller, {variant:'unknown'})).toMatchObject({ok:false});
+        expect(mux.splitPane).not.toHaveBeenCalled();
+        for (const [variant, model, effort] of [['default','',''],['review','chosen',''],['deep','','xhigh']] as const) {
+          const cwd = join(dir,variant);
+          mkdirSync(cwd);
+          expect(await add(caller, {name:variant, cwd, role:'inspect', variant:variant === 'default' ? undefined : variant})).toMatchObject({ok:true,variant,harness});
+          const split = mux.splitPane.mock.calls.at(-1)![0];
+          expect(split.cwd).toBe(cwd);
+          expect(split.command).toEqual([process.execPath, expect.stringMatching(/^\/.*\/codex-launcher\.mjs$/),
+            registry.findMcpConfig(council,variant), `http://127.0.0.1:${entry.port}/mcp?member=${variant}`,model,effort,expect.any(String)]);
+          const prompt = split.command.at(-1)!;
+          expect(prompt.split(renderPiDocs())).toHaveLength(2);
+          for (const text of [variant,council,'inspect','p2p_chat','p2p_ls','Wait for council messages']) expect(prompt).toContain(text);
+          expect(host.getRoster().find(row=>row.identity.name===variant)?.identity.model).toBe(model || 'file');
+        }
+        expect(trustClaudeWorkspace).not.toHaveBeenCalled();
+      });
+
+      test('isolates concurrent connections and revokes credentials after a lineage kick', async () => {
+        const {host,entry} = await start({externalReadyTimeoutMs:5000, resolveCodexDefaults:()=>({})});
+        mux.splitPane.mockRejectedValueOnce(new Error('split failed'));
+        expect(await add(host)).toMatchObject({ok:false});
+        expectFilesRemoved([]);
+        const names = [member,'other'];
+        const adding = host.manageMembers({action:'add', members:names.map(name=>({name,harness}))});
+        await waitFor(()=>host.getRoster().length===3);
+        const [first,second] = names.map(name=>getMemberToken(registry,council,name)) as [string,string];
+        expect(first).not.toBe(second);
+        const post = (name:string,token:string,method='tools/list')=>fetch(`http://127.0.0.1:${entry.port}/mcp?member=${name}`,{
+          method:'POST', headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+          body:JSON.stringify({jsonrpc:'2.0',id:1,method}),
+        });
+        expect((await post(member,second)).status).toBe(403);
+        expect((await post('other',first)).status).toBe(403);
+        expect((await post(member,first,'initialize')).status).toBe(200);
+        expect(await (await post('other',second)).json()).toMatchObject({result:{tools:[{name:'p2p_ls'},{name:'p2p_chat'}]}});
+        expect((await adding).results.every(r=>r.ok)).toBe(true);
+        expect(host.getRoster().find(row=>row.identity.name===member)?.identity.model).toBe('default');
+        const spill = join(dir,'failed-spill');
+        mux.sendText.mockImplementationOnce(async ({onSpillFile})=>{
+          writeFileSync(spill,'text');
+          onSpillFile?.(spill);
+          throw new Error('transient');
+        });
+        const sent = host.sendChat(member,'test');
+        expect(sent.success && await sent.delivery).toMatchObject({success:false});
+        expect((await post(member,first)).status).toBe(200);
+        expect(existsSync(spill)).toBe(true);
+        expect((await host.manageMembers({action:'kick',members:[{name:member}]})).results[0]?.ok).toBe(true);
+        expectFilesRemoved([spill]);
+        expect((await post(member,first)).status).toBe(401);
+      });
+
+      test.each(['missing', 'corrupt'])('promotion rejects %s credentials', async mode => {
+        const {host,entry} = await start();
+        const peer = externalState('peer');
+        expect((await peer.joinCouncil(entry)).success).toBe(true);
+        expect(await add(peer)).toMatchObject({ok:true});
+        await waitFor(()=>peer.getRoster().length===3);
+        const paths = memberFiles();
+        const path = paths[0]!;
+        if(mode==='missing') rmSync(path);
+        else writeFileSync(path,'{');
+        crashHost(host);
+        await waitFor(()=>peer.getRoster().some(r=>r.isSelf && r.connectionType==='host'),3000);
+        expect(peer.getRoster().map(r=>r.identity.name)).toEqual(['peer']);
+        expect(mux.closePane).toHaveBeenCalledWith({mux:'tmux',paneId:'%1'});
+        expectFilesRemoved(paths);
+      });
+    }
+
+    test.each([false, true])('serializes tmux sends per member (removed while queued: %s)', async removed => {
+      const { host } = await start();
+      expect(await add(host)).toMatchObject({ ok: true });
+      expect(await add(host, { name: 'other' })).toMatchObject({ ok: true });
+      const enter = Promise.withResolvers<void>();
+      mux.sendText.mockImplementationOnce(() => enter.promise);
+      const send = (name: string, text: string) => {
+        const result = host.sendChat(name, text);
+        if (!result.success) throw new Error('unexpected routing failure');
+        return result.delivery;
+      };
+      const first = send(member, 'first');
+      const second = send(member, 'second');
+      expect(await send('other', 'independent')).toEqual({ success: true });
+      expect(mux.sendText.mock.calls.map(([send]) => send.paneId)).toEqual(['%1', '%2']);
+      if (removed) {
+        expect(host.removeExternalMember(member)).toBe(true);
+        expect(await add(host)).toMatchObject({ ok: true });
+      }
+      enter.resolve();
+      expect(await first).toEqual({ success: true });
+      expect(await second).toMatchObject({ success: !removed });
+      expect(mux.sendText).toHaveBeenCalledTimes(removed ? 2 : 3);
+      if (!removed) expect(mux.sendText.mock.calls[2]?.[0].text).toContain('second');
+    });
 
     function geminiSettings(paneIndex = 0) {
       if (harness !== 'gemini') return undefined;
@@ -1488,9 +1593,10 @@ describe('P2pCouncilState', () => {
       for (const [index, [sender, message]] of [['host', 'from host'], ['pi-peer', 'from pi'], [mcpPeer, 'from MCP']].entries()) {
         const send = sends[index];
         expect(send).toMatchObject({ paneId: '%1', mux: 'tmux', onSpillFile: expect.any(Function) });
+        expect(send?.tmuxSubmitDelayMs).toBe(harness === 'codex' ? 1000 : undefined);
         expect(send?.text).toContain(sender);
         expect(send?.text).toContain(message);
-        expect(send?.text).toContain(harness === 'claude' ? 'mcp__p2p-council__p2p_chat' : 'p2p_chat');
+        expect(send?.text).toContain(harness === 'claude' ? 'mcp__p2p-council__p2p_chat' : 'p2p-council MCP p2p_chat');
       }
       for (const path of spillPaths) expect(existsSync(path)).toBe(true);
 

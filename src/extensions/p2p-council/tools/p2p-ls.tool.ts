@@ -32,6 +32,7 @@ const p2pLsOutputSchema = Type.Union([
     allowedPiVariants: Type.Array(Type.String()),
     allowedClaudeVariants: Type.Array(Type.String()),
     allowedGeminiVariants: Type.Array(Type.String()),
+    allowedCodexVariants: Type.Array(Type.String()),
     members: Type.Array(
       Type.Object({
         name: Type.String(),
@@ -72,6 +73,7 @@ export type P2pLsDetails = {
   allowedPiVariants: string[];
   allowedClaudeVariants: string[];
   allowedGeminiVariants: string[];
+  allowedCodexVariants: string[];
   members: P2pLsMember[];
 };
 
@@ -110,6 +112,7 @@ export function createP2pLsTool(
         allowedPiVariants: variantNames(config.variants.pi),
         allowedClaudeVariants: allowedHarnesses.includes('claude') ? variantNames(config.variants.claude) : [],
         allowedGeminiVariants: allowedHarnesses.includes('gemini') ? variantNames(config.variants.gemini) : [],
+        allowedCodexVariants: allowedHarnesses.includes('codex') ? variantNames(config.variants.codex) : [],
         members,
       };
       return textResult(formatOutput(details), details, {
@@ -157,12 +160,13 @@ export class P2pLsResultComponent implements Component {
       return lines;
     }
 
-    const { members, allowedHarnesses, allowedPiVariants, allowedClaudeVariants, allowedGeminiVariants } = this.details;
+    const { members, allowedHarnesses, allowedPiVariants, allowedClaudeVariants, allowedGeminiVariants, allowedCodexVariants } = this.details;
     lines.push(
       ...renderVariantsHeader(this.theme, safeWidth, {
         pi: allowedPiVariants,
         claude: allowedHarnesses.includes('claude') ? allowedClaudeVariants : undefined,
         gemini: allowedHarnesses.includes('gemini') ? allowedGeminiVariants : undefined,
+        codex: allowedHarnesses.includes('codex') ? allowedCodexVariants : undefined,
       }),
     );
 
@@ -198,10 +202,15 @@ function readDetails(details: Record<string, unknown> | undefined): P2pLsDetails
     !Array.isArray(details.allowedPiVariants) ||
     !Array.isArray(details.allowedClaudeVariants) ||
     (details.allowedGeminiVariants !== undefined && !Array.isArray(details.allowedGeminiVariants)) ||
+    (details.allowedCodexVariants !== undefined && !Array.isArray(details.allowedCodexVariants)) ||
     !Array.isArray(details.members)
   )
     return undefined;
-  return { ...details, allowedGeminiVariants: details.allowedGeminiVariants ?? [] } as P2pLsDetails;
+  return {
+    ...details,
+    allowedGeminiVariants: details.allowedGeminiVariants ?? [],
+    allowedCodexVariants: details.allowedCodexVariants ?? [],
+  } as P2pLsDetails;
 }
 
 function toMember(entry: P2pRosterEntry, selfName: string): P2pLsMember {
@@ -226,7 +235,8 @@ function toMember(entry: P2pRosterEntry, selfName: string): P2pLsMember {
 }
 
 function formatOutput(details: P2pLsDetails): string {
-  const { councilName, selfRole, allowedHarnesses, allowedPiVariants, allowedClaudeVariants, allowedGeminiVariants, members } = details;
+  const { councilName, selfRole, allowedHarnesses, allowedPiVariants, allowedClaudeVariants, allowedGeminiVariants, allowedCodexVariants, members } =
+    details;
   const lines = [
     `Connected to council "${councilName}" (${members.length} agent${members.length === 1 ? '' : 's'}):`,
     `Your Role: ${selfRole ?? '(none)'}`,
@@ -235,6 +245,7 @@ function formatOutput(details: P2pLsDetails): string {
   ];
   if (allowedHarnesses.includes('claude')) lines.push(`allowed_claude_variants: ${allowedClaudeVariants.join(', ')}`);
   if (allowedHarnesses.includes('gemini')) lines.push(`allowed_gemini_variants: ${allowedGeminiVariants.join(', ')}`);
+  if (allowedHarnesses.includes('codex')) lines.push(`allowed_codex_variants: ${allowedCodexVariants.join(', ')}`);
   for (const member of members) {
     lines.push(`  • ${member.name}${member.isSelf ? ' (you)' : ''}`);
     if (member.role) lines.push(`    role: ${member.role}`);

@@ -6,7 +6,7 @@ import type { P2pHarness } from './protocol.types.ts';
 const GEMINI_BADGE_COLORS = ['#67B9F4', '#67B9F4', '#6DC694', '#9EC345', '#DBB131', '#F2922E', '#F0583B', '#8373B0'].map(color => dye.hex(color));
 
 export class HarnessCatalog {
-  private static readonly labels: Record<P2pHarness, string> = { pi: 'Pi', claude: 'Claude', gemini: 'Gemini' };
+  private static readonly labels: Record<P2pHarness, string> = { pi: 'Pi', claude: 'Claude', gemini: 'Gemini', codex: 'Codex' };
   private static readonly ansiBadges = new Map<P2pHarness, string>();
 
   static label(harness: P2pHarness): string {
@@ -28,13 +28,13 @@ export class HarnessCatalog {
   static replyToolName(harness: P2pHarness): string {
     if (harness === 'pi') return P2P_CHAT_TOOL_NAME;
     const tool = HarnessCatalog.mcpToolName(harness, P2P_CHAT_TOOL_NAME);
-    return harness === 'gemini' ? `${COUNCIL_MCP_SERVER_NAME} MCP ${tool}` : tool;
+    return harness !== 'claude' ? `${COUNCIL_MCP_SERVER_NAME} MCP ${tool}` : tool;
   }
 
   static badge(harness = 'pi'): string {
     const plain = `[${harness}]`;
     // Color can be disabled after a badge was cached. Don't cache arbitrary history values.
-    if (!dye.enabled || (harness !== 'pi' && harness !== 'claude' && harness !== 'gemini')) return plain;
+    if (!dye.enabled || (harness !== 'pi' && harness !== 'claude' && harness !== 'gemini' && harness !== 'codex')) return plain;
     const cached = HarnessCatalog.ansiBadges.get(harness);
     if (cached !== undefined) return cached;
     const badge = HarnessCatalog.buildAnsiBadge(harness, plain);
@@ -55,6 +55,8 @@ export class HarnessCatalog {
       }
       case 'claude':
         return dye.colorize(plain, { fg: dye.hex('#D97757') });
+      case 'codex':
+        return dye.colorize(plain, { fg: dye.hex('#10B981') });
       case 'gemini':
         return [...plain].map((char, i) => dye.colorize(char, { fg: GEMINI_BADGE_COLORS[i] })).join('');
     }

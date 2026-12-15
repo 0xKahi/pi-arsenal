@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { parse } from 'smol-toml';
 import type { HarnessDefaultModel } from '../../schemas/p2p-council.config.schema.ts';
 import { RawDataParser } from '../../utils/raw-data-parser.util.ts';
 
@@ -54,6 +56,19 @@ export function resolveClaudeDefaultModel({ cwd, env = process.env, homeDir = ho
     nonEmptyString(project.effortLevel) ??
     nonEmptyString(global.effortLevel);
   return { ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) };
+}
+
+/** Display only. Omitted launch options are resolved by Codex itself. */
+export function resolveCodexDefaultModel({ env = process.env, homeDir = homedir() }: HarnessDefaultOptions = {}): HarnessDefaultModel {
+  const dir = nonEmptyString(env.CODEX_HOME) ?? join(homeDir, '.codex');
+  try {
+    const config = parse(readFileSync(join(dir, 'config.toml'), 'utf8'));
+    const model = nonEmptyString(config.model);
+    const effort = nonEmptyString(config.model_reasoning_effort);
+    return { ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) };
+  } catch {
+    return {};
+  }
 }
 
 export function resolveGeminiDefaultModel({ homeDir = homedir() }: HarnessDefaultOptions = {}): HarnessDefaultModel {

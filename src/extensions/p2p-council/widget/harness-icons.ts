@@ -17,7 +17,7 @@ export function newIconPass(): IconPass {
 }
 
 export function asIconKind(harness: string): HarnessIconKind | undefined {
-  return harness === 'pi' || harness === 'claude' || harness === 'gemini' ? harness : undefined;
+  return harness === 'pi' || harness === 'claude' || harness === 'gemini' || harness === 'codex' ? harness : undefined;
 }
 
 /**

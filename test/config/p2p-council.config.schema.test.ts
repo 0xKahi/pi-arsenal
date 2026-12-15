@@ -36,9 +36,9 @@ describe('P2P Council configuration schema', () => {
       layout: 'inline',
       councilLayout: { layout: 'default', float: { width: 0.7, height: 0.7, layout: 'vertical' } },
       externalHarnesses: [],
-      variants: { pi: {}, claude: {}, gemini: {} },
+      variants: { pi: {}, claude: {}, gemini: {}, codex: {} },
     });
-    expect(P2pCouncilConfigSchema.parse({ variants: {} }).variants).toEqual({ pi: {}, claude: {}, gemini: {} });
+    expect(P2pCouncilConfigSchema.parse({ variants: {} }).variants).toEqual({ pi: {}, claude: {}, gemini: {}, codex: {} });
   });
 
   it('keeps omitted fields and variant maps absent in overrides', () => {
@@ -111,6 +111,15 @@ describe('P2P Council configuration schema', () => {
     expect(P2pCouncilConfigPartialSchema.parse(input)).toEqual(input);
   });
 
+  it('accepts Codex opt-in, partial variants and every effort; variants alone do not enable it', () => {
+    const input = { externalHarnesses: ['codex'], variants: { codex: { inherited: {}, m: { model: 'gpt-x' }, e: { effort: 'none' } } } } satisfies P2pCouncilConfigPartial;
+    expect(P2pCouncilConfigSchema.parse(input).externalHarnesses).toEqual(['codex']);
+    expect(P2pCouncilConfigPartialSchema.parse(input)).toEqual(input);
+    for (const effort of ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'] as const)
+      expect(P2pCouncilConfigSchema.parse({ variants: { codex: { v: { effort } } } }).variants.codex.v).toEqual({ effort });
+    expect(P2pCouncilConfigSchema.parse({ variants: { codex: { v: {} } } }).externalHarnesses).toEqual([]);
+  });
+
   it('accepts named variants with and without optional settings', () => {
     const input = {
       externalHarnesses: ['claude', 'gemini'],
@@ -135,7 +144,8 @@ describe('P2P Council configuration schema', () => {
       enabled: false,
       layout: 'inline',
       councilLayout: { layout: 'default', float: { width: 0.7, height: 0.7, layout: 'vertical' } },
-      ...input,
+      variants: { ...input.variants, codex: {} },
+      ...(({ variants: _v, ...rest }) => rest)(input),
     });
   });
 
@@ -167,6 +177,10 @@ describe('P2P Council configuration schema', () => {
     [{ variants: { gemini: { fast: { model: '' } } } }, ['variants', 'gemini', 'fast', 'model']],
     [{ variants: { gemini: { fast: { effort: 1 } } } }, ['variants', 'gemini', 'fast', 'effort']],
     [{ variants: { gemini: { fast: { effort: 'minimal' } } } }, ['variants', 'gemini', 'fast', 'effort']],
+    [{ externalHarnesses: ['codex', 'x'] }, ['externalHarnesses', 1]],
+    [{ variants: { codex: { fast: { model: '' } } } }, ['variants', 'codex', 'fast', 'model']],
+    [{ variants: { codex: { fast: { model: ' \t\n' } } } }, ['variants', 'codex', 'fast', 'model']],
+    [{ variants: { codex: { fast: { effort: 'max' } } } }, ['variants', 'codex', 'fast', 'effort']],
   ])('rejects invalid council settings: %p', (input, path) => {
     for (const schema of [P2pCouncilConfigSchema, P2pCouncilConfigPartialSchema]) {
       const result = schema.safeParse(input);

@@ -48,7 +48,7 @@ describe('ConfigLoader', () => {
       layout: 'inline',
       councilLayout: { layout: 'default', float: { width: 0.7, height: 0.7, layout: 'vertical' } },
       externalHarnesses: [],
-      variants: { pi: {}, claude: {}, gemini: {} },
+      variants: { pi: {}, claude: {}, gemini: {}, codex: {} },
     });
     expect(result.config.multiverse).toEqual({
       enabled: false,
@@ -75,7 +75,7 @@ describe('ConfigLoader', () => {
       layout: 'overlay',
       councilLayout: { layout: 'default', float: { width: 0.7, height: 0.7, layout: 'vertical' } },
       externalHarnesses: [],
-      variants: { pi: {}, claude: {}, gemini: {} },
+      variants: { pi: {}, claude: {}, gemini: {}, codex: {} },
     });
     expect(loader.getMultiverse().enabled).toBe(false);
   });
@@ -118,7 +118,7 @@ describe('ConfigLoader', () => {
       layout: 'overlay',
       councilLayout: { layout: 'default', float: { width: 0.7, height: 0.7, layout: 'vertical' } },
       externalHarnesses: [],
-      variants: { pi: {}, claude: {}, gemini: {} },
+      variants: { pi: {}, claude: {}, gemini: {}, codex: {} },
     });
   });
 
@@ -176,11 +176,13 @@ describe('ConfigLoader', () => {
       pi: { fast: { provider: 'openai', modelId: 'fast', multiversePreset: 'member-only' }, shared: { provider: 'openai', modelId: 'old', reasoning: 'low', multiversePreset: 'global-lineup' } },
       claude: { fast: { effort: 'low' }, shared: { model: 'old', effort: 'high' } },
       gemini: { fast: { effort: 'low' }, shared: { model: 'old', effort: 'high' } },
+      codex: { fast: { effort: 'low' }, review: { model: 'old', effort: 'none' } },
     } as const;
     const projectVariants = {
       pi: { deep: { provider: 'anthropic', modelId: 'deep' }, shared: { provider: 'anthropic', modelId: 'new' } },
       claude: { deep: { effort: 'max' }, shared: { model: 'new' } },
       gemini: { deep: { effort: 'high' }, shared: { model: 'new' } },
+      codex: { review: { effort: 'high' } },
     } as const;
     writeFileSync(globalPath, JSON.stringify({ p2p_council: { externalHarnesses: ['claude'], variants: globalVariants } }));
     writeFileSync(projectPath, JSON.stringify({ p2p_council: { variants: projectVariants } }));
@@ -192,6 +194,9 @@ describe('ConfigLoader', () => {
     expect(result.config.p2p_council.variants.pi).toEqual({ fast: globalVariants.pi.fast, ...projectVariants.pi });
     expect(result.config.p2p_council.variants.claude).toEqual({ fast: globalVariants.claude.fast, ...projectVariants.claude });
     expect(result.config.p2p_council.variants.gemini).toEqual({ fast: globalVariants.gemini.fast, ...projectVariants.gemini });
+    expect(result.config.p2p_council.variants.codex).toEqual({ fast: globalVariants.codex.fast, review: { effort: 'high' } });
+    expect(result.config.p2p_council.variants.codex.review).not.toHaveProperty('model');
+    expect(result.config.p2p_council.externalHarnesses).not.toContain('codex');
   });
 
   it('keeps the other variant map when a trusted project overrides only one map and clears external harnesses', () => {
@@ -204,7 +209,7 @@ describe('ConfigLoader', () => {
     expect(result.success).toBe(true);
     if (!result.success) return;
     expect(result.config.p2p_council.externalHarnesses).toEqual([]);
-    expect(result.config.p2p_council.variants).toEqual({ pi, claude, gemini: {} });
+    expect(result.config.p2p_council.variants).toEqual({ pi, claude, gemini: {}, codex: {} });
   });
 
   it('ignores variant and external harness overrides from an untrusted project', () => {
@@ -224,7 +229,7 @@ describe('ConfigLoader', () => {
     expect(result.success).toBe(true);
     if (!result.success) return;
     expect(result.config.p2p_council.externalHarnesses).toEqual(['claude']);
-    expect(result.config.p2p_council.variants).toEqual({ ...variants, gemini: {} });
+    expect(result.config.p2p_council.variants).toEqual({ ...variants, gemini: {}, codex: {} });
   });
 
   it.each([
@@ -252,7 +257,7 @@ describe('ConfigLoader', () => {
       layout: 'inline',
       councilLayout: { layout: 'default', float: { width: 0.7, height: 0.7, layout: 'vertical' } },
       externalHarnesses: [],
-      variants: { pi: {}, claude: {}, gemini: {} },
+      variants: { pi: {}, claude: {}, gemini: {}, codex: {} },
     });
     expect(result.config).not.toHaveProperty('p2p_hub');
   });

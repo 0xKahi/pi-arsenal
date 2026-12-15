@@ -34,7 +34,7 @@ describe('registerTmuxPopup', () => {
       layout: 'inline',
       councilLayout: { layout: 'default', float: { width: 0.7, height: 0.7, layout: 'vertical' } },
       externalHarnesses: [],
-      variants: { pi: {}, claude: {}, gemini: {} },
+      variants: { pi: {}, claude: {}, gemini: {}, codex: {} },
     }),
     getTmuxPopup: () => ({ enabled, width: 50, height: 50, fileCommand: 'nvim' }),
     getMultiverse: () => ({

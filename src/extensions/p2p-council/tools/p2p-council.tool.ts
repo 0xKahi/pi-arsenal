@@ -57,6 +57,7 @@ const p2pCouncilOutputSchema = Type.Union([
     allowedPiVariants: Type.Optional(Type.Array(Type.String())),
     allowedClaudeVariants: Type.Optional(Type.Array(Type.String())),
     allowedGeminiVariants: Type.Optional(Type.Array(Type.String())),
+    allowedCodexVariants: Type.Optional(Type.Array(Type.String())),
   }),
   toolErrorSchema,
 ]);
@@ -67,6 +68,7 @@ type P2pCouncilDetails = {
   allowedPiVariants?: string[];
   allowedClaudeVariants?: string[];
   allowedGeminiVariants?: string[];
+  allowedCodexVariants?: string[];
 };
 type P2pCouncilTheme = { fg: (color: ThemeColor, text: string) => string; bold: (text: string) => string };
 
@@ -98,6 +100,7 @@ export function createP2pCouncilTool(
         details.allowedPiVariants = variantNames(config?.variants.pi);
         if (allowed.includes('claude')) details.allowedClaudeVariants = variantNames(config?.variants.claude);
         if (allowed.includes('gemini')) details.allowedGeminiVariants = variantNames(config?.variants.gemini);
+        if (allowed.includes('codex')) details.allowedCodexVariants = variantNames(config?.variants.codex);
       }
       return textResult([summarize(details), ...results.map(memberSummary)].join('\n'), details, { ...details, ok: true });
     },
@@ -130,7 +133,7 @@ function memberSummary(member: ManageMemberResult): string {
 function readDetails(details: Record<string, unknown> | undefined): P2pCouncilDetails | undefined {
   if (
     (details?.action !== 'add' && details?.action !== 'kick') ||
-    ![details.allowedPiVariants, details.allowedClaudeVariants, details.allowedGeminiVariants].every(
+    ![details.allowedPiVariants, details.allowedClaudeVariants, details.allowedGeminiVariants, details.allowedCodexVariants].every(
       variants => variants === undefined || (Array.isArray(variants) && variants.every(variant => typeof variant === 'string')),
     ) ||
     !Array.isArray(details.results) ||
@@ -162,7 +165,7 @@ class P2pCouncilResultComponent implements Component {
     const title = this.theme.fg('toolTitle', this.theme.bold(P2pCouncilToolName));
     if (!this.details) return [truncateToWidth(title, safeWidth, ''), ...ToolFormatUtil.wrapToolDetail(this.output, '', safeWidth, this.theme)];
 
-    const { action, results, allowedPiVariants = ['default'], allowedClaudeVariants, allowedGeminiVariants } = this.details;
+    const { action, results, allowedPiVariants = ['default'], allowedClaudeVariants, allowedGeminiVariants, allowedCodexVariants } = this.details;
     const header = title + this.theme.fg('muted', ' · ') + this.theme.fg('syntaxString', action);
     const lines = [truncateToWidth(header, safeWidth, '')];
     if (action === 'add') {
@@ -171,6 +174,7 @@ class P2pCouncilResultComponent implements Component {
           pi: allowedPiVariants,
           claude: allowedClaudeVariants,
           gemini: allowedGeminiVariants,
+          codex: allowedCodexVariants,
         }),
       );
     }

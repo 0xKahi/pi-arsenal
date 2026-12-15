@@ -72,6 +72,10 @@ Selecting a council SHALL open a `PresetsTab`-style selectable detail view showi
 - **WHEN** the user navigates to `[member_name]` in the council detail view and presses Enter
 - **THEN** a member detail view is pushed displaying the member's full unwrapped role, who added it (lineage), harness, variant, model, type, and cwd
 
+#### Scenario: Codex member details
+- **WHEN** the user inspects a Codex member in a live or peek view
+- **THEN** the view identifies its harness as codex and shows its selected variant
+
 ### Requirement: Create-council view
 
 The `create new` entry SHALL push a council-name view, then the member-name step, then the member-role editor step inside the configured modal layout. A blank or whitespace-only submission SHALL generate a six-character lowercase hexadecimal name. Submitting a resolved council name advances to member name without creating; submitting member name advances to role; submitting role (including empty) creates and hosts the council. Esc in normal mode pops one step at a time without creating.
@@ -231,7 +235,7 @@ After submitting a valid member name in the create or join flow, the modal SHALL
 
 ### Requirement: Council modal Setup tab
 
-The `Setup` tab SHALL display read-only agent-managed council configuration: whether `p2p_council` is enabled (naming the detected `rex` or `tmux` multiplexer) or `p2p_council: disabled (requires tmux or rex terminal)` when neither is detected, the allowed harnesses (`pi` plus any configured `externalHarnesses`), and the configured `pi`, `claude`, and `gemini` variants. Pi rows SHALL show any configured `multiversePreset` separately from the variant name.
+The `Setup` tab SHALL display read-only agent-managed council configuration: whether `p2p_council` is enabled (naming the detected `rex` or `tmux` multiplexer) or `p2p_council: disabled (requires tmux or rex terminal)` when neither is detected, the allowed harnesses (`pi` plus any configured `externalHarnesses`), and the configured `pi`, `claude`, `gemini`, and `codex` variants. Pi rows SHALL show any configured `multiversePreset` separately from the variant name.
 
 #### Scenario: Setup tab inside rex or tmux
 - **WHEN** the user switches to the `Setup` tab while running in `rex` with `claude` and `gemini` and variants configured
@@ -244,3 +248,11 @@ The `Setup` tab SHALL display read-only agent-managed council configuration: whe
 #### Scenario: Explicit baseline differs from omission
 - **WHEN** Setup lists Pi variants with a named selector, literal `default`, and no selector
 - **THEN** the first two rows show their respective selector values and the third does not claim an explicit selection
+
+#### Scenario: Codex variants
+- **WHEN** Codex is enabled with named variants
+- **THEN** Setup lists Codex, its default (showing any resolved `CODEX_HOME/config.toml` model and effort) and named variants with only their configured model and effort, matching Claude and Gemini
+
+#### Scenario: Disabled Codex
+- **WHEN** Codex is not allowed
+- **THEN** Setup still displays configured Codex variants but excludes Codex from allowed harnesses

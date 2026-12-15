@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { P2pCouncilLayoutConfig } from '../../schemas/p2p-council.config.schema.ts';
 import { MUX_COMMAND_TIMEOUT_MS, MUX_INLINE_MAX_CHARS } from './constants.ts';
 
@@ -32,6 +33,7 @@ type SplitPaneOptions = SpawnTarget & {
 interface SendTextOptions extends DetectedMux {
   text: string;
   spillDir?: string;
+  tmuxSubmitDelayMs?: number;
   onSpillFile?: (filePath: string) => void;
 }
 
@@ -136,7 +138,7 @@ export class TerminalMux {
     return { paneId };
   }
 
-  async sendText({ mux, paneId, text, spillDir, onSpillFile }: SendTextOptions): Promise<void> {
+  async sendText({ mux, paneId, text, spillDir, tmuxSubmitDelayMs, onSpillFile }: SendTextOptions): Promise<void> {
     let payload = text;
     if (text.length > MUX_INLINE_MAX_CHARS || text.includes('\n')) {
       const filePath = resolve(spillDir ?? tmpdir(), `p2p-msg-${randomUUID()}.txt`);
@@ -150,6 +152,8 @@ export class TerminalMux {
     } else {
       // Keep text and Enter as separate tmux invocations so TUIs like Claude do not treat Enter as part of a paste burst.
       await this.run(mux, ['send-keys', '-t', paneId, '-l', '--', payload]);
+      // Codex treats an immediate Enter after a burst of text as another pasted newline.
+      if (tmuxSubmitDelayMs) await delay(tmuxSubmitDelayMs);
       await this.run(mux, ['send-keys', '-t', paneId, 'Enter']);
     }
   }
@@ -159,13 +163,15 @@ export class TerminalMux {
   }
 
   async isPaneAlive({ mux, paneId }: DetectedMux): Promise<boolean> {
+    if (!paneId) return false;
     try {
+      // Both multiplexers can retain a dead pane after its process exits; verify a live child process.
       if (mux === 'rex') {
-        await this.run(mux, ['block', 'inspect', paneId, '--json']);
-        return true;
+        const { stdout } = await this.run(mux, ['block', 'call', '-b', paneId, 'process']);
+        return Boolean(JSON.parse(stdout)?.child);
       }
-      const { stdout } = await this.run(mux, ['display-message', '-p', '-t', paneId, '#{pane_id}']);
-      return !!paneId && stdout.trim() === paneId;
+      const { stdout } = await this.run(mux, ['display-message', '-p', '-t', paneId, '#{pane_id}:#{pane_dead}']);
+      return stdout.trim() === `${paneId}:0`;
     } catch {
       return false;
     }
