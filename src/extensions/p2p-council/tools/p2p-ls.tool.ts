@@ -132,21 +132,31 @@ export function createP2pLsTool(
     renderCall() {
       return new Container();
     },
-    renderResult(result, { expanded }, theme) {
+    renderResult(result, { expanded }, theme, context) {
       const content = result.content[0];
       const output = content?.type === 'text' ? content.text : '';
-      return new P2pLsResultComponent(theme, readDetails(result.details), output, expanded);
+      const component =
+        context?.lastComponent instanceof P2pLsResultComponent ? context.lastComponent : new P2pLsResultComponent(theme, undefined, '', false);
+      component.update(theme, readDetails(result.details), output, expanded);
+      return component;
     },
   };
 }
 
 export class P2pLsResultComponent implements Component {
   public constructor(
-    private readonly theme: P2pLsTheme,
-    private readonly details: P2pLsDetails | undefined,
-    private readonly output: string,
-    private readonly expanded: boolean,
+    private theme: P2pLsTheme,
+    private details: P2pLsDetails | undefined,
+    private output: string,
+    private expanded: boolean,
   ) {}
+
+  public update(theme: P2pLsTheme, details: P2pLsDetails | undefined, output: string, expanded: boolean): void {
+    this.theme = theme;
+    this.details = details;
+    this.output = output;
+    this.expanded = expanded;
+  }
 
   public render(width: number): string[] {
     const safeWidth = Math.max(1, width);

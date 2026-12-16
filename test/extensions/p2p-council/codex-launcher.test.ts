@@ -50,13 +50,13 @@ function run(url = endpoint, model = '', effort = '', servers = '[]') {
   return result;
 }
 
-test('passes only explicit options and a single positional prompt, inheriting streams and status', () => {
+test('auto-approves only council MCP tools and passes explicit options and a single positional prompt, inheriting streams and status', () => {
   for (const [model, effort] of [['', ''], ['model " $()', ''], ['', 'minimal']] as const) {
     const result = run(endpoint, model, effort);
     expect(result.status).toBe(23);
     expect(result.stderr).toContain('terminal');
     expect(result.stdout.split('\0')).toEqual([
-      '--no-daemon', '-c', `mcp_servers.p2p-council={url="${endpoint}",bearer_token_env_var="P2P_COUNCIL_CODEX_TOKEN"}`,
+      '--no-daemon', '-c', `mcp_servers.p2p-council={url="${endpoint}",bearer_token_env_var="P2P_COUNCIL_CODEX_TOKEN",default_tools_approval_mode="approve"}`,
       ...(model ? ['--model', model] : []), ...(effort ? ['-c', 'model_reasoning_effort="minimal"'] : []), '--', prompt, '',
     ]);
   }

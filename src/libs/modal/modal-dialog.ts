@@ -254,6 +254,10 @@ export class ModalDialog<TResult> implements Component, Focusable {
   }
 
   private pushLayer(tab: ModalTab, layer: ModalLayer): void {
+    if (this.disposed) {
+      layer.dispose?.();
+      return;
+    }
     const stack = this.layerStacks.get(tab) ?? [];
     const previous = stack.at(-1);
     if (previous?.focused !== undefined) previous.focused = false;

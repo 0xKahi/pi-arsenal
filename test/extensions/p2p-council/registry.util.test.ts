@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from 'bun:test';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import type { IncomingMessage } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -41,6 +41,32 @@ describe('CouncilRegistry', () => {
 
     expect(registry.list()).toEqual([]);
     expect(existsSync(file)).toBe(false);
+  });
+
+  test('list prunes malformed JSON entries and their MCP configs', async () => {
+    const file = join(dir, 'broken.json');
+    writeFileSync(file, '{not json');
+    const config = await registry.writeMcpConfig({ name: 'broken', port: 1, token: 'token' }, 'worker');
+
+    expect(registry.list()).toEqual([]);
+    expect(existsSync(file)).toBe(false);
+    expect(existsSync(config)).toBe(false);
+  });
+
+  test.skipIf(process.getuid?.() === 0)('list preserves entries and MCP configs on transient I/O errors', async () => {
+    const entry = { name: 'locked', port: 1, hostPid: process.pid, createdAt: new Date().toISOString(), token: 'test-token' };
+    await registry.write(entry);
+    const config = await registry.writeMcpConfig(entry, 'worker');
+    const file = join(dir, 'locked.json');
+    chmodSync(file, 0o000);
+    try {
+      expect(registry.list()).toEqual([]);
+      expect(existsSync(file)).toBe(true);
+      expect(existsSync(config)).toBe(true);
+    } finally {
+      chmodSync(file, 0o600);
+    }
+    expect(registry.list()).toEqual([entry]);
   });
 
   test('scopes private MCP configs to their exact council despite similar sanitized names', async () => {
@@ -138,7 +164,10 @@ describe('isEntryLive / listLiveCouncils', () => {
     await registry.write({ name: 'also-live', port, hostPid: process.pid, createdAt, token: 'test-token' });
     const staleConfig = await registry.writeMcpConfig({ name: 'stale', port, token: 'stale-token' }, 'worker');
     const liveConfig = await registry.writeMcpConfig({ name: 'live', port, token: 'test-token' }, 'worker');
-    const expectedLiveOrder = registry.list().filter(entry => entry.name !== 'stale').map(entry => entry.name);
+    const expectedLiveOrder = registry
+      .list()
+      .filter(entry => entry.name !== 'stale')
+      .map(entry => entry.name);
 
     const live = await listLiveCouncils(registry);
     expect(live).toHaveLength(2);
@@ -148,5 +177,26 @@ describe('isEntryLive / listLiveCouncils', () => {
     expect(registry.read('also-live')).toBeDefined();
     expect(existsSync(staleConfig)).toBe(false);
     expect(existsSync(liveConfig)).toBe(true);
+  });
+
+  test('onLiveEntries paints live entries in registry order before slow promotion checks settle', async () => {
+    const child = Bun.spawn([process.execPath, '-e', '']);
+    expect(await child.exited).toBe(0);
+    const createdAt = new Date().toISOString();
+    const live = { name: 'live', port, hostPid: process.pid, createdAt, token: 'test-token' };
+    const dead = { name: 'dead-with-config', port, hostPid: child.pid, createdAt, token: 'test-token' };
+    await registry.write(live);
+    await registry.write(dead);
+    const config = await registry.writeMcpConfig(dead, 'worker');
+
+    const phases: string[][] = [];
+    const listing = listLiveCouncils(registry, { onLiveEntries: entries => phases.push(entries.map(e => e.name)) });
+    const first = await Promise.race([listing, Bun.sleep(100).then(() => 'still waiting')]);
+
+    expect(first).toBe('still waiting');
+    expect(phases).toEqual([['live']]);
+    expect(existsSync(config)).toBe(true);
+    expect((await listing).map(e => e.name)).toEqual(['live']);
+    expect(existsSync(config)).toBe(false);
   });
 });

@@ -5,3 +5,6 @@ export async function waitFor(predicate: () => boolean, timeoutMs = 1000): Promi
   while (!predicate() && performance.now() < deadline) await Bun.sleep(5);
   expect(predicate()).toBe(true);
 }
+
+/** Deps override that makes the tool -> thinking status edge synchronous in tests. */
+export const SYNC_STATUS_DEPS = { toolEndDebounceMs: 0 } as const;

@@ -178,9 +178,7 @@ describe('p2p-council tools', () => {
       ok: true,
       councilName: 'ls-defaults',
       selfRole: null,
-      members: expect.arrayContaining([
-        expect.objectContaining({ name: 'client-a', isSelf: true, variant: 'default', role: null, canKick: false }),
-      ]),
+      members: expect.arrayContaining([expect.objectContaining({ name: 'client-a', isSelf: true, variant: 'default', role: null, canKick: false })]),
     });
     const text = result.content[0]?.type === 'text' ? result.content[0].text : '';
     expect(text).toMatch(/ls-defaults.*\b2\b/);
@@ -264,10 +262,13 @@ describe('p2p-council tools', () => {
     };
     const tool = createP2pLsTool(host, () => config);
     config.externalHarnesses = ['claude', 'gemini', 'codex']; // Read the current policy at execution, not at registration.
-    const grandchild = await child.manageMembers({
-      action: 'add',
-      members: [{ name: 'grandchild', harness: 'claude', role: 'reviewer', cwd: '/tmp/grandchild', variant: 'careful' }],
-    }, { detectedMux: { paneId: '%0', mux: 'tmux' } });
+    const grandchild = await child.manageMembers(
+      {
+        action: 'add',
+        members: [{ name: 'grandchild', harness: 'claude', role: 'reviewer', cwd: '/tmp/grandchild', variant: 'careful' }],
+      },
+      { detectedMux: { paneId: '%0', mux: 'tmux' } },
+    );
     expect(grandchild.results).toMatchObject([{ name: 'grandchild', ok: true }]);
     const result = await tool.execute('id', {}, undefined, undefined, undefined as never);
     const text = result.content[0]?.type === 'text' ? result.content[0].text : '';
@@ -422,6 +423,34 @@ describe('p2p-council tools', () => {
 
     const expanded = new P2pLsResultComponent(theme, details, output, true).render(120);
     expect(expanded.slice(0, collapsed.length)).toEqual(collapsed);
-    expect(expanded.slice(collapsed.length + 1).map(line => line.slice(3)).join('\n')).toBe(output);
+    expect(
+      expanded
+        .slice(collapsed.length + 1)
+        .map(line => line.slice(3))
+        .join('\n'),
+    ).toBe(output);
+  });
+
+  test('p2p_ls reuses lastComponent and resets state on update', () => {
+    const theme = { fg: (_color: string, value: string) => value, bold: (value: string) => value };
+    const tool = createP2pLsTool({ getState: () => undefined } as never, (() => ({})) as never);
+    const render = (text: string, lastComponent?: unknown) =>
+      tool.renderResult?.(
+        { content: [{ type: 'text', text }], details: {} },
+        { expanded: false, isPartial: false },
+        theme as never,
+        {
+          lastComponent,
+        } as never,
+      );
+    const first = render('first output');
+    const second = render('second output', first);
+    expect(second).toBe(first);
+    const rows = second
+      ?.render(80)
+      .map(line => dye.strip(line))
+      .join('\n');
+    expect(rows).toContain('second output');
+    expect(rows).not.toContain('first output');
   });
 });

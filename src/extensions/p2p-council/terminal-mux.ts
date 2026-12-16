@@ -7,6 +7,18 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { P2pCouncilLayoutConfig } from '../../schemas/p2p-council.config.schema.ts';
 import { MUX_COMMAND_TIMEOUT_MS, MUX_INLINE_MAX_CHARS } from './constants.ts';
 
+function parseRexPaneId(stdout: string, context: string): string {
+  let result: { block_ids?: unknown } | null;
+  try {
+    result = JSON.parse(stdout);
+  } catch (error) {
+    throw new Error(`rex ${context} returned invalid JSON`, { cause: error });
+  }
+  const paneId = Array.isArray(result?.block_ids) ? result.block_ids[0] : undefined;
+  if (typeof paneId !== 'string' || !paneId.trim()) throw new Error(`rex ${context} returned no pane ID`);
+  return paneId.trim();
+}
+
 export type MuxType = 'rex' | 'tmux';
 
 export interface DetectedMux {
@@ -96,15 +108,7 @@ export class TerminalMux {
         layout: { block: { flavor: 'com.superlogical.terminal.shell', options } },
       };
       const { stdout } = await this.run('rex', ['api', 'call', '-s', opts.callerPaneId, 'session.new_layer', JSON.stringify(payload)]);
-      let result: { block_ids?: unknown } | null;
-      try {
-        result = JSON.parse(stdout);
-      } catch (error) {
-        throw new Error('rex session.new_layer returned invalid JSON', { cause: error });
-      }
-      const paneId = Array.isArray(result?.block_ids) ? result.block_ids[0] : undefined;
-      if (typeof paneId !== 'string' || !paneId.trim()) throw new Error('rex session.new_layer returned no pane ID');
-      return { paneId: paneId.trim() };
+      return { paneId: parseRexPaneId(stdout, 'session.new_layer') };
     }
 
     const { mux, targetPaneId, direction, cwd, command, env } = opts;
@@ -116,15 +120,7 @@ export class TerminalMux {
       // Rex launches the pane in its daemon, so pass environment assignments to the pane command.
       args.push('--json', '--', ...(envArgs.length ? ['env', ...envArgs] : []), ...command);
       const { stdout } = await this.run(mux, args);
-      let result: { block_ids?: unknown } | null;
-      try {
-        result = JSON.parse(stdout);
-      } catch (error) {
-        throw new Error('rex split returned invalid JSON', { cause: error });
-      }
-      const paneId = Array.isArray(result?.block_ids) ? result.block_ids[0] : undefined;
-      if (typeof paneId !== 'string' || !paneId.trim()) throw new Error('rex split returned no pane ID');
-      return { paneId: paneId.trim() };
+      return { paneId: parseRexPaneId(stdout, 'split') };
     }
 
     const args = ['split-window', direction === 'right' ? '-h' : '-v', '-d'];

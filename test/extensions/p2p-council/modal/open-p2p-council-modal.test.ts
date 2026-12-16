@@ -608,6 +608,8 @@ describe('buildCouncilModalFactory', () => {
 
     await updated.promise;
     expect(renderText(dialog)).toContain('live-council');
+    for (let i = 0; i < 50 && renderText(dialog).includes('Checking for live councils'); i++) await Bun.sleep(10);
+    expect(renderText(dialog)).toContain('live-council');
     expect(renderText(dialog)).not.toContain('Checking for live councils');
     dialog.handleInput('\x1b');
     expect(await result).toEqual({ action: 'close' });
@@ -637,6 +639,63 @@ describe('buildCouncilModalFactory', () => {
     await Bun.sleep(0);
     expect(renders).toBe(0);
     expect(renderText(dialog)).not.toContain('late');
+  });
+
+  test('paints live councils from phase 1 while still checking, then settles and keeps selection', async () => {
+    const state = spawn('agent-a');
+    const mk = (name: string): CouncilRegistryEntry => ({
+      name,
+      port: 1,
+      hostPid: process.pid,
+      createdAt: new Date().toISOString(),
+      token: 'test-token',
+    });
+    const final = Promise.withResolvers<CouncilRegistryEntry[]>();
+    const phaseOne = Promise.withResolvers<(entries: CouncilRegistryEntry[]) => void>();
+    const factory = buildCouncilModalFactory(state, [], {
+      ...modalOptions(),
+      loadLiveCouncils: options => {
+        phaseOne.resolve(options?.onLiveEntries ?? (() => {}));
+        return final.promise;
+      },
+    });
+    const { dialog } = makeDialog(factory);
+    const onLive = await phaseOne.promise;
+
+    onLive([mk('alpha'), mk('beta')]);
+    let text = renderText(dialog);
+    expect(text).toContain('alpha');
+    expect(text).toContain('Checking for live councils');
+
+    dialog.handleInput('j');
+    expect(
+      renderText(dialog)
+        .split('\n')
+        .find(line => line.trimStart().startsWith('>')),
+    ).toContain('beta');
+    final.resolve([mk('promoted'), mk('alpha'), mk('beta')]);
+    await Bun.sleep(0);
+    text = renderText(dialog);
+    expect(text).toContain('promoted');
+    expect(text).not.toContain('Checking for live councils');
+    expect(text.split('\n').find(line => line.trimStart().startsWith('>'))).toContain('beta');
+  });
+
+  test('closing the modal unsubscribes a pushed CouncilDetailLayer and repeated dispose is idempotent', () => {
+    const state = spawn('agent-a');
+    const entries: CouncilRegistryEntry[] = [
+      { name: 'team-a', port: 1, hostPid: process.pid, createdAt: new Date().toISOString(), token: 'test-token' },
+    ];
+    const listeners = () => (state as unknown as { changeListeners: Set<() => void> }).changeListeners;
+    const before = listeners().size;
+    const { dialog } = makeDialog(buildCouncilModalFactory(state, entries, modalOptions()));
+
+    dialog.handleInput('\r');
+    expect(listeners().size).toBe(before + 1);
+    dialog.dispose();
+    expect(listeners().size).toBe(before);
+    dialog.dispose();
+    expect(listeners().size).toBe(before);
   });
 
   test('Setup and Settings keep the configured layout on the same dialog', async () => {

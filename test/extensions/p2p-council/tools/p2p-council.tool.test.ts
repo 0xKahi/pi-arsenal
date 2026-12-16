@@ -47,7 +47,10 @@ function resultText(result: Awaited<ReturnType<typeof execute>>): string {
 }
 
 function render(tool: ReturnType<typeof createP2pCouncilTool>, result: Awaited<ReturnType<typeof execute>>, expanded: boolean, width = 90) {
-  return tool.renderResult?.(result, { expanded, isPartial: false }, miniVimTestTheme, undefined as never).render(width).map(line => dye.strip(line));
+  return tool
+    .renderResult?.(result, { expanded, isPartial: false }, miniVimTestTheme, undefined as never)
+    .render(width)
+    .map(line => dye.strip(line));
 }
 
 describe('p2p_council', () => {
@@ -150,7 +153,12 @@ describe('p2p_council', () => {
 
     const collapsed = render(tool, result, false) ?? [];
     expect(collapsed[0]).toMatch(/p2p_council.*add/);
-    for (const [harness, variant] of [['pi', 'fast'], ['claude', 'deep'], ['gemini', 'quick'], ['codex', 'review']] as const) {
+    for (const [harness, variant] of [
+      ['pi', 'fast'],
+      ['claude', 'deep'],
+      ['gemini', 'quick'],
+      ['codex', 'review'],
+    ] as const) {
       const row = collapsed.find(line => line.includes(`[${harness}]:`));
       expect(row).toContain('default');
       expect(row).toContain(variant);
@@ -160,7 +168,16 @@ describe('p2p_council', () => {
     expect(collapsed.at(-1)).toMatch(/1 success.*1 fail/);
     const expanded = render(tool, result, true) ?? [];
     const multiline = expanded.join('\n');
-    for (const field of ['harness: claude', 'variant: default', 'role: Researcher', 'Read-only', 'cwd: /project', 'paneId: %6', 'Name is taken', 'Try another name']) {
+    for (const field of [
+      'harness: claude',
+      'variant: default',
+      'role: Researcher',
+      'Read-only',
+      'cwd: /project',
+      'paneId: %6',
+      'Name is taken',
+      'Try another name',
+    ]) {
       expect(collapsed.join('\n')).not.toContain(field);
       expect(multiline).toContain(field);
     }
@@ -183,7 +200,10 @@ describe('p2p_council', () => {
         const variantRow = styled?.find(line => dye.strip(line).includes(`[${harness}]:`));
         expect(variantRow).toContain(HarnessCatalog.badge(harness));
       }
-      for (const [name, harness] of [['helper-2', 'claude'], ['taken', 'pi']] as const) {
+      for (const [name, harness] of [
+        ['helper-2', 'claude'],
+        ['taken', 'pi'],
+      ] as const) {
         expect(styled?.find(line => dye.strip(line).includes(name))).toContain(HarnessCatalog.badge(harness));
       }
     } finally {
@@ -230,13 +250,56 @@ describe('p2p_council', () => {
       expect(kicked.details).not.toHaveProperty('allowedCodexVariants');
       expect(render(kickTool, kicked, false)?.find(line => line.includes('cx'))).toMatch(/✓.*cx.*\[codex\]/);
 
-      const old = { action: 'add', results: [{ name: 'g', ok: true, harness: 'gemini', variant: 'quick' }], allowedPiVariants: ['default'], allowedGeminiVariants: ['default', 'quick'] };
-      const restored = tool.renderResult?.({ content: [{ type: 'text', text: 'old' }], details: old }, { expanded: false, isPartial: false }, miniVimTestTheme, undefined as never)
-        .render(90).map(line => dye.strip(line)) ?? [];
+      const old = {
+        action: 'add',
+        results: [{ name: 'g', ok: true, harness: 'gemini', variant: 'quick' }],
+        allowedPiVariants: ['default'],
+        allowedGeminiVariants: ['default', 'quick'],
+      };
+      const restored =
+        tool
+          .renderResult?.(
+            { content: [{ type: 'text', text: 'old' }], details: old },
+            { expanded: false, isPartial: false },
+            miniVimTestTheme,
+            undefined as never,
+          )
+          .render(90)
+          .map(line => dye.strip(line)) ?? [];
       expect(restored.find(line => line.includes('[codex]:'))).toContain('none');
       expect(restored.find(line => line.includes('[gemini]:'))).toMatch(/default.*quick/);
     } finally {
       dye.setEnabled(undefined);
     }
+  });
+
+  test('reuses the previous result component and resets per-render state', () => {
+    const { state } = makeState(true);
+    const tool = createP2pCouncilTool(state);
+    const ok: ManageMemberResult = { name: 'helper', ok: true, harness: 'pi', variant: 'fast', paneId: '%1' };
+    const first = tool.renderResult?.(
+      { content: [{ type: 'text', text: 'x' }], details: { action: 'add', results: [ok] } },
+      { expanded: true, isPartial: false },
+      miniVimTestTheme,
+      { lastComponent: undefined } as never,
+    );
+    const expandedRows = first
+      ?.render(90)
+      .map(line => dye.strip(line))
+      .join('\n');
+    expect(expandedRows).toContain('paneId: %1');
+    const second = tool.renderResult?.(
+      { content: [{ type: 'text', text: 'plain output' }], details: {} },
+      { expanded: false, isPartial: false },
+      miniVimTestTheme,
+      { lastComponent: first } as never,
+    );
+    expect(second).toBe(first);
+    const rows = second
+      ?.render(90)
+      .map(line => dye.strip(line))
+      .join('\n');
+    expect(rows).toContain('plain output');
+    expect(rows).not.toContain('paneId');
   });
 });

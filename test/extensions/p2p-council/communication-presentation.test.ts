@@ -54,16 +54,25 @@ describe('p2p communication presentation', () => {
     );
   });
 
+  test('ANSI-only lines do not consume preview space or imply overflow', () => {
+    const preview = (content: string) => payloads(renderInbound(batch([{ from: 'peer', content }])));
+    expect(preview('\x1b[31m\n\n\n\n\nline 1\x1b[0m')).toEqual(preview('line 1'));
+    const five = '1\n2\n3\n4\n5';
+    expect(preview(`${five}\n\x1b[0m`)).toEqual(preview(five));
+  });
+
   test('collapsed message boxes normalize whitespace and retain blank lines', () => {
     const lines = renderInbound(batch([{ from: 'peer', content: 'one\r\ntwo   three\n\nfour' }]));
     expect(payloads(lines)).toEqual([' ⎸@peer', ' ⎸one', ' ⎸two three', ' ⎸', ' ⎸four']);
   });
 
   test('batch box shows a plural count and quotes each sender and message in order', () => {
-    const lines = renderInbound(batch([
-      { from: 'alpha', content: 'one' },
-      { from: 'beta', content: 'two' },
-    ]));
+    const lines = renderInbound(
+      batch([
+        { from: 'alpha', content: 'one' },
+        { from: 'beta', content: 'two' },
+      ]),
+    );
     expectBoxWidth(lines, 40);
     expect(lines[0]).toMatch(/^╭─ p2p-council · 2 messages ─+╮$/);
     expect(payloads(lines)).toEqual([' ⎸@alpha', ' ⎸one', '', ' ⎸@beta', ' ⎸two']);
@@ -81,7 +90,10 @@ describe('p2p communication presentation', () => {
 
   test('collapsed batches preview five content rows per sender while expanded batches show each full message', () => {
     const content = 'line 1\nline 2\nline 3\nline 4\nline 5\nline 6';
-    const details = batch([{ from: 'alpha', content }, { from: 'beta', content }]);
+    const details = batch([
+      { from: 'alpha', content },
+      { from: 'beta', content },
+    ]);
     const preview = [' ⎸line 1', ' ⎸line 2', ' ⎸line 3', ' ⎸line 4', ' ⎸line 5'];
     const collapsed = renderInbound(details);
     const expanded = renderInbound(details, { expanded: true });
@@ -103,12 +115,8 @@ describe('p2p communication presentation', () => {
     expect(payloads(expanded)).toEqual([' ⎸@peer [awaiting]', ...wrapped]);
 
     const narrower = { width: 15 };
-    expect(payloads(renderInbound(details, narrower))).toEqual([
-      ' ⎸@peer', ' ⎸[awaiting]', ...words.slice(0, 5).map(word => ` ⎸${word}`), ' ⎸…',
-    ]);
-    expect(payloads(renderInbound(details, { ...narrower, expanded: true }))).toEqual([
-      ' ⎸@peer', ' ⎸[awaiting]', ...words.map(word => ` ⎸${word}`),
-    ]);
+    expect(payloads(renderInbound(details, narrower))).toEqual([' ⎸@peer', ' ⎸[awaiting]', ...words.slice(0, 5).map(word => ` ⎸${word}`), ' ⎸…']);
+    expect(payloads(renderInbound(details, { ...narrower, expanded: true }))).toEqual([' ⎸@peer', ' ⎸[awaiting]', ...words.map(word => ` ⎸${word}`)]);
   });
 
   test('narrow boxes stay aligned when wrapping unbroken or wide Unicode text', () => {
@@ -141,5 +149,26 @@ describe('p2p communication presentation', () => {
       ).render(40);
       expect(lines.map(line => line.trimEnd())).toEqual(['model text']);
     }
+  });
+
+  test('caches inbound rendering per width until invalidated and slices collapsed previews first', () => {
+    const content = Array.from({ length: 5000 }, (_, i) => `line ${i}`).join('\n');
+    const component = renderP2pCouncilMessage(
+      { content: '', details: { kind: 'batch', delivery: 'trigger_when_idle', items: [{ from: 'a', content }] } },
+      { expanded: false, outputPad: 0 },
+      theme,
+    );
+    const first = component.render(40);
+    expect(component.render(40)).toBe(first);
+    expect(component.render(30)).not.toBe(first);
+    expect(component.render(40)).not.toBe(first);
+    const again = component.render(40);
+    component.invalidate();
+    expect(component.render(40)).not.toBe(again);
+    expect(component.render(40)).toEqual(first);
+    const text = payloads(first).join('\n');
+    expect(text).toContain('line 0');
+    expect(text).toContain('…');
+    expect(text).not.toContain('line 4999');
   });
 });

@@ -17,12 +17,15 @@ export function selectInboxBatch(inbox: readonly P2pInboundItem[]): P2pInboundIt
 export class InboxBatcher {
   private readonly inbox: P2pInboundItem[] = [];
   private timer: ReturnType<typeof setTimeout> | undefined;
+  private nextFlushAt: number | undefined;
 
   constructor(private readonly runtime: () => Pick<P2pCouncilRuntimeBinding, 'isIdle' | 'deliverBatch'> | undefined) {}
 
   receive(item: P2pInboundItem): void {
     this.inbox.push(item);
-    if (this.runtime()) this.schedule(FLUSH_DELAY_MS);
+    if (!this.runtime()) return;
+    const target = Date.now() + FLUSH_DELAY_MS;
+    if (this.nextFlushAt === undefined || target < this.nextFlushAt) this.schedule(FLUSH_DELAY_MS);
   }
 
   wake(): void {
@@ -32,6 +35,7 @@ export class InboxBatcher {
   pause(): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
+    this.nextFlushAt = undefined;
   }
 
   clear(): void {
@@ -41,12 +45,14 @@ export class InboxBatcher {
 
   private schedule(delay: number): void {
     this.pause();
+    this.nextFlushAt = Date.now() + delay;
     this.timer = setTimeout(() => this.flush(), delay);
     this.timer.unref?.();
   }
 
   private flush(): void {
     this.timer = undefined;
+    this.nextFlushAt = undefined;
     const runtime = this.runtime();
     if (!runtime || this.inbox.length === 0) return;
     if (!runtime.isIdle()) {

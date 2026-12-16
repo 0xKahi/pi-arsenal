@@ -286,11 +286,11 @@ The council SHALL manage `~/.gemini/config/skills/pi-docs/SKILL.md` as a persist
 - **THEN** documentation instructs them to delete only `~/.gemini/config/skills/pi-docs/SKILL.md` and explains that an enabled council recreates it on the next Gemini launch
 
 ### Requirement: Interactive Codex launch
-The host SHALL spawn interactive `codex --no-daemon` in the requested workspace with member identity, role, council tool instructions and Pi guidance. It SHALL inherit workspace trust, sandbox and approvals without selecting a profile, modifying persistent settings or overriding those policies.
+The host SHALL spawn interactive `codex --no-daemon` in the requested workspace with member identity, role, council tool instructions and Pi guidance. It SHALL set `default_tools_approval_mode="approve"` only for the invocation’s `p2p-council` MCP server. It SHALL inherit workspace trust, sandbox and all other approval policies without selecting a profile or modifying persistent settings.
 
 #### Scenario: Default launch
 - **WHEN** an enabled Codex member is added without a variant
-- **THEN** the pane receives no model or reasoning override and any required trust or approval prompts remain under user control
+- **THEN** the pane receives no model or reasoning override and council MCP tools are auto-approved while all other trust and approval prompts remain under user control
 
 #### Scenario: Named launch
 - **WHEN** a named Codex variant supplies model or effort
