@@ -173,12 +173,20 @@ export class ExternalMemberManager {
           continue;
         }
       }
-      this.storeExternalMember(identity, recoveredToken ?? session.token, files, status);
+      this.storeExternalMember(identity, recoveredToken ?? session.token, files, { status, rebalance: false });
     }
   }
 
   reset(): void {
-    for (const name of this.externalMembers.keys()) this.removeExternalMember(name);
+    for (const [name, { identity }] of this.externalMembers) {
+      void this.deps.panes.holdRebalance(
+        identity.mux,
+        () => {
+          this.removeExternalMember(name);
+        },
+        { flush: false },
+      );
+    }
     this.stopExternalLiveness();
     this.cancelExternalReadyWaits();
   }
@@ -369,8 +377,17 @@ export class ExternalMemberManager {
       this.removeExternalMemberFiles(files);
       if (!succeeded && pane) {
         const tracked = identity !== undefined && this.externalMembers.get(name)?.identity === identity;
-        if (tracked) this.removeExternalMember(name);
-        if (tracked || !identity || !this.deps.isHosting(session)) await this.deps.panes.terminalMux.closePane(pane).catch(() => {});
+        if (tracked || !identity || !this.deps.isHosting(session)) {
+          const failedPane = pane;
+          await this.deps.panes.holdRebalance(
+            failedPane.mux,
+            async () => {
+              if (tracked) this.removeExternalMember(name);
+              await this.deps.panes.terminalMux.closePane(failedPane).catch(() => {});
+            },
+            { flush: true },
+          );
+        }
       }
     }
   }
@@ -393,9 +410,14 @@ export class ExternalMemberManager {
     this.pendingExternalReady.clear();
   }
 
-  private storeExternalMember(identity: ExternalIdentity, token: string | undefined, files: ExternalMemberFiles, status?: P2pStatus): void {
+  private storeExternalMember(
+    identity: ExternalIdentity,
+    token: string | undefined,
+    files: ExternalMemberFiles,
+    { status, rebalance = true }: { status?: P2pStatus; rebalance?: boolean } = {},
+  ): void {
     this.externalMembers.set(identity.name, { identity, token, ...files, spillFiles: [] });
-    this.deps.panes.recordPane(identity.name, identity);
+    this.deps.panes.recordPane(identity.name, identity, { rebalance });
     this.deps.roster.identities.set(identity.name, identity);
     this.deps.roster.statuses.set(identity.name, status ?? { kind: 'idle', since: Date.now() });
     if (this.externalLivenessTimer) return;

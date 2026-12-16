@@ -11,6 +11,68 @@ function setup(stdout = '') {
   return { run, mux: new TerminalMux(run) };
 }
 
+describe('equalizePanes', () => {
+  for (const backend of ['rex', 'tmux'] as const) {
+    test(`${backend} skips zero or one pane`, async () => {
+      const { mux, run } = setup();
+      for (const paneIds of [[], ['a']]) await mux.equalizePanes({ mux: backend, paneIds, direction: 'below' });
+      expect(run).not.toHaveBeenCalled();
+    });
+  }
+
+  for (const direction of ['right', 'below'] as const) {
+    for (const ratios of [[0.5], [1 / 3, 0.5], [0.25, 1 / 3, 0.5]]) {
+      test(`rex ${direction} sizes ${ratios.length + 1} panes even if a pair fails`, async () => {
+        const { mux, run } = setup();
+        run.mockRejectedValueOnce(new Error('moved'));
+        const paneIds = ['a', 'b', 'c', 'd'].slice(0, ratios.length + 1);
+        await mux.equalizePanes({ mux: 'rex', paneIds, direction });
+        expect(run.mock.calls).toEqual(
+          ratios.map((ratio, i) => [
+            'rex',
+            [
+              'api',
+              'call',
+              '-s',
+              'a',
+              'session.resize_pane',
+              JSON.stringify({
+                direction: direction === 'right' ? 'horizontal' : 'vertical',
+                before_block_id: paneIds[i],
+                after_block_id: paneIds[i + 1],
+                ratio,
+              }),
+            ],
+          ]),
+        );
+      });
+    }
+  }
+
+  for (const [sizes, targets] of [
+    [[10, 6], [8]],
+    [
+      [10, 5, 5],
+      [7, 7],
+    ],
+    [
+      [12, 6, 4, 3],
+      [7, 6, 6],
+    ],
+    [[1, 0], []],
+  ] as const) {
+    test(`tmux sizes ${sizes} excluding caller`, async () => {
+      const paneIds = sizes.map((_, i) => '%' + i);
+      const { mux, run } = setup(['%99 40', ...sizes.map((h, i) => paneIds[i] + ' ' + h)].join('\n'));
+      await mux.equalizePanes({ mux: 'tmux', paneIds, direction: 'below' });
+      expect(run.mock.calls).toEqual([
+        ['tmux', ['list-panes', '-t', '%0', '-F', '#{pane_id} #{pane_height}']],
+        ...targets.map((h, i): [MuxType, string[]] => ['tmux', ['resize-pane', '-t', '%' + i, '-y', String(h)]]),
+      ]);
+    });
+  }
+});
+
 describe('detectTerminalMux', () => {
   test('prefers the trimmed rex block over tmux', () => {
     expect(detectTerminalMux({ REX_BLOCK: ' rex-1 ', TMUX: '/tmp/tmux', TMUX_PANE: '%1' })).toEqual({ mux: 'rex', paneId: 'rex-1' });

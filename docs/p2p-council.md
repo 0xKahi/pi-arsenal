@@ -68,6 +68,8 @@ Set `p2p_council` in [global or trusted-project configuration](../README.md#conf
 
 In Rex with `councilLayout.layout: "float"`, the first spawned member opens in a centered floating layer without stealing focus. Subsequent members split inside that same layer using `councilLayout.float.layout`. On `tmux`, `"float"` falls back to the `"default"` tiled layout.
 
+When a member joins or leaves, the council divides the member area equally along the split direction without resizing the caller. This overwrites manual adjustments between member panes. In tmux, heights can differ by one row.
+
 The trusted-project config overrides only the council fields it specifies. It replaces the `externalHarnesses` array when supplied (use `[]` to turn off external harnesses). Variant maps merge separately by harness and variant name: a project can add a Pi variant without affecting global Claude variants, and a same-name project variant replaces the entire global entry for that harness rather than merging individual fields.
 
 ## Identity

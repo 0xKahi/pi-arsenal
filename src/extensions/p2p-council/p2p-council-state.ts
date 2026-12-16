@@ -63,7 +63,7 @@ export interface P2pCouncilStateDeps extends P2pCouncilRuntimeBinding {
   trustClaudeWorkspace?: (cwd: string) => void | Promise<void>;
   resolveCodexDefaults?: () => HarnessDefaultModel;
   resolveClaudeDefaultModel?: (cwd: string) => HarnessDefaultModel;
-  terminalMux?: Pick<TerminalMux, 'computeSplitTarget' | 'splitPane' | 'isPaneAlive' | 'sendText' | 'closePane'>;
+  terminalMux?: Pick<TerminalMux, 'computeSplitTarget' | 'equalizePanes' | 'splitPane' | 'isPaneAlive' | 'sendText' | 'closePane'>;
   createHostServer?: (listener: RequestListener) => HttpServer;
   identity: { name: string; role?: string; cwd: string };
 }

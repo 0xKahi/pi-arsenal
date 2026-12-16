@@ -64,6 +64,10 @@ export function detectTerminalMux(env: Record<string, string | undefined> = proc
   return undefined;
 }
 
+export function stackDirection(mux?: MuxType, layout?: P2pCouncilLayoutConfig): SplitDirection {
+  return mux === 'rex' && layout?.layout === 'float' && layout.float.layout !== 'horizontal' ? 'right' : 'below';
+}
+
 export class TerminalMux {
   constructor(private readonly run: MuxCommandRunner = runCommand) {}
 
@@ -74,15 +78,57 @@ export class TerminalMux {
     councilLayout?: P2pCouncilLayoutConfig;
   }): SpawnTarget {
     const lastPaneId = opts.liveSpawnedPaneIds.at(-1);
+    if (lastPaneId !== undefined) return { targetPaneId: lastPaneId, direction: stackDirection(opts.mux, opts.councilLayout) };
     if (opts.mux === 'rex' && opts.councilLayout?.layout === 'float') {
-      if (lastPaneId === undefined) {
-        const { width, height } = opts.councilLayout.float;
-        const centerOffset = (size: number) => Math.max(0, Math.min(1 - size, Math.round(((1 - size) / 2) * 1e6) / 1e6));
-        return { mode: 'float', callerPaneId: opts.callerPaneId, bounds: [centerOffset(width), centerOffset(height), width, height] };
-      }
-      return { targetPaneId: lastPaneId, direction: opts.councilLayout.float.layout === 'horizontal' ? 'below' : 'right' };
+      const { width, height } = opts.councilLayout.float;
+      const centerOffset = (size: number) => Math.max(0, Math.min(1 - size, Math.round(((1 - size) / 2) * 1e6) / 1e6));
+      return { mode: 'float', callerPaneId: opts.callerPaneId, bounds: [centerOffset(width), centerOffset(height), width, height] };
     }
-    return lastPaneId === undefined ? { targetPaneId: opts.callerPaneId, direction: 'right' } : { targetPaneId: lastPaneId, direction: 'below' };
+    return { targetPaneId: opts.callerPaneId, direction: 'right' };
+  }
+
+  async equalizePanes({ mux, paneIds, direction }: { mux: MuxType; paneIds: string[]; direction: SplitDirection }): Promise<void> {
+    const n = paneIds.length;
+    const first = paneIds[0];
+    if (n < 2 || !first) return;
+    if (mux === 'rex') {
+      // rex api call -s <blockId> session.resize_pane injects session_id even for floating layers.
+      for (let i = 0; i < n - 1; i++) {
+        const payload = {
+          direction: direction === 'right' ? 'horizontal' : 'vertical',
+          before_block_id: paneIds[i],
+          after_block_id: paneIds[i + 1],
+          // Each split contains this member and the remaining chain.
+          ratio: 1 / (n - i),
+        };
+        try {
+          await this.run(mux, ['api', 'call', '-s', first, 'session.resize_pane', JSON.stringify(payload)]);
+        } catch {
+          // A moved pane can invalidate one border without affecting later pairs.
+        }
+      }
+      return;
+    }
+
+    // select-layout -E can also resize the caller. Only set member heights.
+    const { stdout } = await this.run(mux, ['list-panes', '-t', first, '-F', '#{pane_id} #{pane_height}']);
+    const heights = new Map<string, number>();
+    for (const line of stdout.trim().split('\n')) {
+      const [id, height] = line.split(' ');
+      if (id) heights.set(id, Number(height));
+    }
+    let total = 0;
+    for (const id of paneIds) {
+      const height = heights.get(id);
+      if (height === undefined || !Number.isInteger(height)) return;
+      total += height;
+    }
+    if (total < n) return;
+    for (let i = 0; i < n - 1; i++) {
+      const height = Math.floor(total / n) + (i < total % n ? 1 : 0);
+      const paneId = paneIds[i];
+      if (paneId) await this.run(mux, ['resize-pane', '-t', paneId, '-y', String(height)]);
+    }
   }
 
   async splitPane(opts: SplitPaneOptions): Promise<{ paneId: string }> {

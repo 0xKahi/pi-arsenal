@@ -230,6 +230,7 @@ describe('p2p-council tools', () => {
   test('p2p_ls lists configured variants, member roles, and kick eligibility across lineage', async () => {
     const host = spawn('host-a', {
       terminalMux: {
+        equalizePanes: async () => {},
         computeSplitTarget: new TerminalMux().computeSplitTarget,
         splitPane: async () => ({ paneId: '%1' }),
         sendText: async () => {},

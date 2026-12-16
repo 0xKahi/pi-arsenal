@@ -68,6 +68,8 @@ Connect local Pi sessions for real-time collaboration. Agents in `rex` or `tmux`
 
 In Rex with `councilLayout.layout: "float"`, the first spawned member opens in a centered floating layer without stealing focus; subsequent members split inside that same layer. On `tmux`, `"float"` falls back to the `"default"` tiled layout.
 
+When a member joins or leaves, the council divides the member area equally along the split direction without resizing the caller. This overwrites manual adjustments between member panes. In tmux, heights can differ by one row.
+
 ### Codex external harness
 
 Install and authenticate a Codex CLI supporting `--no-daemon`. Opt in explicitly; named variants alone do not enable Codex. For example:
