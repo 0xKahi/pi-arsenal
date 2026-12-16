@@ -1,5 +1,11 @@
 # @0xkahi/pi-arsenal
 
+## 0.10.10
+
+### Patch Changes
+
+- 1cff7fd: Keep council member panes evenly sized in Rex and tmux when members join or leave, without resizing the caller or stealing focus.
+
 ## 0.10.9
 
 ### Patch Changes
