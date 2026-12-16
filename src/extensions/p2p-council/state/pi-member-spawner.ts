@@ -3,7 +3,7 @@ import type { P2pCouncilLayoutConfig, PiVariant } from '../../../schemas/p2p-cou
 import { KICKED_CLOSE_CODE } from '../constants.ts';
 import type { P2pCouncilStateDeps } from '../p2p-council-state.ts';
 import type { P2pIdentity } from '../protocol.types.ts';
-import type { DetectedMux } from '../terminal-mux.ts';
+import { type DetectedMux, type MuxType, stackDirection } from '../terminal-mux.ts';
 import type { HostSession } from './council-host.ts';
 
 interface PendingPiSpawn {
@@ -24,6 +24,8 @@ export type SpawnResult<T = P2pIdentity> = { success: true; identity: T } | { su
 export class PiMemberSpawner {
   private readonly spawnedPanes = new Map<string, DetectedMux>();
   private readonly reservedSpawnNames = new Set<string>();
+  private readonly pendingRebalances = new Set<MuxType>();
+  private readonly holds = new Map<MuxType, { depth: number; dirty: boolean }>();
   private spawnQueue: Promise<unknown> = Promise.resolve();
   private readonly pendingPiSpawns = new Map<string, PendingPiSpawn>();
 
@@ -40,12 +42,16 @@ export class PiMemberSpawner {
     return this.spawnedPanes.get(name);
   }
 
-  recordPane(name: string, pane: DetectedMux): void {
+  recordPane(name: string, pane: DetectedMux, { rebalance = true } = {}): void {
     this.spawnedPanes.set(name, pane);
+    if (rebalance) this.scheduleRebalance(pane.mux);
   }
 
   forgetPane(name: string, pane?: DetectedMux): void {
-    if (!pane || this.paneFor(name) === pane) this.spawnedPanes.delete(name);
+    const current = this.paneFor(name);
+    if (!current || (pane && current !== pane)) return;
+    this.spawnedPanes.delete(name);
+    this.scheduleRebalance(current.mux);
   }
 
   reserveName(requested: string): string {
@@ -151,8 +157,15 @@ export class PiMemberSpawner {
       if (!registered) {
         pending.socket?.close(KICKED_CLOSE_CODE);
         if (pending.pane) {
-          this.forgetPane(name, pending.pane);
-          await this.terminalMux.closePane(pending.pane).catch(() => {});
+          const pane = pending.pane;
+          await this.holdRebalance(
+            pane.mux,
+            async () => {
+              this.forgetPane(name, pane);
+              await this.terminalMux.closePane(pane).catch(() => {});
+            },
+            { flush: true },
+          );
         }
       }
     }
@@ -174,12 +187,53 @@ export class PiMemberSpawner {
     return pending;
   }
 
-  async computeSpawnTarget(caller: DetectedMux) {
-    const candidates = [...this.spawnedPanes.entries()].filter(([, pane]) => pane.mux === caller.mux);
+  async holdRebalance(mux: MuxType, fn: () => void | Promise<void>, { flush }: { flush: boolean }): Promise<void> {
+    const hold = this.holds.get(mux) ?? { depth: 0, dirty: false };
+    this.holds.set(mux, hold);
+    hold.depth++;
+    // A failed split may have created a pane but never reached recordPane.
+    if (flush) hold.dirty = true;
+    try {
+      const result = fn();
+      if (result) await result;
+    } finally {
+      if (--hold.depth === 0) {
+        this.holds.delete(mux);
+        if (flush && hold.dirty) this.scheduleRebalance(mux);
+      }
+    }
+  }
+
+  private scheduleRebalance(mux: MuxType): void {
+    const hold = this.holds.get(mux);
+    if (hold) {
+      hold.dirty = true;
+      return;
+    }
+    if (this.pendingRebalances.has(mux)) return;
+    this.pendingRebalances.add(mux);
+    // Never await a job queued behind the spawn that requested it.
+    void this.enqueueSpawn(undefined, async () => {
+      this.pendingRebalances.delete(mux);
+      if (this.spawnedPanes.size < 2) return;
+      const paneIds = await this.livePaneIds(mux);
+      const activeHold = this.holds.get(mux);
+      if (activeHold) {
+        activeHold.dirty = true;
+        return;
+      }
+      if (paneIds.length >= 2) await this.terminalMux.equalizePanes({ mux, paneIds, direction: stackDirection(mux, this.getCouncilLayout()) });
+    }).catch(() => {});
+  }
+
+  private async livePaneIds(mux: MuxType): Promise<string[]> {
+    const candidates = [...this.spawnedPanes.entries()].filter(([, pane]) => pane.mux === mux);
     const live = await Promise.all(candidates.map(([, pane]) => this.isPaneAlive(pane)));
-    const liveSpawnedPaneIds = candidates.flatMap(([name, pane], index) =>
-      live[index] && this.spawnedPanes.get(name) === pane ? [pane.paneId] : [],
-    );
+    return candidates.flatMap(([name, pane], index) => (live[index] && this.spawnedPanes.get(name) === pane ? [pane.paneId] : []));
+  }
+
+  async computeSpawnTarget(caller: DetectedMux) {
+    const liveSpawnedPaneIds = await this.livePaneIds(caller.mux);
     return this.terminalMux.computeSplitTarget({
       callerPaneId: caller.paneId,
       liveSpawnedPaneIds,

@@ -47,6 +47,7 @@ describe('council Streamable HTTP MCP', () => {
     host = spawn('host', {
       deliverBatch: hostBatch,
       terminalMux: {
+        equalizePanes: async () => {},
         computeSplitTarget: new TerminalMux().computeSplitTarget,
         splitPane: async () => ({ paneId: `%${++pane}` }),
         sendText,

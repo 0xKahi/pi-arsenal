@@ -70,6 +70,7 @@ it('preserves council variant settings across member-local startup, /new and sav
     const session = { name: 'integration', port: 1, token: 'isolated-test' };
     const spawner = new PiMemberSpawner(
       {
+        equalizePanes: async () => {},
         computeSplitTarget: new TerminalMux().computeSplitTarget,
         isPaneAlive: async () => true,
         closePane: async () => {},

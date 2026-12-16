@@ -52,6 +52,7 @@ function mockMux() {
   const dead = new Set<string>();
   return {
     dead,
+    equalizePanes: async () => {},
     computeSplitTarget: new TerminalMux().computeSplitTarget,
     splitPane: jest.fn(async (_options: Parameters<TerminalMux['splitPane']>[0]) => ({ paneId: `%${++nextId}` })),
     sendText: jest.fn(async (_options: Parameters<TerminalMux['sendText']>[0]) => {}),
@@ -832,9 +833,13 @@ describe('P2pCouncilState', () => {
     mux.dead.add('%2');
     mux.isPaneAlive.mockClear();
     await addMember('fresh');
+    // Target selection checks the old panes; the queued rebalance also checks the new one.
     expect(mux.isPaneAlive.mock.calls).toEqual([
       [{ mux: 'rex', paneId: '%1' }],
       [{ mux: 'rex', paneId: '%2' }],
+      [{ mux: 'rex', paneId: '%1' }],
+      [{ mux: 'rex', paneId: '%2' }],
+      [{ mux: 'rex', paneId: '%3' }],
     ]);
     expect(mux.splitPane.mock.calls[2]?.[0]).toMatchObject(floatingTarget);
     expect(mux.closePane).not.toHaveBeenCalled();
