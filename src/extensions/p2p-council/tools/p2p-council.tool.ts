@@ -107,9 +107,11 @@ export function createP2pCouncilTool(
     renderCall() {
       return new Container();
     },
-    renderResult(result, { expanded }, theme) {
+    renderResult(result, { expanded }, theme, context) {
       const content = result.content[0];
-      return new P2pCouncilResultComponent(theme, readDetails(result.details), content?.type === 'text' ? content.text : '', expanded);
+      const component = context?.lastComponent instanceof P2pCouncilResultComponent ? context.lastComponent : new P2pCouncilResultComponent();
+      component.update(theme, readDetails(result.details), content?.type === 'text' ? content.text : '', expanded);
+      return component;
     },
   };
 }
@@ -153,12 +155,17 @@ function readDetails(details: Record<string, unknown> | undefined): P2pCouncilDe
 }
 
 class P2pCouncilResultComponent implements Component {
-  public constructor(
-    private readonly theme: P2pCouncilTheme,
-    private readonly details: P2pCouncilDetails | undefined,
-    private readonly output: string,
-    private readonly expanded: boolean,
-  ) {}
+  private theme!: P2pCouncilTheme;
+  private details: P2pCouncilDetails | undefined;
+  private output = '';
+  private expanded = false;
+
+  public update(theme: P2pCouncilTheme, details: P2pCouncilDetails | undefined, output: string, expanded: boolean): void {
+    this.theme = theme;
+    this.details = details;
+    this.output = output;
+    this.expanded = expanded;
+  }
 
   public render(width: number): string[] {
     const safeWidth = Math.max(1, width);

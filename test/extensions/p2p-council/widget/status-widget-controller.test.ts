@@ -368,4 +368,32 @@ describe('status widget controller', () => {
       }
     });
   });
+
+  test('renders each border fill as one ANSI run and bounds the width cache', async () => {
+    const { ui, calls } = makeUiSpy();
+    const host = spawn('border-agent', { onChange: () => P2PWidgetController.renderWidget(ui, host) });
+    await host.createCouncil('border-council');
+    const widget = mountWidget(calls.at(-1)!);
+    const lines = widget.render(100);
+    const bottom = lines.at(-1)!;
+    // corner + one fill run + label + corner: far fewer escapes than one per glyph.
+    expect(bottom.split('\x1b[').length - 1).toBeLessThan(12);
+    expect(dye.strip(bottom)).toMatch(/^┗━+1 member ┛$/);
+    expect(visibleWidth(bottom)).toBe(100);
+
+    const first = widget.render(100);
+    widget.render(90);
+    widget.render(80);
+    expect(widget.render(100)).not.toBe(first);
+    expect(widget.render(80)).toBe(widget.render(80));
+    const enabled = dye.enabled;
+    try {
+      dye.setEnabled(false);
+      expect(widget.render(100).at(-1)).toBe(dye.strip(bottom));
+      dye.setEnabled(true);
+      expect(widget.render(100).at(-1)).toStartWith('\x1b[');
+    } finally {
+      dye.setEnabled(enabled);
+    }
+  });
 });

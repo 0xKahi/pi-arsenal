@@ -123,6 +123,31 @@ test('resetNavigation clears a pending Vim chord and disposal cleans all retaine
   expect(disposals).toBe(2);
 });
 
+test('pushLayer after disposal disposes the layer immediately and does not retain it', () => {
+  let context: ModalTabContext | undefined;
+  const dialog = new ModalDialog(tui, theme, keybindings, {
+    tabs: [makeTab([], [], value => (context = value))],
+    navigation: new VimNavigationScheme(),
+    cancelValue: undefined,
+    onComplete: () => {},
+  });
+  dialog.dispose();
+  let disposals = 0;
+  context?.pushLayer({
+    render: () => ['late'],
+    handleInput: () => {},
+    handleNavigation: () => {},
+    hints: () => [],
+    dispose: () => {
+      disposals++;
+    },
+  });
+  expect(disposals).toBe(1);
+  expect(dialog.render(40).join('\n')).not.toContain('late');
+  dialog.dispose();
+  expect(disposals).toBe(1);
+});
+
 describe('ModalDialog height policies', () => {
   test('fit keeps short inline content natural while half pads to its budget', () => {
     const makeDialog = (height: 'auto' | 'half' | 'fit') =>

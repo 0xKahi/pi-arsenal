@@ -16,7 +16,7 @@ import { createP2pChatTool } from '../../../src/extensions/p2p-council/tools/p2p
 import { renderPiDocs } from '../../../src/extensions/p2p-council/state/pi-docs.ts';
 import { P2pCouncilConfigSchema } from '../../../src/schemas/p2p-council.config.schema.ts';
 import { PathUtil } from '../../../src/utils/path.util.ts';
-import { waitFor } from './test-support.ts';
+import { SYNC_STATUS_DEPS, waitFor } from './test-support.ts';
 
 const tmux = { paneId: '%0', mux: 'tmux' } as const;
 const claudeConfig = P2pCouncilConfigSchema.parse({ externalHarnesses: ['claude'] });
@@ -42,6 +42,7 @@ function makeDeps(overrides: Partial<P2pCouncilStateDeps> & { name: string; regi
     trustClaudeWorkspace: () => {},
     resolveClaudeDefaultModel: () => ({}),
     claudeReadyTimeoutMs: 0,
+    ...SYNC_STATUS_DEPS,
     ...overrides,
   };
 }

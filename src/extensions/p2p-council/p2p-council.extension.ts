@@ -258,11 +258,11 @@ export function activateP2pCouncil(
   });
 
   pi.on('tool_execution_start', event => {
-    state.setActiveTool(event.toolName, bindingToken);
+    state.setActiveTool(event.toolName, bindingToken, event.toolCallId);
   });
 
-  pi.on('tool_execution_end', () => {
-    state.setActiveTool(null, bindingToken);
+  pi.on('tool_execution_end', event => {
+    state.setActiveTool(null, bindingToken, event.toolCallId);
   });
 
   const openModal = async (ctx: ExtensionContext) => {

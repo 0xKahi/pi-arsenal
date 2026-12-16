@@ -43,14 +43,19 @@ function launch() {
   );
   if (!Array.isArray(servers) || servers.some(server => server.name === 'p2p-council')) return fail();
 
-  const args = ['--no-daemon', '-c', `mcp_servers.p2p-council={url="${endpoint}",bearer_token_env_var="${tokenKey}"}`];
+  const args = [
+    '--no-daemon',
+    '-c',
+    `mcp_servers.p2p-council={url="${endpoint}",bearer_token_env_var="${tokenKey}",default_tools_approval_mode="approve"}`,
+  ];
   if (model) args.push('--model', model);
   if (effort) args.push('-c', `model_reasoning_effort="${effort}"`);
   args.push('--', prompt);
-  const child = spawn('codex', args, { env: { ...env, [tokenKey]: token }, stdio: 'inherit' });
+  // Install handlers before Codex can announce readiness or receive a group signal.
   // Terminal Ctrl+C already reaches the foreground group, including Codex.
   process.on('SIGINT', () => {});
   for (const signal of ['SIGTERM', 'SIGHUP']) process.on(signal, () => child.kill(signal));
+  const child = spawn('codex', args, { env: { ...env, [tokenKey]: token }, stdio: 'inherit' });
   child.once('error', fail);
   child.once('exit', (code, signal) => {
     const number = signal && constants.signals[signal];

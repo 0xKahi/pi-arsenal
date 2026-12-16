@@ -58,6 +58,8 @@ export interface P2pCouncilStateDeps extends P2pCouncilRuntimeBinding {
   claudeReadyTimeoutMs?: number;
   externalReadyTimeoutMs?: number;
   geminiHomeDir?: string;
+  /** Debounce for the tool -> thinking status edge (default 75ms). */
+  toolEndDebounceMs?: number;
   trustClaudeWorkspace?: (cwd: string) => void | Promise<void>;
   resolveCodexDefaults?: () => HarnessDefaultModel;
   resolveClaudeDefaultModel?: (cwd: string) => HarnessDefaultModel;
@@ -129,6 +131,7 @@ export class P2pCouncilState {
       selfName,
       runtime,
       onChange,
+      toolEndDebounceMs: deps.toolEndDebounceMs,
       isConnected: () => this.isConnected(),
       send: msg => {
         if (hostSession()) this.host.councilBroadcast(msg);
@@ -260,6 +263,7 @@ export class P2pCouncilState {
     this.disposed = true;
     this.clearHandoffTimer();
     this.inbox.clear();
+    this.status.dispose();
     this.prompts.cancelRuntime('runtime_replaced');
     this.disconnect();
     this.binding = null;
@@ -306,8 +310,8 @@ export class P2pCouncilState {
     if (!token || this.runtimeFor(token)) this.status.setAgentRunning(running);
   }
 
-  public setActiveTool(toolName: string | null, token?: P2pCouncilBindingToken): void {
-    if (!token || this.runtimeFor(token)) this.status.setActiveTool(toolName);
+  public setActiveTool(toolName: string | null, token?: P2pCouncilBindingToken, toolCallId?: string): void {
+    if (!token || this.runtimeFor(token)) this.status.setActiveTool(toolName, toolCallId);
   }
 
   /** Read-only availability check for the dialog before asking for a member name. */

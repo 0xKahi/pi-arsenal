@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { link, mkdir, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -29,6 +29,8 @@ function councilMcpPrefix(name: string): string {
   return `mcp-${safeMcpSegment(name)}-`;
 }
 
+type EntryStatus = { status: 'ok'; entry: CouncilRegistryEntry } | { status: 'missing' } | { status: 'malformed' } | { status: 'io_error' };
+
 export class CouncilRegistry {
   private readonly dir: FileSearchResult;
 
@@ -50,6 +52,23 @@ export class CouncilRegistry {
     }
   }
 
+  /** Classify an entry file so only genuinely malformed content is ever pruned. */
+  private readEntryStatus(name: string): EntryStatus {
+    let raw: string;
+    try {
+      raw = readFileSync(this.entryPath(name), 'utf8');
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'ENOENT' ? { status: 'missing' } : { status: 'io_error' };
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (error) {
+      return error instanceof SyntaxError ? { status: 'malformed' } : { status: 'io_error' };
+    }
+    return isCouncilRegistryEntry(parsed) ? { status: 'ok', entry: parsed } : { status: 'malformed' };
+  }
+
   /** List all raw entries found in the registry directory (not validated for liveness). */
   public list(): CouncilRegistryEntry[] {
     if (!this.dir.exists) return [];
@@ -57,9 +76,9 @@ export class CouncilRegistry {
     for (const file of readdirSync(this.dir.path)) {
       if (!file.endsWith('.json') || MCP_CONFIG_NAME.test(file)) continue;
       const name = file.slice(0, -'.json'.length);
-      const entry = this.read(name);
-      if (entry) entries.push(entry);
-      else this.remove(name);
+      const result = this.readEntryStatus(name);
+      if (result.status === 'ok') entries.push(result.entry);
+      else if (result.status === 'malformed') this.remove(name);
     }
     return entries;
   }
@@ -232,16 +251,27 @@ function sameHost(left: CouncilRegistryEntry | undefined, right: CouncilRegistry
   return left?.createdAt === right.createdAt && left.hostPid === right.hostPid && left.token === right.token && left.port === right.port;
 }
 
-/** List only entries that pass liveness validation, pruning stale ones from disk. */
-export async function listLiveCouncils(registry: CouncilRegistry): Promise<CouncilRegistryEntry[]> {
+/**
+ * List only entries that pass liveness validation, pruning stale ones from disk.
+ * Resolves in registry order once pruning/promotion checks settle; `onLiveEntries`
+ * fires earlier with the immediately-live entries so callers can paint them at once.
+ */
+export async function listLiveCouncils(
+  registry: CouncilRegistry,
+  { onLiveEntries }: { onLiveEntries?: (entries: CouncilRegistryEntry[]) => void } = {},
+): Promise<CouncilRegistryEntry[]> {
   const all = registry.list();
+  const probes = await Promise.all(all.map(async entry => ({ entry, live: await isEntryLive(entry) })));
+  onLiveEntries?.(probes.filter(probe => probe.live).map(probe => probe.entry));
+
   const results = await Promise.all(
-    all.map(async entry => {
-      if (await isEntryLive(entry)) return entry;
+    probes.map(async ({ entry, live }) => {
+      if (live) return entry;
       const allowPromotion = registry.hasMcpConfigs(entry.name);
       if (allowPromotion) {
         // Preserve configs while a client may be taking over from an unreachable host.
-        await delay(REGISTRY_PROMOTION_GRACE_MS);
+        // Unref'd so a background prune never holds the process open.
+        await delay(REGISTRY_PROMOTION_GRACE_MS, undefined, { ref: false });
       }
       const current = registry.read(entry.name);
       if (!current) return undefined;

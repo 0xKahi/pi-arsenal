@@ -39,26 +39,20 @@ interface ResolvedLayout {
   showContext: boolean;
 }
 
-function borderChar(type: 'topRight' | 'topLeft' | 'bottomRight' | 'bottomLeft' | 'horizontal'): string {
-  let char = '';
-  switch (type) {
-    case 'topRight':
-      char = '┓';
-      break;
-    case 'topLeft':
-      char = '┏';
-      break;
-    case 'bottomRight':
-      char = '┛';
-      break;
-    case 'bottomLeft':
-      char = '┗';
-      break;
-    case 'horizontal':
-      char = '━';
-      break;
-  }
-  return dye.colorize(char, { fg: 'brightCyan' });
+const SHINY_CYAN = dye.hex(COMMON_COLORS.shinyCyan);
+const MAX_CACHED_WIDTHS = 2;
+const HORIZONTAL_GLYPH = '━';
+
+const BORDER = {
+  topLeft: '┏',
+  topRight: '┓',
+  bottomLeft: '┗',
+  bottomRight: '┛',
+  horizontal: HORIZONTAL_GLYPH,
+} as const;
+
+function borderChar(type: keyof typeof BORDER): string {
+  return dye.colorize(BORDER[type], { fg: 'brightCyan' });
 }
 
 function safeWidth(width: number): number {
@@ -81,7 +75,7 @@ function pad(value: string, width: number): string {
   return `${truncated}${repeatToWidth(' ', bounded - visibleWidth(truncated))}`;
 }
 
-const cyan = (text: string) => dye.colorize(text, { fg: dye.hex(COMMON_COLORS.shinyCyan) });
+const cyan = (text: string) => dye.colorize(text, { fg: SHINY_CYAN });
 
 /** Context percentage for a snapshot; undefined for unknown tokens or an invalid window. */
 function entryPercent(entry: P2pRosterEntry): number | undefined {
@@ -172,7 +166,8 @@ function border(width: number, left: string, right: string, label: string, align
   if (bounded === 1) return borderChar('horizontal');
   const innerWidth = bounded - 2;
   const fittedLabel = fit(label, innerWidth);
-  const fill = repeatToWidth(borderChar('horizontal'), innerWidth - visibleWidth(fittedLabel));
+  const fillWidth = safeWidth(innerWidth - visibleWidth(fittedLabel));
+  const fill = fillWidth > 0 ? dye.colorize(HORIZONTAL_GLYPH.repeat(fillWidth), { fg: 'brightCyan' }) : '';
   return `${left}${alignRight ? `${fill}${fittedLabel}` : `${fittedLabel}${fill}`}${right}`;
 }
 
@@ -242,6 +237,10 @@ export class P2PWidgetController {
               if (!cached) {
                 const pass = newIconPass();
                 cached = { lines: P2PWidgetController.renderLines(state, theme, bounded, icons, pass), placed: pass.placed };
+                if (linesByWidth.size >= MAX_CACHED_WIDTHS) {
+                  const oldest = linesByWidth.keys().next().value;
+                  if (oldest !== undefined) linesByWidth.delete(oldest);
+                }
                 linesByWidth.set(bounded, cached);
                 icons.request(pass.wanted, harness => {
                   if (disposed || registrations.get(ui) !== registration) return;
@@ -312,7 +311,7 @@ export class P2PWidgetController {
     return roster.map((entry, index) => {
       const dot = P2PWidgetController.statusDot(entry, theme);
       const rest: string[] = [];
-      if (layout.nameWidth > 0) rest.push(pad(dye.colorize(entry.identity.name, { fg: dye.hex(COMMON_COLORS.shinyCyan) }), layout.nameWidth));
+      if (layout.nameWidth > 0) rest.push(pad(dye.colorize(entry.identity.name, { fg: SHINY_CYAN }), layout.nameWidth));
       if (layout.modelWidth > 0) rest.push(pad(entry.identity.model ?? '', layout.modelWidth));
       if (layout.showContext) rest.push(contextText(entry, layout.contextTier, theme, layout.percentWidth));
       const gap = repeatToWidth(' ', layout.gap);

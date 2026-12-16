@@ -68,11 +68,17 @@ export class ListTab<T> implements ModalTab {
     return typeof label === 'function' ? label({ items: this.options.items.length, filtered: this.filtered.length }) : label;
   }
 
-  public applyFilter(query: string): void {
+  public applyFilter(query: string, preserveBy?: (item: T) => string): void {
+    const selected = this.filtered[this.navigator.selected];
     const filterText = this.options.filterText;
     const trimmed = query.trim();
     this.filtered = filterText !== undefined && trimmed !== '' ? fuzzyFilter([...this.options.items], trimmed, filterText) : [...this.options.items];
     this.navigator.setRowCount(this.filtered.length);
+    if (preserveBy && selected !== undefined) {
+      const key = preserveBy(selected);
+      const index = this.filtered.findIndex(item => preserveBy(item) === key);
+      if (index >= 0) this.navigator.moveTo(index);
+    }
   }
 
   public filterCaption(): string[] {

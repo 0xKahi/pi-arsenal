@@ -17,7 +17,11 @@ type CouncilListItem = { kind: 'council'; entry: CouncilRegistryEntry } | { kind
 
 export type P2pCouncilModalResult = { action: 'close' };
 
-const [, councilFeature] = ARSENAL_FEATURES;
+const councilFeature = (() => {
+  const feature = ARSENAL_FEATURES.find(candidate => candidate.id === 'p2p_council');
+  if (!feature) throw new Error('Missing p2p_council arsenal feature');
+  return feature;
+})();
 
 /**
  * Build the dialog factory for the council list, setup, and settings.
@@ -38,7 +42,7 @@ export function buildCouncilModalFactory(
     store: ArsenalConfigStore;
     onConfigError?: (message: string) => void;
     p2pCouncilConfig?: P2pCouncilConfig;
-    loadLiveCouncils?: () => Promise<readonly CouncilRegistryEntry[]>;
+    loadLiveCouncils?: (options?: { onLiveEntries?: (entries: CouncilRegistryEntry[]) => void }) => Promise<readonly CouncilRegistryEntry[]>;
   },
   onConnectionChange?: (connected: boolean) => void,
 ): ModalComponentFactory<P2pCouncilModalResult> {
@@ -63,11 +67,21 @@ export function buildCouncilModalFactory(
     const toCouncilItem = (entry: CouncilRegistryEntry): CouncilListItem => ({ kind: 'council', entry });
     const items: CouncilListItem[] = [...liveCouncils.map(toCouncilItem), { kind: 'create' }];
     let listNotice = loadLiveCouncils ? 'Checking for live councils...' : undefined;
+    let filterQuery = '';
+    let userNavigated = false;
+    const itemKey = (item: CouncilListItem) => (item.kind === 'create' ? 'create' : `council:${item.entry.name}`);
+    /** Swap in discovered councils, keeping the filter query and the user's selection. */
+    const replaceCouncils = (entries: readonly CouncilRegistryEntry[]) => {
+      const preserve = userNavigated || items.length > 1;
+      items.splice(0, items.length - 1, ...entries.map(toCouncilItem));
+      listTab.applyFilter(filterQuery, preserve ? itemKey : undefined);
+    };
 
     const listTab = new ListTab<CouncilListItem>(theme, {
       label: 'Councils',
       items,
       renderRow: (item, selected) => renderRow(item, selected, state, theme),
+      filterText: item => (item.kind === 'create' ? 'create new' : item.entry.name),
       footer: ({ width }) => (listNotice ? [fitLine(theme.fg('muted', `${BODY_INDENT}${listNotice}`), width)] : []),
       onConfirm: item => {
         if (item.kind === 'create') {
@@ -115,7 +129,14 @@ export function buildCouncilModalFactory(
       },
       render: (width, height) => listTab.render(width, height),
       handleInput: data => listTab.handleInput(data),
-      handleNavigation: action => listTab.handleNavigation(action),
+      applyFilter: query => {
+        filterQuery = query;
+        listTab.applyFilter(query);
+      },
+      handleNavigation: action => {
+        if (action !== 'confirm') userNavigated = true;
+        listTab.handleNavigation(action);
+      },
       hints: () => listTab.hints(),
       attach: context => {
         tabContext = context;
@@ -144,10 +165,15 @@ export function buildCouncilModalFactory(
       listTimer = setTimeout(async () => {
         if (closed) return;
         try {
-          const entries = await loadLiveCouncils();
+          const entries = await loadLiveCouncils({
+            onLiveEntries: live => {
+              if (closed) return;
+              replaceCouncils(live);
+              tui.requestRender();
+            },
+          });
           if (closed) return;
-          items.splice(0, items.length - 1, ...entries.map(toCouncilItem));
-          listTab.applyFilter('');
+          replaceCouncils(entries);
           listNotice = undefined;
         } catch {
           if (closed) return;
@@ -158,14 +184,16 @@ export function buildCouncilModalFactory(
       listTimer.unref?.();
     }
 
+    const disposeDialog = dialog.dispose.bind(dialog);
     return Object.assign(dialog, {
       dispose() {
         closed = true;
         clearTimeout(listTimer);
         settingsTab.dispose();
         vim.disposeAll();
-        // A pending submit can still change the layer stack after the host closes the dialog.
-        dialog.focused = false;
+        // Disposes every retained layer (e.g. CouncilDetailLayer subscriptions) and
+        // stops a pending submit from changing the layer stack after the host closes the dialog.
+        disposeDialog();
       },
     });
   };
@@ -201,7 +229,7 @@ export function openP2pCouncilModal(
         store: new ArsenalConfigStore(ctx),
         onConfigError: message => ctx.ui.notify(message, 'warning'),
         p2pCouncilConfig,
-        loadLiveCouncils: () => listLiveCouncils(registry),
+        loadLiveCouncils: options => listLiveCouncils(registry, options),
       },
       onConnectionChange,
     ),
