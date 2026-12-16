@@ -51,10 +51,11 @@ function launch() {
   if (model) args.push('--model', model);
   if (effort) args.push('-c', `model_reasoning_effort="${effort}"`);
   args.push('--', prompt);
-  const child = spawn('codex', args, { env: { ...env, [tokenKey]: token }, stdio: 'inherit' });
+  // Install handlers before Codex can announce readiness or receive a group signal.
   // Terminal Ctrl+C already reaches the foreground group, including Codex.
   process.on('SIGINT', () => {});
   for (const signal of ['SIGTERM', 'SIGHUP']) process.on(signal, () => child.kill(signal));
+  const child = spawn('codex', args, { env: { ...env, [tokenKey]: token }, stdio: 'inherit' });
   child.once('error', fail);
   child.once('exit', (code, signal) => {
     const number = signal && constants.signals[signal];
