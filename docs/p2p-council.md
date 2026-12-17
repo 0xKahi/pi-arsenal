@@ -232,6 +232,8 @@ Inbound Pi messages appear in a rounded `p2p-council` box with a message count, 
 
 ### Status widget
 
+Click the underlined **kick** at the end of a member row to open an inline confirmation. Clicking alone never closes a pane. Check the name, then press Enter on **Confirm** to remove that member, or choose **Cancel**, press `q`, or press Esc to return to the editor. Dim labels are inactive. Where Pi reports motion, the warning color changes to accent until you move off the label or pause for 750 ms. If the widget is too narrow or clicks aren't available, open `/p2p-council` → connected council → member → **kick**.
+
 When connected in TUI mode, the widget below the editor frames the council name and member count. Each aligned member row shows a status indicator (green = idle, yellow = thinking, accent color = tool use), a colored harness badge, the agent name, and the model ID and context meter when available. The widget adapts to terminal width and updates as members join, leave, or change status, model, or context usage.
 
 The context meter matches Spawn's eight pressure-colored segments (green up to 20%, yellow up to 50%, red above) with a one-decimal percentage, but the percentage stays cyan at every width. Full width:
@@ -272,9 +274,11 @@ Pi's compositor leaves out an overlay's text on any row that carries an image, e
 
 ## Modal Interface
 
-The `/p2p-council` command and its Pi Vim key event open on the **Councils** tab. It lists live councils and their connection status. Choose **create new** to name and host a council, or select a council to view its roster, join, or disconnect.
+The `/p2p-council` command and its Pi Vim key event open on the **Councils** tab. When disconnected, `→ create new` comes first, followed by live councils. When connected, live councils come first (for example, `→ team-a (connected)`) and **create new** comes last. Move `→` with `j`/`k` or the arrow keys and press Enter to open the selection. Choose **create new** to name and host a council, or select a council to view its roster, join, or disconnect.
 
 The **Council Detail** view is a selectable list. Highlight **Join** or **Leave** and press Enter to act on the connection. Member rows show model, harness, working directory, connection type (host or client), and a shortened role (or `no role defined`). Highlight a member and press Enter to see their full details and role.
+
+For a connected descendant, press Enter on **kick**. Check the member details and the warning “Are you sure you want to kick this agent?” **Confirm** is selected first. Press Enter to close that member's pane and remove them, or select **Cancel** with `j`/`k` or the arrows and press Enter. `q` or Esc also returns to details without removing anyone. Use Ctrl+u/d to scroll long roles. A dim **kick** is inactive: you need Rex or tmux and must be in the member's spawn lineage. Your own details and read-only previews of other councils have no kick action.
 
 The tab strip shows bracketed labels, `[Councils]  [Setup]  [Settings]`, with the active tab highlighted in both inline and overlay layouts. Use `Tab` or `Shift+Tab` to switch between them. When a name or role field is focused, those keys stay with the input instead of switching tabs. The modal uses the configured `p2p_council.layout`: `"inline"` (rendered in-place) or `"overlay"` (floating above content).
 

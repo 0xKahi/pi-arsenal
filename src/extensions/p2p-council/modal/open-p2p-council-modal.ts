@@ -5,12 +5,14 @@ import { BODY_INDENT, fitLine, ListTab, ModalDialog, presentModal, VimNavigation
 import { type P2pCouncilConfig, P2pCouncilConfigSchema } from '../../../schemas/p2p-council.config.schema.ts';
 import { ArsenalConfigStore } from '../../arsenal/config-store';
 import { ARSENAL_FEATURES } from '../../arsenal/features';
+import { menuCursor } from '../../arsenal/menu-style';
 import { FeatureSettingsView, type ReloadNotice } from '../../arsenal/settings/feature-settings-view';
 import { resolveP2pIdentity } from '../identity.util.ts';
-import type { P2pCouncilState } from '../p2p-council-state';
+import type { P2pCouncilState, P2pRosterEntry } from '../p2p-council-state';
 import { type CouncilRegistry, type CouncilRegistryEntry, listLiveCouncils } from '../registry.util';
 import { CouncilDetailLayer } from './council-detail-layer';
 import { CreateCouncilLayer } from './create-council-layer';
+import { MemberDetailLayer } from './member-detail-layer.ts';
 import { SetupTab } from './setup-tab.ts';
 
 type CouncilListItem = { kind: 'council'; entry: CouncilRegistryEntry } | { kind: 'create' };
@@ -65,15 +67,25 @@ export function buildCouncilModalFactory(
     };
     const defaultRole = () => resolveP2pIdentity(cwd).role ?? '';
     const toCouncilItem = (entry: CouncilRegistryEntry): CouncilListItem => ({ kind: 'council', entry });
-    const items: CouncilListItem[] = [...liveCouncils.map(toCouncilItem), { kind: 'create' }];
+    let connected = state.isConnected();
+    let councils = liveCouncils;
+    const orderedItems = () => {
+      const rows = councils.map(toCouncilItem);
+      if (connected) rows.push({ kind: 'create' });
+      else rows.unshift({ kind: 'create' });
+      return rows;
+    };
+    const items = orderedItems();
     let listNotice = loadLiveCouncils ? 'Checking for live councils...' : undefined;
     let filterQuery = '';
     let userNavigated = false;
     const itemKey = (item: CouncilListItem) => (item.kind === 'create' ? 'create' : `council:${item.entry.name}`);
     /** Swap in discovered councils, keeping the filter query and the user's selection. */
     const replaceCouncils = (entries: readonly CouncilRegistryEntry[]) => {
-      const preserve = userNavigated || items.length > 1;
-      items.splice(0, items.length - 1, ...entries.map(toCouncilItem));
+      const preserve = userNavigated;
+      councils = entries;
+      connected = state.isConnected();
+      items.splice(0, items.length, ...orderedItems());
       listTab.applyFilter(filterQuery, preserve ? itemKey : undefined);
     };
 
@@ -184,11 +196,17 @@ export function buildCouncilModalFactory(
       listTimer.unref?.();
     }
 
+    const unsubscribe = state.subscribe(() => {
+      if (closed || connected === state.isConnected()) return;
+      replaceCouncils(councils);
+      tui.requestRender();
+    });
     const disposeDialog = dialog.dispose.bind(dialog);
     return Object.assign(dialog, {
       dispose() {
         closed = true;
         clearTimeout(listTimer);
+        unsubscribe();
         settingsTab.dispose();
         vim.disposeAll();
         // Disposes every retained layer (e.g. CouncilDetailLayer subscriptions) and
@@ -200,13 +218,36 @@ export function buildCouncilModalFactory(
 }
 
 function renderRow(item: CouncilListItem, selected: boolean, state: P2pCouncilState, theme: Theme): string {
-  const prefix = selected ? theme.fg('accent', '> ') : '  ';
+  const prefix = menuCursor(theme, selected);
   const label = item.kind === 'create' ? 'create new' : item.entry.name;
   const styledLabel = selected ? theme.fg('accent', label) : label;
   if (item.kind === 'create') return `${prefix}${styledLabel}`;
   const isCurrent = state.getCouncilName() === item.entry.name && state.isConnected();
   const marker = isCurrent ? theme.fg('success', ' (connected)') : '';
   return `${prefix}${styledLabel}${marker}`;
+}
+
+/** Widget confirmation has no underlying council list: dismissal returns to the editor. */
+export function openWidgetConfirmation(ctx: ExtensionContext, state: P2pCouncilState, member: P2pRosterEntry): Promise<void> {
+  return presentModal<void>(ctx.ui, 'inline', (tui, theme, keybindings, done, frame) => {
+    const close = () => done(undefined);
+    const layer = new MemberDetailLayer(theme, tui, member, { state, success: close, cancel: close });
+    const dialog = new ModalDialog<void>(tui, theme, keybindings, {
+      tabs: [Object.assign(layer, { label: 'Kick member' })],
+      frame,
+      navigation: new VimNavigationScheme(),
+      cancelValue: undefined,
+      onDismissRequest: () => !layer.handleEscape(),
+      onComplete: close,
+    });
+    const dispose = dialog.dispose.bind(dialog);
+    return Object.assign(dialog, {
+      dispose() {
+        layer.dispose();
+        dispose();
+      },
+    });
+  });
 }
 
 /** Present the modal immediately while live councils are being discovered. */

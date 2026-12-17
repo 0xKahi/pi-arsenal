@@ -5,12 +5,16 @@ export function renderMenuTitle(theme: Theme, title: string, width: number): str
   return fitLine(`${BODY_INDENT}${theme.fg('accent', theme.bold(title))}`, width);
 }
 
+export function menuCursor(theme: Theme, selected: boolean): string {
+  return selected ? theme.fg('accent', '→ ') : BODY_INDENT;
+}
+
 export function renderMenuRow(theme: Theme, label: string, description: string, selected: boolean, nameWidth: number, prefix = ''): string {
   const padding = ' '.repeat(Math.max(0, nameWidth - label.length));
   const number = prefix === '' ? '' : `${theme.fg('mdHeading', prefix)} `;
-  if (!selected) return `${BODY_INDENT}${number}${label}${padding}${theme.fg('muted', description)}`;
+  if (!selected) return `${menuCursor(theme, selected)}${number}${label}${padding}${theme.fg('muted', description)}`;
   const accent = (text: string) => theme.fg('accent', theme.bold(text));
-  return `${theme.fg('accent', '→ ')}${number}${accent(label)}${padding}${accent(description)}`;
+  return `${menuCursor(theme, selected)}${number}${accent(label)}${padding}${accent(description)}`;
 }
 
 export function renderMenuHint(theme: Theme, confirm: 'manage' | 'select', cancel: 'close' | 'back', width: number): string {

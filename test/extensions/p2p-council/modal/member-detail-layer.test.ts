@@ -49,6 +49,19 @@ describe('MemberDetailLayer', () => {
     expect(rendered).toContain('[muted]  Type: client');
   });
 
+  test('fits content and recomputes the viewport after resizing down to one row', () => {
+    const { tui } = createFakeVimTui({ rows: 60 });
+    const layer = new MemberDetailLayer(miniVimTestTheme, tui, { identity: { name: 'a', role: 'word '.repeat(20) }, connectionType: 'client' });
+    const full = layer.render(120, undefined);
+    expect(full.at(-1)).toContain('Cwd:');
+    expect(layer.render(20, undefined).length).toBeGreaterThan(full.length);
+    expect(layer.render(20, 0)).toEqual([]);
+    expect(layer.render(20, 1)).toHaveLength(1);
+    layer.handleNavigation('last');
+    expect(layer.render(20, 1)[0]).toContain('Cwd:');
+    expect(layer.render(120, undefined)).toEqual(full);
+  });
+
   test('wraps and scrolls long roles without dropping text in the auto-height dialog', () => {
     const { tui } = createFakeVimTui({ rows: 14 });
     const role = 'Starts with a statement that wraps across lines.\n\nEnds with a final sentence after the break.';

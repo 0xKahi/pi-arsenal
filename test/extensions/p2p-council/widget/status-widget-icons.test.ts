@@ -8,7 +8,11 @@ import type { P2pHarness } from '../../../../src/extensions/p2p-council/protocol
 import { HarnessIcons } from '../../../../src/extensions/p2p-council/widget/harness-icons';
 import { P2PWidgetController } from '../../../../src/extensions/p2p-council/widget/status-widget-controller';
 
-const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text } as Theme;
+const theme = {
+  underline: (text: string) => text,
+  fg: (_color: string, text: string) => text,
+  bold: (text: string) => text,
+} as Theme;
 const ESC = String.fromCharCode(27);
 const IMAGE = `${ESC}_G`;
 const ADVANCE = `${ESC}[2C`;
@@ -37,7 +41,13 @@ const member = (name: string, harness?: P2pHarness, model = 'model'): P2pRosterE
 
 function mount(initial: P2pRosterEntry[], host?: unknown) {
   let roster = initial;
-  const state = { isConnected: () => true, getCouncilName: () => 'council', getRoster: () => roster } as unknown as P2pCouncilState;
+  const state = {
+    getSelfName: () => 'self',
+    canManageMembers: () => true,
+    isConnected: () => true,
+    getCouncilName: () => 'council',
+    getRoster: () => roster,
+  } as unknown as P2pCouncilState;
   const calls: { content: unknown }[] = [];
   const ui = { setWidget: (_key: string, content: unknown) => calls.push({ content }) } as never;
   const written: string[] = [];
@@ -62,6 +72,18 @@ const deletions = (lines: string[]) => lines.join('').match(new RegExp(`${ESC}_G
 const idsOf = (lines: string[]) => lines.flatMap(line => [...line.matchAll(/,i=(\d+)[,;]/g)].map(match => match[1]));
 
 describe('status widget harness icons', () => {
+  test('kick aligns after wide names and both icon and badge slots', async () => {
+    const { widget } = mount([member('界界'), member('x', 'claude')]);
+    for (const icons of [false, true]) {
+      const lines = widget.render(80).slice(1, -1);
+      expect(lines[0]?.includes(IMAGE)).toBe(icons);
+      const positions = lines.map(row => visibleWidth(plain(row).split('kick')[0] ?? ''));
+      expect(positions[0]).toBe(positions[1]);
+      expect(lines.every(line => plain(line).endsWith('kick'))).toBe(true);
+      if (!icons) await settle();
+    }
+  });
+
   test('uses text badges without Kitty support and never loads assets', async () => {
     tui.setCapabilities({ ...previous, images: null });
     const { widget, requestRender } = mount([member('a'), member('b', 'claude'), member('c', 'codex')]);
@@ -331,7 +353,11 @@ describe('status widget harness icons', () => {
       expect(readable(composite(host, first), 6)).toBe(true);
       expect(readable(composite(host, frame(widget)), 6)).toBe(true);
       handle.hide();
-      expect(frame(widget).slice(4, -1).every(row => row.includes(IMAGE))).toBe(true);
+      expect(
+        frame(widget)
+          .slice(4, -1)
+          .every(row => row.includes(IMAGE)),
+      ).toBe(true);
     });
 
     test('restores icons when the overlay closes and deletes again on the next open', async () => {

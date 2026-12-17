@@ -1,6 +1,6 @@
 import { dye } from '@0xkahi/cli-dye';
 import type { ExtensionUIContext, Theme } from '@earendil-works/pi-coding-agent';
-import { truncateToWidth, visibleWidth } from '@earendil-works/pi-tui';
+import { type TuiMouseEvent, truncateToWidth, visibleWidth } from '@earendil-works/pi-tui';
 import { COMMON_COLORS } from '../../../constants';
 import {
   CONTEXT_LABEL,
@@ -13,6 +13,7 @@ import {
 import { STATUS_WIDGET_KEY } from '../constants';
 import { FormatUtil } from '../format.util';
 import { HarnessCatalog } from '../harness-catalog.util.ts';
+import { kickAvailability } from '../kick-availability.ts';
 import type { P2pCouncilState, P2pRosterEntry } from '../p2p-council-state';
 import { asIconKind, HarnessIcons, ICON_COLUMNS, type IconPass, newIconPass } from './harness-icons.ts';
 
@@ -171,6 +172,22 @@ function border(width: number, left: string, right: string, label: string, align
   return `${left}${alignRight ? `${fill}${fittedLabel}` : `${fittedLabel}${fill}`}${right}`;
 }
 
+interface KickRegion {
+  start: number;
+  end: number;
+  member: P2pRosterEntry;
+}
+type KickRegions = Map<number, KickRegion>;
+
+function sameTarget(a: P2pRosterEntry, b: P2pRosterEntry): boolean {
+  return a.identity.name === b.identity.name && a.identity.paneId === b.identity.paneId && a.identity.mux === b.identity.mux;
+}
+
+interface WidgetActions {
+  blocked: () => boolean;
+  confirm: (member: P2pRosterEntry) => void;
+}
+
 interface WidgetRegistration {
   state: P2pCouncilState;
   stateVersion: number;
@@ -185,7 +202,7 @@ export class P2PWidgetController {
     ui.setWidget(STATUS_WIDGET_KEY, undefined, { placement: 'belowEditor' });
   }
 
-  static renderWidget(ui: ExtensionUIContext, state: P2pCouncilState) {
+  static renderWidget(ui: ExtensionUIContext, state: P2pCouncilState, actions?: WidgetActions) {
     const registrations = P2PWidgetController.registrations;
     const current = registrations.get(ui);
     if (!state.isConnected()) {
@@ -206,14 +223,72 @@ export class P2PWidgetController {
         (tui, theme) => {
           registration.requestRender = () => tui.requestRender();
           const icons = new HarnessIcons();
-          const linesByWidth = new Map<number, { lines: string[]; placed: IconPass['placed'] }>();
+          const linesByWidth = new Map<number, { lines: string[]; placed: IconPass['placed']; regions: KickRegions }>();
           let renderedVersion = -1;
           let renderedSupported = icons.supported();
           let renderedOverlay = false;
           let pruneSlots = false;
           let disposed = false;
           let colorEnabled = dye.enabled;
+          let displayed: { width: number; regions: KickRegions } | undefined;
+          let hovered: number | undefined;
+          let hoverTimer: ReturnType<typeof setTimeout> | undefined;
+          let pressed: KickRegion | undefined;
+          const blocked = () => tui.hasOverlay?.() || actions?.blocked();
+          const resetHover = () => {
+            clearTimeout(hoverTimer);
+            if (hovered === undefined) return;
+            hovered = undefined;
+            linesByWidth.clear();
+          };
+          const hover = (row?: number) => {
+            clearTimeout(hoverTimer);
+            if (row !== undefined) {
+              // Pi reports motion within a component, but no leave event.
+              hoverTimer = setTimeout(() => {
+                resetHover();
+                tui.requestRender();
+              }, 750);
+              hoverTimer.unref?.();
+            }
+            if (row === hovered) return;
+            hovered = row;
+            linesByWidth.clear();
+            tui.requestRender();
+          };
           return {
+            handleMouse(event: TuiMouseEvent) {
+              if (
+                !actions ||
+                disposed ||
+                registrations.get(ui) !== registration ||
+                blocked() ||
+                renderedVersion !== registration.stateVersion ||
+                !displayed ||
+                displayed.width !== event.width
+              )
+                return;
+              const region = displayed.regions.get(event.y);
+              const hit = region && event.x >= region.start && event.x < region.end ? region : undefined;
+              if (event.type === 'move' || event.type === 'drag') {
+                hover(hit ? event.y : undefined);
+                return;
+              }
+              if (event.button !== 'left') return;
+              if (event.type === 'press') {
+                pressed = hit;
+                return hit ? { handled: true, render: false } : undefined;
+              }
+              if (event.type !== 'click') return;
+              const prior = pressed;
+              pressed = undefined;
+              if (!hit || (prior && !sameTarget(prior.member, hit.member))) return;
+              const live = state.getRoster()[event.y - 1];
+              if (!live || !sameTarget(live, hit.member) || kickAvailability(state, live) !== 'enabled') return;
+              resetHover();
+              actions.confirm(live);
+              return { handled: true };
+            },
             render(width: number): string[] {
               // Kitty support and open overlays change what a cached layout may contain.
               const supported = icons.supported();
@@ -224,6 +299,7 @@ export class P2PWidgetController {
                 renderedSupported !== supported ||
                 renderedOverlay !== overlay
               ) {
+                resetHover();
                 linesByWidth.clear();
                 pruneSlots = true;
                 renderedSupported = supported;
@@ -233,10 +309,19 @@ export class P2PWidgetController {
                 colorEnabled = dye.enabled;
               }
               const bounded = safeWidth(width);
+              if (displayed?.width !== bounded || blocked()) {
+                pressed = undefined;
+                resetHover();
+              }
               let cached = linesByWidth.get(bounded);
               if (!cached) {
                 const pass = newIconPass();
-                cached = { lines: P2PWidgetController.renderLines(state, theme, bounded, icons, pass), placed: pass.placed };
+                const regions: KickRegions = new Map();
+                cached = {
+                  lines: P2PWidgetController.renderLines(state, theme, bounded, icons, pass, regions, hovered),
+                  placed: pass.placed,
+                  regions,
+                };
                 if (linesByWidth.size >= MAX_CACHED_WIDTHS) {
                   const oldest = linesByWidth.keys().next().value;
                   if (oldest !== undefined) linesByWidth.delete(oldest);
@@ -249,6 +334,7 @@ export class P2PWidgetController {
                   registration.requestRender?.();
                 });
               }
+              displayed = { width: bounded, regions: cached.regions };
               // One-shot deletions ride on a copy of the first line; the cached lines stay repeatable.
               // They lead the line: the compositor treats a line holding a Kitty sequence as an image
               // line, and strips sequences from lines an overlay covers, so a leading deletion never
@@ -259,10 +345,16 @@ export class P2PWidgetController {
               return [`${deletion}${cached.lines[0]}`, ...cached.lines.slice(1)];
             },
             invalidate() {
+              pressed = undefined;
+              resetHover();
+              displayed = undefined;
               registration.stateVersion++;
             },
             dispose() {
               disposed = true;
+              pressed = undefined;
+              resetHover();
+              displayed = undefined;
               icons.dispose(data => {
                 try {
                   tui.terminal?.write(data);
@@ -282,7 +374,15 @@ export class P2PWidgetController {
     }
   }
 
-  static renderLines(state: P2pCouncilState, theme: Theme, width: number, icons?: HarnessIcons, pass?: IconPass): string[] {
+  static renderLines(
+    state: P2pCouncilState,
+    theme: Theme,
+    width: number,
+    icons?: HarnessIcons,
+    pass?: IconPass,
+    regions: KickRegions = new Map(),
+    hovered?: number,
+  ): string[] {
     const bounded = safeWidth(width);
     const roster = state.getRoster();
     const councilName = state.getCouncilName() ?? '';
@@ -290,18 +390,29 @@ export class P2PWidgetController {
     const memberLabel = `${count} ${count === 1 ? 'member' : 'members'} `;
     return [
       border(bounded, borderChar('topLeft'), borderChar('topRight'), `${borderChar('horizontal')} ${dye.colorize(councilName, { fg: 'green' })} `),
-      ...P2PWidgetController.renderRows(roster, bounded, theme, icons, pass),
+      ...P2PWidgetController.renderRows(state, roster, bounded, theme, regions, icons, pass, hovered),
       border(bounded, borderChar('bottomLeft'), borderChar('bottomRight'), memberLabel, true),
     ];
   }
 
-  private static renderRows(roster: P2pRosterEntry[], width: number, theme: Theme, icons?: HarnessIcons, pass?: IconPass): string[] {
+  private static renderRows(
+    state: P2pCouncilState,
+    roster: P2pRosterEntry[],
+    width: number,
+    theme: Theme,
+    regions: KickRegions,
+    icons?: HarnessIcons,
+    pass?: IconPass,
+    hovered?: number,
+  ): string[] {
     const bounded = safeWidth(width);
     const harnesses = roster.map(({ identity: member }) => HarnessCatalog.harnessOf(member));
     const iconKinds = harnesses.map(harness => (icons?.ready(harness) ? asIconKind(harness) : undefined));
     const badges = harnesses.map(harness => HarnessCatalog.badge(harness));
     const harnessWidths = badges.map((badge, index) => (iconKinds[index] ? ICON_COLUMNS : visibleWidth(badge)));
     const layout = resolveLayout(roster, harnessWidths, bounded, theme);
+    const actionStart = layoutWidth(layout) + layout.gap;
+    const showActions = layout.nameWidth > 0 && layout.gap > 0 && actionStart + 4 <= bounded && state.isConnected();
     if (pass && icons?.supported() && layout.harnessWidth > 0) {
       for (const [index, harness] of harnesses.entries()) {
         const kind = asIconKind(harness);
@@ -313,7 +424,15 @@ export class P2PWidgetController {
       const rest: string[] = [];
       if (layout.nameWidth > 0) rest.push(pad(dye.colorize(entry.identity.name, { fg: SHINY_CYAN }), layout.nameWidth));
       if (layout.modelWidth > 0) rest.push(pad(entry.identity.model ?? '', layout.modelWidth));
-      if (layout.showContext) rest.push(contextText(entry, layout.contextTier, theme, layout.percentWidth));
+      const availability = showActions ? kickAvailability(state, entry) : 'hidden';
+      if (layout.showContext) {
+        const context = contextText(entry, layout.contextTier, theme, layout.percentWidth);
+        rest.push(availability === 'hidden' ? context : pad(context, layout.contextWidth));
+      }
+      if (availability === 'enabled') {
+        regions.set(index + 1, { start: actionStart, end: actionStart + 4, member: entry });
+        rest.push(theme.underline(theme.fg(hovered === index + 1 ? 'accent' : 'warning', 'kick')));
+      } else if (availability === 'disabled') rest.push(theme.underline(theme.fg('dim', 'kick')));
       const gap = repeatToWidth(' ', layout.gap);
       const inset = repeatToWidth(' ', layout.inset);
 

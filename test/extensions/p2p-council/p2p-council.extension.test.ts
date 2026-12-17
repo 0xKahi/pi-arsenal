@@ -124,12 +124,16 @@ function makeCtx(
 }
 
 function makeModalCtx(cwd: string) {
+  const setWidgetCalls: unknown[] = [];
+  let openings = 0;
   let dialog: CouncilDialog | undefined;
   const { tui } = createFakeVimTui();
   const keybindings = { matches: (data: string, action: string) => data === 'enter' && action === 'tui.select.confirm' };
   const ctx = makeCtx(cwd, {
+    setWidgetCalls,
     custom: factory =>
       new Promise(resolve => {
+        openings++;
         dialog = (factory as (tui: unknown, theme: unknown, keybindings: unknown, done: (result: unknown) => void) => CouncilDialog)(
           tui,
           miniVimTestTheme,
@@ -148,7 +152,7 @@ function makeModalCtx(cwd: string) {
     return dialog;
   };
   const confirm = async (visibleText: string) => (await find(visibleText)).handleInput('\r');
-  return { ctx, find, confirm };
+  return { ctx, find, confirm, setWidgetCalls, openings: () => openings, current: () => dialog };
 }
 
 function makeStateDeps(name: string, registry: CouncilRegistry): P2pCouncilStateDeps {
@@ -245,7 +249,15 @@ describe('registerP2pCouncil lazy activation', () => {
         'council-mux': 'tmux',
       });
       registerP2pCouncil(runtime.pi, { config });
-      const flagNames = ['council', 'council-member-name', 'council-member-role', 'council-lineage', 'council-pane-id', 'council-mux', 'council-variant'];
+      const flagNames = [
+        'council',
+        'council-member-name',
+        'council-member-role',
+        'council-lineage',
+        'council-pane-id',
+        'council-mux',
+        'council-variant',
+      ];
       expect(runtime.registerFlagCalls.map(({ name, options }) => [name, options.type])).toEqual(flagNames.map(name => [name, 'string']));
       await runtime.emitSessionStart(makeCtx(cwd));
 
@@ -437,7 +449,7 @@ describe('registerP2pCouncil lazy activation', () => {
     expect(runtime.getActiveTools()).toEqual(['read', 'bash', 'p2p_chat', 'p2p_ls', 'p2p_council']);
 
     const disconnectPromise = command.options.handler('', ctx);
-    await confirm('> transition-council');
+    await confirm('→ transition-council');
     await confirm('[Leave]');
     await disconnectPromise;
     expect(runtime.getActiveTools()).toEqual(['read', 'bash']);
@@ -449,7 +461,7 @@ describe('registerP2pCouncil lazy activation', () => {
     await host.createCouncil('cycle-council');
 
     const runtime = makePi();
-    const { ctx, confirm } = makeModalCtx(cwd);
+    const { ctx, confirm, find } = makeModalCtx(cwd);
     activateP2pCouncil(runtime.pi, ctx, { config });
     const command = runtime.registerCommandCalls.find(call => call.name === 'p2p-council');
     if (!command) throw new Error('missing p2p-council command');
@@ -457,7 +469,8 @@ describe('registerP2pCouncil lazy activation', () => {
     try {
       for (let cycle = 0; cycle < 2; cycle++) {
         const joinPromise = command.options.handler('', ctx);
-        await confirm('cycle-council');
+        (await find('cycle-council')).handleInput('j');
+        await confirm('→ cycle-council');
         await confirm('[Join]');
         await confirm('Join "cycle-council"');
         await confirm('Member Role');
@@ -465,7 +478,7 @@ describe('registerP2pCouncil lazy activation', () => {
         expect(runtime.getActiveTools()).toEqual(['read', 'bash', 'p2p_chat', 'p2p_ls']);
 
         const disconnectPromise = command.options.handler('', ctx);
-        await confirm('> cycle-council');
+        await confirm('→ cycle-council');
         await confirm('[Leave]');
         await disconnectPromise;
         expect(runtime.getActiveTools()).toEqual(['read', 'bash']);
@@ -562,6 +575,57 @@ describe('registerP2pCouncil lazy activation', () => {
       client.dispose();
       activation.state.dispose();
     }
+  });
+
+  it('opens one inline confirmation from the widget and returns to the editor on cancel and success', async () => {
+    mockConfig(true);
+    process.env.REX_BLOCK = 'block-1';
+    const runtime = makePi();
+    const { ctx, find, setWidgetCalls, openings, current } = makeModalCtx(cwd);
+    const { state } = activateP2pCouncil(runtime.pi, ctx, { config });
+    await state.createCouncil('widget-kick');
+    const self = state.getRoster()[0]!;
+    let roster = [self, { ...self, isSelf: false, identity: { name: 'worker', lineage: [state.getSelfName()] } }];
+    state.getRoster = () => roster;
+    let requests = 0;
+    state.manageMembers = async () => {
+      requests++;
+      roster = [self];
+      state.setActiveTool('changed');
+      return { type: 'manage_response', action: 'kick', id: '1', results: [{ name: 'worker', ok: true }] };
+    };
+    const factory = (setWidgetCalls[0] as unknown[])[1] as (
+      t: unknown,
+      theme: unknown,
+    ) => { render: (width: number) => string[]; handleMouse: (event: unknown) => void };
+    const widget = factory(createFakeVimTui().tui, { ...miniVimTestTheme, underline: (text: string) => text });
+    const esc = String.fromCharCode(27);
+    const kittySlot = new RegExp(`${esc}_G[^${esc}]*${esc}\\\\${esc}\\[2C`, 'g');
+    const click = () =>
+      widget.handleMouse({
+        type: 'click',
+        button: 'left',
+        width: 120,
+        x: Bun.stringWidth(widget.render(120)[2]!.replace(kittySlot, '  ').split('kick')[0]!),
+        y: 2,
+      });
+    click();
+    click();
+    expect(openings()).toBe(1);
+    const dialog = await find('→ Confirm');
+    expect(dialog.render(100)[0]).toStartWith('─');
+    expect(requests).toBe(0);
+    dialog.handleInput('q');
+    await Bun.sleep(0);
+    expect(current()).toBeUndefined();
+    expect(requests).toBe(0);
+    click();
+    expect(openings()).toBe(2);
+    (await find('→ Confirm')).handleInput('\r');
+    await Bun.sleep(0);
+    expect(requests).toBe(1);
+    expect(current()).toBeUndefined();
+    expect(widget.render(120).join('')).not.toContain('worker');
   });
 
   it('registers the widget once per connection and uses the latest pushed context snapshot', async () => {

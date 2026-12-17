@@ -5,7 +5,7 @@ import { formatPeerBatch, formatRemotePrompt, renderP2pCouncilMessage } from './
 import { COMMAND_NAME, P2P_CHAT_TOOL_NAME, P2P_LS_TOOL_NAME, PI_VIM_KEY_EVENT_ID } from './constants.ts';
 import { CouncilValidation } from './council-validation.util.ts';
 import { resolveP2pIdentity } from './identity.util.ts';
-import { openP2pCouncilModal } from './modal/open-p2p-council-modal.ts';
+import { openP2pCouncilModal, openWidgetConfirmation } from './modal/open-p2p-council-modal.ts';
 import { installP2pCouncilService, resolveP2pCouncilService } from './p2p-council-service.ts';
 import { type P2pCouncilBindingToken, type P2pCouncilRuntimeBinding, P2pCouncilState } from './p2p-council-state.ts';
 import { CouncilRegistry } from './registry.util.ts';
@@ -125,6 +125,16 @@ export function activateP2pCouncil(
   let latestCtx: ExtensionContext = initialCtx;
   const registry = deps.registry ?? new CouncilRegistry();
   let state!: P2pCouncilState;
+  let modalOpen = false;
+  const withModal = async (open: () => Promise<unknown>) => {
+    if (modalOpen) return;
+    modalOpen = true;
+    try {
+      await open();
+    } finally {
+      modalOpen = false;
+    }
+  };
 
   const runtime: P2pCouncilRuntimeBinding = {
     getModelId: () => latestCtx.model?.id,
@@ -172,7 +182,13 @@ export function activateP2pCouncil(
     },
     onChange: () => {
       try {
-        if (latestCtx.mode === 'tui') P2PWidgetController.renderWidget(latestCtx.ui, state);
+        if (latestCtx.mode === 'tui')
+          P2PWidgetController.renderWidget(latestCtx.ui, state, {
+            blocked: () => modalOpen,
+            confirm: member => {
+              void withModal(() => openWidgetConfirmation(latestCtx, state, member)).catch(error => runtime.notify(String(error), 'error'));
+            },
+          });
       } catch {
         // UI unavailable - nothing to update.
       }
@@ -271,7 +287,7 @@ export function activateP2pCouncil(
       return;
     }
     const p2pCouncilConfig = deps.config.getP2pCouncil();
-    await openP2pCouncilModal(ctx, state, registry, p2pCouncilConfig.layout, p2pCouncilConfig, updateP2pTools);
+    await withModal(() => openP2pCouncilModal(ctx, state, registry, p2pCouncilConfig.layout, p2pCouncilConfig, updateP2pTools));
   };
 
   pi.registerCommand(COMMAND_NAME, {

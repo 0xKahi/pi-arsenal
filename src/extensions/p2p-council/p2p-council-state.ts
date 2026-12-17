@@ -359,6 +359,10 @@ export class P2pCouncilState {
     return this.client.peek(entry);
   }
 
+  public canManageMembers(): boolean {
+    return this.isConnected() && this.manage.managementAvailable();
+  }
+
   public manageMembers(request: ManageMembersRequest, opts?: { config?: P2pCouncilConfig; detectedMux?: DetectedMux }): Promise<ManageResponseMsg> {
     return this.manage.manageMembers(request, opts);
   }
