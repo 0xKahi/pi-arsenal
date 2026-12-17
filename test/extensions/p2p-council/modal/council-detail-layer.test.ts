@@ -99,7 +99,7 @@ describe('CouncilDetailLayer', () => {
     expect(rendered).toContain('Council: detail-council');
     expect(rendered).toContain('host-a');
     expect(rendered).toContain('client-a');
-    expect(rendered).toContain('> [Join]');
+    expect(rendered).toContain('→ [Join]');
     expect(rendered).toContain('model: gpt-5.6-sol');
     expect(rendered).toContain('harness: pi');
     expect(rendered).toContain('harness: codex');
@@ -126,7 +126,7 @@ describe('CouncilDetailLayer', () => {
     await Bun.sleep(10);
 
     expect(layer.hints()).toEqual([['Enter', 'Leave']]);
-    expect(layer.render(60, undefined).join('\n')).toContain('> [Leave]');
+    expect(layer.render(60, undefined).join('\n')).toContain('→ [Leave]');
     expect(layer.render(60, undefined).join('\n')).toContain('  [host-a]');
   });
 
@@ -174,16 +174,16 @@ describe('CouncilDetailLayer', () => {
       onComplete: () => {},
     });
     const render = () => Bun.stripANSI(dialog.render(120).join('\n'));
-    expect(render()).toContain('> [Leave]');
+    expect(render()).toContain('→ [Leave]');
     dialog.handleInput('\x1b[B');
-    expect(render()).toContain('> [host-a]');
+    expect(render()).toContain('→ [host-a]');
     expect(render()).toContain('harness: claude');
     expect(render()).toContain('role: Coordinates');
     dialog.handleInput('j');
-    expect(render()).toContain('> [client-a]');
+    expect(render()).toContain('→ [client-a]');
     dialog.handleInput('\x1b[A');
     dialog.handleInput('k');
-    expect(render()).toContain('> [Leave]');
+    expect(render()).toContain('→ [Leave]');
     dialog.handleInput('j');
     dialog.handleInput(ENTER);
     const detail = render();
@@ -192,8 +192,13 @@ describe('CouncilDetailLayer', () => {
     }
     expect(detail).not.toContain('[Leave]');
     dialog.handleInput('\x1b');
-    expect(render()).toContain('> [host-a]');
+    expect(render()).toContain('→ [host-a]');
     expect(host.isConnected()).toBe(true);
+    dialog.handleInput(ENTER);
+    expect(render()).not.toContain('kick');
+    host.disconnect();
+    expect(render()).not.toContain('kick');
+    dialog.dispose();
   });
 
   test('connected detail updates live for joins, status changes, and leaves without reopening', async () => {
@@ -213,7 +218,7 @@ describe('CouncilDetailLayer', () => {
     await clientB.joinCouncil(entry);
     expect(renders).toBeGreaterThan(priorRenders);
     layer.handleNavigation('last');
-    expect(layer.render(60, 8).join('\n')).toContain('> [client-b]');
+    expect(layer.render(60, 8).join('\n')).toContain('→ [client-b]');
     expect(layer.render(60, 8).join('\n')).toContain('type: client');
 
     clientB.setActiveTool('bash');
@@ -222,7 +227,7 @@ describe('CouncilDetailLayer', () => {
 
     clientB.disconnect();
     await Bun.sleep(10);
-    expect(layer.render(60, undefined).join('\n')).toContain('> [client-a]');
+    expect(layer.render(60, undefined).join('\n')).toContain('→ [client-a]');
     expect(layer.render(60, undefined).join('\n')).not.toContain('client-b');
     layer.dispose();
   });
@@ -269,7 +274,7 @@ describe('CouncilDetailLayer', () => {
     expect(client.getCouncilName()).toBe('connect-council');
     expect(layer.hints()).toEqual([['Enter', 'Leave']]);
     const rendered = layer.render(60, undefined).join('\n');
-    expect(rendered).toContain('> [Leave]');
+    expect(rendered).toContain('→ [Leave]');
     expect(rendered).toContain('[host-a]');
     expect(rendered).toContain('[client-a]');
     expect(rendered.indexOf('[host-a]')).toBeLessThan(rendered.indexOf('[client-a]'));
@@ -283,7 +288,17 @@ describe('CouncilDetailLayer', () => {
 
     const client = spawn('fixer');
     const tabContext = makeTabContext();
-    const layer = new CouncilDetailLayer(miniVimTestTheme, tui, vim, entry, client, () => {}, undefined, tabContext.context, () => 'review changes');
+    const layer = new CouncilDetailLayer(
+      miniVimTestTheme,
+      tui,
+      vim,
+      entry,
+      client,
+      () => {},
+      undefined,
+      tabContext.context,
+      () => 'review changes',
+    );
     await Bun.sleep(10);
 
     layer.handleNavigation('confirm');
@@ -398,7 +413,13 @@ describe('CouncilDetailLayer', () => {
     await waitFor(() => tabContext.depth() === 2);
     tabContext.top()?.handleInput(ENTER);
     const joinError = /connection failed|connection closed before welcome|welcome handshake timed out/;
-    await waitFor(() => tabContext.top()?.render(60, undefined).some(line => joinError.test(line)) === true);
+    await waitFor(
+      () =>
+        tabContext
+          .top()
+          ?.render(60, undefined)
+          .some(line => joinError.test(line)) === true,
+    );
 
     expect(viewer.isConnected()).toBe(false);
     expect(connectionChanges).toEqual([]);

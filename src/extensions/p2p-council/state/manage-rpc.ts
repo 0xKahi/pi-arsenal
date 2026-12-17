@@ -61,6 +61,10 @@ export class ManageRpc {
     this.detectMux = deps.detectMux ?? detectTerminalMux;
   }
 
+  managementAvailable(): boolean {
+    return this.deps.getConfig?.().enabled !== false && Boolean(this.detectMux());
+  }
+
   receiveResponse(msg: ManageResponseMsg): void {
     const pending = this.pendingManageResponses.get(msg.id);
     if (pending?.request.action === msg.action && pending.request.members.length === msg.results.length) this.finishManageRequest(msg.id, msg);

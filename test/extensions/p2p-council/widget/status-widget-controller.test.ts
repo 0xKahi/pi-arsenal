@@ -14,6 +14,8 @@ import { PathUtil } from '../../../../src/utils/path.util';
 import { waitFor } from '../test-support';
 
 const theme = {
+  underline: (text: string) => text,
+
   fg: (_color: string, text: string) => `\x1b[32m${text}\x1b[0m`,
   bold: (text: string) => text,
 } as Theme;
@@ -233,6 +235,111 @@ describe('status widget controller', () => {
     expect(dye.strip(renderCall(calls[0]!, 5)[1] ?? '')).toContain('[pi]');
     expect(dye.strip(renderCall(calls[0]!, 1)[1] ?? '')).toBe('●');
   });
+  test('kick cells match styled labels and never clip at narrow widths', async () => {
+    const state = spawn('me', { detectMux: () => ({ mux: 'tmux', paneId: '%1' }) });
+    await state.createCouncil('team');
+    const self = state.getRoster()[0]!;
+    state.getRoster = () => [
+      self,
+      { ...self, isSelf: false, identity: { name: '界界', lineage: ['me'] } },
+      { ...self, isSelf: false, identity: { name: 'manual' } },
+    ];
+    const styled = {
+      ...theme,
+      fg: (c: string, t: string) => '\x1b[' + (c === 'warning' ? 33 : 2) + 'm' + t + '\x1b[0m',
+      underline: (t: string) => '\x1b[4m' + t + '\x1b[24m',
+    } as Theme;
+    for (let width = 0; width <= 90; width++) {
+      const regions = new Map();
+      const lines = P2PWidgetController.renderLines(state, styled, width, undefined, undefined, regions);
+      expect(lines.every(line => visibleWidth(line) <= width)).toBe(true);
+      expect(lines[1]).not.toContain('kick');
+      expect(regions.has(3)).toBe(false);
+      if (!lines[2]!.includes('界')) expect(regions.has(2)).toBe(false);
+      if (regions.has(2)) {
+        expect(lines[2]).toContain('\x1b[4m\x1b[33mkick');
+        expect(lines[3]).toContain('\x1b[4m\x1b[2mkick');
+        expect(regions.get(2).start).toBe(visibleWidth(lines[2]!.split('kick')[0]!));
+      } else {
+        expect(width).toBeLessThan(90);
+        expect(dye.strip(lines[2]!)).not.toMatch(/k(?:i(?:c(?:k)?)?)?$/);
+      }
+    }
+  });
+
+  test('mouse targets only current enabled cells; resets hover on movement, expiry and invalidation', async () => {
+    const state = spawn('me', { detectMux: () => ({ mux: 'tmux', paneId: '%1' }) });
+    await state.createCouncil('team');
+    const self = state.getRoster()[0]!;
+    const peer = (name: string, lineage = ['me']) => ({ ...self, isSelf: false, identity: { name, lineage } });
+    const a = peer('界界'),
+      b = peer('b'),
+      manual = peer('manual', []);
+    let roster = [self, a, manual, b];
+    state.getRoster = () => roster;
+    const { ui, calls, requestRender } = makeUiSpy();
+    let overlay = false,
+      blocked = false;
+    const opened: string[] = [];
+    P2PWidgetController.renderWidget(ui, state, { blocked: () => blocked, confirm: m => opened.push(m.identity.name) });
+    const factory = calls[0]!.content as (
+      tui: unknown,
+      theme: Theme,
+    ) => { render: (w: number) => string[]; handleMouse: (e: unknown) => void; dispose: () => void; invalidate: () => void };
+    const widget = factory({ requestRender, hasOverlay: () => overlay }, {
+      ...theme,
+      fg: (c: string, t: string) => '\x1b[' + (c === 'accent' ? 34 : 33) + 'm' + t + '\x1b[0m',
+      underline: (t: string) => t,
+    } as Theme);
+    const row = () => widget.render(90)[2]!;
+    const x = visibleWidth(row().split('kick')[0]!);
+    const send = (type = 'click', y = 2, col = x, width = 90, button = 'left') => widget.handleMouse({ type, y, x: col, width, button });
+    send();
+    expect(opened).toEqual(['界界']);
+    send('move');
+    expect(row()).toContain('\x1b[34mkick');
+    send('move', 3);
+    expect(row()).toContain('\x1b[33mkick');
+    send('move');
+    expect(row()).toContain('\x1b[34mkick');
+    await Bun.sleep(800);
+    expect(row()).toContain('\x1b[33mkick');
+    send('click', 3);
+    send('click', 1);
+    send('click', 2, x - 1);
+    send('click', 2, x + 4);
+    send('click', 2, x, 90, 'right');
+    overlay = true;
+    send();
+    overlay = false;
+    blocked = true;
+    send();
+    blocked = false;
+    widget.render(10);
+    send();
+    send('click', 2, x, 10);
+    row();
+    send('press');
+    roster = [self, b, manual, a];
+    P2PWidgetController.renderWidget(ui, state);
+    send();
+    row();
+    send();
+    expect(opened).toEqual(['界界']);
+    send('press');
+    roster = roster.map(entry => ({ ...entry, identity: { ...entry.identity } }));
+    P2PWidgetController.renderWidget(ui, state);
+    row();
+    send('release');
+    send();
+    widget.invalidate();
+    send();
+    row();
+    widget.dispose();
+    send();
+    expect(opened).toEqual(['界界', 'b']);
+  });
+
   describe('context meter', () => {
     type Context = { tokens: number | null; contextWindow: number } | undefined;
     const rosterOf = (state: P2pCouncilState, members: { name: string; context?: Context; model?: string; harness?: 'claude' }[]) =>

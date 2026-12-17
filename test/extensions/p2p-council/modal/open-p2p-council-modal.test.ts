@@ -466,7 +466,6 @@ describe('buildCouncilModalFactory', () => {
     const { dialog } = makeDialog(factory);
     dialog.focused = true;
 
-    dialog.handleInput('j');
     dialog.handleInput('\r');
     for (const char of 'taken-council') dialog.handleInput(char);
     dialog.handleInput('\r');
@@ -539,6 +538,150 @@ describe('buildCouncilModalFactory', () => {
     expect(state.isConnected()).toBe(false);
   });
 
+  test('connection transitions reorder aligned rows with one accent selection', async () => {
+    const state = spawn('viewer');
+    const entry = { name: 'alpha', port: 1, hostPid: process.pid, createdAt: '', token: '' };
+    const theme = { ...miniVimTestTheme, fg: (c: string, t: string) => (c === 'accent' ? '\x1b[31m' + t + '\x1b[0m' : t) } as Theme;
+    const { dialog } = makeDialog(buildCouncilModalFactory(state, [entry], modalOptions()), undefined, theme);
+    const check = (first: string, second: string) => {
+      const rows = dialog.render(80).filter(row => /alpha|create new/.test(row) && !row.includes('Current Council'));
+      expect(rows[0]).toContain('\x1b[31m→ \x1b[0m\x1b[31m' + first);
+      expect(Bun.stripANSI(rows[0]!).indexOf(first)).toBe(Bun.stripANSI(rows[1]!).indexOf(second));
+    };
+    check('create new', 'alpha');
+    await state.createCouncil('alpha');
+    check('alpha', 'create new');
+    state.disconnect();
+    check('create new', 'alpha');
+  });
+
+  function kickDialog(frame: 'inline' | 'bordered') {
+    const state = spawn('me');
+    const entry = { name: 'team', port: 123, hostPid: 1, createdAt: '', token: '' };
+    state.isConnected = () => true;
+    state.getCouncilName = () => entry.name;
+    state.canManageMembers = () => true;
+    const peer = {
+      identity: { name: 'worker', lineage: ['me'], paneId: '%1', role: 'line\n'.repeat(100) + 'last role' },
+      connectionType: 'client' as const,
+      isSelf: false,
+      status: undefined,
+    };
+    state.getRoster = () => [peer];
+    let calls = 0;
+    state.manageMembers = async () => {
+      calls++;
+      throw Error('unexpected');
+    };
+    const { tui } = createFakeVimTui({ rows: 22 });
+    const theme = { ...miniVimTestTheme, fg: (c: string, t: string) => (c === 'warning' ? '[warning]' + t : t) } as Theme;
+    const dialog = buildCouncilModalFactory(state, [entry], modalOptions())(tui, theme, keybindings, () => {}, frame) as CouncilDialog;
+    dialogs.push(dialog);
+    const keys = (...keys: string[]) => {
+      for (const key of keys) dialog.handleInput(key);
+    };
+    keys('\r', 'j', '\r');
+    return { state, peer, keys, dialog, tui, render: () => renderText(dialog, 100), calls: () => calls };
+  }
+
+  test.each(['inline', 'bordered'] as const)('member kick choices stay pinned and cancel safely in %s', frame => {
+    const { keys, render, calls, state } = kickDialog(frame);
+    expect(render()).toContain('→ [warning]kick');
+    for (const cancel of [['j', '\r'], ['q'], ['\x1b']]) {
+      keys('\r');
+      expect(render()).toContain('[warning]  Are you sure you want to kick this agent?');
+      expect(render()).toContain('→ Confirm');
+      expect(render()).toContain('jk Choose');
+      expect(render()).toContain('Enter Select');
+      expect(render()).toContain('Ctrl+u/d Page');
+      keys('G');
+      expect(render()).toContain('last role');
+      expect(render()).toContain('→ Confirm');
+      keys('\x1b[B');
+      expect(render()).toContain('→ Cancel');
+      keys('k', 'j', '\x1b[A');
+      expect(render()).toContain('→ Confirm');
+      keys(...cancel);
+      expect(render()).toContain('→ [warning]kick');
+    }
+    state.canManageMembers = () => false;
+    keys('\r');
+    expect(render()).not.toContain('Confirm');
+    expect(calls()).toBe(0);
+  });
+
+  test('Enter cannot submit before confirmation is painted or when a tiny viewport hides the choices', () => {
+    const { keys, calls, render, tui, dialog } = kickDialog('inline');
+    keys('\r', '\r');
+    expect(calls()).toBe(0);
+    expect(render()).toContain('→ Confirm');
+    renderText(dialog, 8);
+    keys('\r');
+    expect(calls()).toBe(0);
+    Object.assign(tui.terminal, { rows: 9 });
+    expect(render()).toContain('Resize to confirm');
+    keys('\r');
+    expect(calls()).toBe(0);
+  });
+
+  test('Confirm submits once and returns to the live roster', async () => {
+    const { state, keys, render } = kickDialog('inline');
+    const pending = Promise.withResolvers<Awaited<ReturnType<typeof state.manageMembers>>>();
+    const requests: unknown[] = [];
+    state.manageMembers = request => {
+      requests.push(request);
+      return pending.promise;
+    };
+    keys('\r');
+    expect(render()).toContain('→ Confirm');
+    keys('\r', '\r', '\x1b', '\r');
+    expect(requests).toEqual([{ action: 'kick', members: [{ name: 'worker' }] }]);
+    state.getRoster = () => [];
+    pending.resolve({ type: 'manage_response', id: '1', action: 'kick', results: [{ name: 'worker', ok: true }] });
+    await pending.promise;
+    expect(render()).toContain('[Leave]');
+    expect(render()).not.toContain('worker');
+  });
+
+  test.each(['leave', 'replace', 'disconnect', 'permission', 'council'])('observed %s invalidates confirmation even after recovery', reason => {
+    const { state, keys, render, calls, peer } = kickDialog('inline');
+    keys('\r');
+    expect(render()).toContain('→ Confirm');
+    const saved = {
+      getRoster: state.getRoster,
+      isConnected: state.isConnected,
+      canManageMembers: state.canManageMembers,
+      getCouncilName: state.getCouncilName,
+    };
+    if (reason === 'leave') state.getRoster = () => [];
+    if (reason === 'replace') state.getRoster = () => [{ ...peer, identity: { ...peer.identity, paneId: '%2' } }];
+    if (reason === 'disconnect') state.isConnected = () => false;
+    if (reason === 'permission') state.canManageMembers = () => false;
+    if (reason === 'council') state.getCouncilName = () => 'other';
+    for (const listener of (state as unknown as { changeListeners: Set<() => void> }).changeListeners) listener();
+    Object.assign(state, saved);
+    keys('\r');
+    expect(render()).toContain('Member unavailable');
+    expect(calls()).toBe(0);
+  });
+
+  test('host errors remain visible without changing the roster', async () => {
+    const { state, keys, render } = kickDialog('inline');
+    state.manageMembers = async () => ({
+      type: 'manage_response',
+      id: '1',
+      action: 'kick',
+      results: [{ name: 'worker', ok: false, error: 'host denied' }],
+    });
+    keys('\r');
+    expect(render()).toContain('→ Confirm');
+    keys('\r');
+    await Promise.resolve();
+    expect(render()).toContain('host denied');
+    keys('q', 'q');
+    expect(render()).toContain('[worker]');
+  });
+
   test('j/k move selection independently from the connected marker, and q closes the list', async () => {
     const state = spawn('agent-a');
     await state.createCouncil('team-a');
@@ -556,7 +699,7 @@ describe('buildCouncilModalFactory', () => {
       const rows = lines.filter(line => line !== title);
       expect(rows.find(line => line.includes('team-a'))).toMatch(/\bconnected\b/);
       expect(rows.find(line => line.includes('team-b'))).not.toMatch(/\bconnected\b/);
-      expect(rows.find(line => line.trimStart().startsWith('>'))).toContain(name);
+      expect(rows.find(line => line.trimStart().startsWith('→'))).toContain(name);
     };
     expectSelection('team-a');
     dialog.handleInput('j');
@@ -664,21 +807,24 @@ describe('buildCouncilModalFactory', () => {
 
     onLive([mk('alpha'), mk('beta')]);
     let text = renderText(dialog);
-    expect(text).toContain('alpha');
+    expect(text).toContain('→ create new');
+    expect(text.indexOf('create new')).toBeLessThan(text.indexOf('alpha'));
+    dialog.activeTab.applyFilter?.('a');
+    dialog.handleInput('j');
     expect(text).toContain('Checking for live councils');
 
     dialog.handleInput('j');
     expect(
       renderText(dialog)
         .split('\n')
-        .find(line => line.trimStart().startsWith('>')),
+        .find(line => line.trimStart().startsWith('→')),
     ).toContain('beta');
     final.resolve([mk('promoted'), mk('alpha'), mk('beta')]);
     await Bun.sleep(0);
     text = renderText(dialog);
-    expect(text).toContain('promoted');
+    expect(text).not.toContain('promoted');
     expect(text).not.toContain('Checking for live councils');
-    expect(text.split('\n').find(line => line.trimStart().startsWith('>'))).toContain('beta');
+    expect(text.split('\n').find(line => line.trimStart().startsWith('→'))).toContain('beta');
   });
 
   test('closing the modal unsubscribes a pushed CouncilDetailLayer and repeated dispose is idempotent', () => {
@@ -690,8 +836,9 @@ describe('buildCouncilModalFactory', () => {
     const before = listeners().size;
     const { dialog } = makeDialog(buildCouncilModalFactory(state, entries, modalOptions()));
 
+    dialog.handleInput('j');
     dialog.handleInput('\r');
-    expect(listeners().size).toBe(before + 1);
+    expect(listeners().size).toBe(before + 2);
     dialog.dispose();
     expect(listeners().size).toBe(before);
     dialog.dispose();
@@ -747,6 +894,7 @@ describe('buildCouncilModalFactory', () => {
     const factory = buildCouncilModalFactory(state, entries, modalOptions());
     const { dialog } = makeDialog(factory, r => results.push(r));
 
+    dialog.handleInput('j');
     dialog.handleInput('\r'); // confirm the first (and only) council row
     expect(results).toEqual([]); // dialog stayed open - a layer was pushed, not a close
     const rendered = dialog.render(60).join('\n');

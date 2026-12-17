@@ -11,6 +11,7 @@ import {
   type NavigationAction,
   normalizeTerminalRows,
 } from '../../../libs/modal/index.ts';
+import { menuCursor } from '../../arsenal/menu-style';
 import { FormatUtil } from '../format.util.ts';
 import { HarnessCatalog } from '../harness-catalog.util.ts';
 import type { P2pCouncilState, P2pRosterEntry } from '../p2p-council-state.ts';
@@ -85,7 +86,7 @@ export class CouncilDetailLayer implements ModalLayer {
   }
 
   private heading(label: string, selected: boolean): string {
-    return selected ? `${this.theme.fg('accent', '> ')}${this.theme.fg('accent', label)}` : `${BODY_INDENT}${label}`;
+    return menuCursor(this.theme, selected) + (selected ? this.theme.fg('accent', label) : label);
   }
 
   private renderMember({ identity, status, connectionType }: P2pRosterEntry, selected: boolean): string[] {
@@ -142,7 +143,21 @@ export class CouncilDetailLayer implements ModalLayer {
 
     const member = roster[this.selected - 1];
     if (member) {
-      this.tabContext?.pushLayer(new MemberDetailLayer(this.theme, this.tui, member));
+      const context = this.tabContext;
+      if (!context) return;
+      const state = this.state;
+      const open = () =>
+        context.pushLayer(
+          new MemberDetailLayer(this.theme, this.tui, member, {
+            state,
+            cancel: () => context.popLayer(),
+            success: () => {
+              context.popLayer();
+              context.popLayer();
+            },
+          }),
+        );
+      context.pushLayer(new MemberDetailLayer(this.theme, this.tui, member, this.isConnectedToThis() ? { state, open } : undefined));
       return;
     }
     if (!this.isConnectedToThis()) {
