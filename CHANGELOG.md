@@ -1,5 +1,11 @@
 # @0xkahi/pi-arsenal
 
+## 0.10.11
+
+### Patch Changes
+
+- 20660ee: Remove eligible council members from the status widget or member details with explicit confirmation. Align the council cursor with Settings and show **create new** first when disconnected.
+
 ## 0.10.10
 
 ### Patch Changes
