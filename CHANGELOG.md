@@ -1,5 +1,11 @@
 # @0xkahi/pi-arsenal
 
+## 0.10.13
+
+### Patch Changes
+
+- 2131be6: Add `snap-left` and `snap-right` presets for floating Rex councils. Members stack vertically in a side layer and share its height equally without resizing the caller's pane.
+
 ## 0.10.12
 
 ### Patch Changes
