@@ -58,7 +58,7 @@ Set `p2p_council` in [global or trusted-project configuration](../README.md#conf
 - `layout` is `"inline"` (default) or `"overlay"` and controls the modal presentation only.
 - `councilLayout.layout` is `"default"` (default) or `"float"` and controls spawned member panes.
 - `councilLayout.float.width` / `councilLayout.float.height` are fractional window dimensions in `(0, 1]`, each defaulting to `0.7`.
-- `councilLayout.float.layout` is `"vertical"` (default) or `"horizontal"`, using tmux-style directions: `"vertical"` splits right and `"horizontal"` splits below.
+- `councilLayout.float.layout` is `"vertical"` (default), `"horizontal"`, `"snap-left"` or `"snap-right"`. For centered floats, `"vertical"` splits right and `"horizontal"` splits below.
 - `externalHarnesses` defaults to `[]`. Include `"claude"` to allow Claude Code, `"gemini"` to allow Gemini, and/or `"codex"` for Codex. Pi is always allowed when the feature is enabled.
 - `variants.pi` maps names to Pi variants. Each needs non-empty `provider` and `modelId` strings. Optional `reasoning` is `off`, `minimal`, `low`, `medium`, `high`, or `xhigh`. Optional `multiversePreset` is a nonblank string resolved in the member's working directory, not checked against the host's presets. In the example, `reviewer` selects the member-local `review-team` lineup, `baseline` explicitly selects the baseline lineup with literal `default`, and `inherited` omits the selector and follows the member's configured `defaultPreset`. The built-in council `default` also omits the selector. A trusted-project replacement that omits `multiversePreset` does not inherit the global selector. **Setup** displays configured selectors separately as `multiversePreset: <value>`; omitted selectors have no such label.
 - `variants.claude` maps names to Claude variants. `model` is an optional non-empty string; `effort` is optional and accepts `low`, `medium`, `high`, `xhigh`, or `max`.
@@ -66,9 +66,19 @@ Set `p2p_council` in [global or trusted-project configuration](../README.md#conf
 - `variants.codex` accepts an optional nonblank `model` and optional `effort` (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`). This does not enable Codex.
 - All four variant maps default to `{}`. The built-in `default` variant launches a harness without model or reasoning overrides. For Gemini, the council reads the top-level `model` (and `effort` if present) from `~/.gemini/antigravity-cli/settings.json` for the default display in **Setup**. It uses the configured default model for roster metadata when a variant omits `model`. These defaults are not passed as launch flags.
 
-In Rex with `councilLayout.layout: "float"`, the first spawned member opens in a centered floating layer without stealing focus. Subsequent members split inside that same layer using `councilLayout.float.layout`. On `tmux`, `"float"` falls back to the `"default"` tiled layout.
+In Rex with `councilLayout.layout: "float"` and a vertical or horizontal layout, the first spawned member opens in a centered floating layer without stealing focus. Subsequent members split inside that same layer using `councilLayout.float.layout`.
 
-When a member joins or leaves, the council divides the member area equally along the split direction without resizing the caller. This overwrites manual adjustments between member panes. In tmux, heights can differ by one row.
+To open a Rex side column, set `councilLayout.layout` to `"float"` and `councilLayout.float.layout` to `"snap-left"` or `"snap-right"`. The separate `p2p_council.layout` setting controls the modal.
+
+```json
+{ "p2p_council": { "councilLayout": { "layout": "float", "float": { "layout": "snap-right" } } } }
+```
+
+Both presets ignore `float.width` and `float.height`. The first member opens a single floating layer in the caller's window. Each later member splits below the last live member in that layer (a horizontal split), without taking focus. Members share the height equally. Once all members close, the next spawn creates a new layer using current measurements.
+
+The column starts at the top and spans 40% of the window width. Rex leaves one terminal column on the selected side and 1.3 rows at the bottom. For a 200×50 terminal filling the window, that gives normalized bounds `[0.005, 0, 0.4, 0.974]` on the left. A 100×25 caller occupying half the width and half the height gives `[0.595, 0, 0.4, 0.974]` on the right. If measurements are missing or unusable, the margins are 0.5% of window width and 1.5% of window height.
+
+When a member joins or leaves, the council divides the member area equally along the split direction without resizing the caller. This overwrites manual adjustments between member panes. On `tmux`, all floating modes fall back to tiled panes: the first member splits right of the caller and each later member splits below the last live member. Heights can differ by one row.
 
 The trusted-project config overrides only the council fields it specifies. It replaces the `externalHarnesses` array when supplied (use `[]` to turn off external harnesses). Variant maps merge separately by harness and variant name: a project can add a Pi variant without affecting global Claude variants, and a same-name project variant replaces the entire global entry for that harness rather than merging individual fields.
 
@@ -129,7 +139,7 @@ Call `p2p_ls` with no arguments. The Pi tool output includes `Your Role`, `Allow
 
 `p2p_council({ action, members })` is active only when the feature is enabled, Pi is connected, and the terminal is `rex` (detected via `$REX_BLOCK`) or `tmux` (detected via `$TMUX`). Pass `"add"` or `"kick"` as `action` and a `members` array of 1–20 entries. The host handles each batch and reports per-member outcomes, so one member's failure does not undo successful operations for others.
 
-- `action: "add"` takes `members: [{ name, harness?, role?, cwd?, variant? }]`. `harness` defaults to `"pi"` and can also be `"claude"`, `"gemini"`, or `"codex"` when enabled. `cwd` defaults to the caller's working directory and `variant` to `"default"`. With the `"default"` tiled layout (also the fallback for `"float"` on tmux), the first spawned pane opens to the right of the caller. Later panes open below the most recently spawned pane that is still live in that multiplexer. If no spawned pane is live, the next one opens to the right of the caller again. In Rex with `"float"`, members instead open in the shared centered floating layer described under [Configuration](#configuration). For Pi, success means the new session has registered with the council.
+- `action: "add"` takes `members: [{ name, harness?, role?, cwd?, variant? }]`. `harness` defaults to `"pi"` and can also be `"claude"`, `"gemini"`, or `"codex"` when enabled. `cwd` defaults to the caller's working directory and `variant` to `"default"`. With the `"default"` tiled layout (also the fallback for all floating modes on tmux), the first spawned pane opens to the right of the caller. Later panes open below the most recently spawned pane that is still live in that multiplexer. If no spawned pane is live, the next one opens to the right of the caller again. In Rex, floating members share a centered layer with `"vertical"` or `"horizontal"` or a side column with `"snap-left"` or `"snap-right"`, as described under [Configuration](#configuration). For Pi, success means the new session has registered with the council.
 - `action: "kick"` takes `members: [{ name }]`, using assigned roster names. Kicking closes the target pane and removes the member. Only ancestors in the target's spawn lineage have permission (`can_kick: true` in `p2p_ls`). A grandparent can kick a grandchild even if the intermediate member leaves; a child cannot kick a parent, and manually joined members without spawn lineage cannot be kicked.
 
 ### External Codex harness

@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { detectTerminalMux, type MuxType, TerminalMux } from '../../../src/extensions/p2p-council/terminal-mux.ts';
+import { detectTerminalMux, type MuxType, snapPlacement, TerminalMux } from '../../../src/extensions/p2p-council/terminal-mux.ts';
 
 function setup(stdout = '') {
   const run = mock(async (_command: MuxType, _args: string[]) => ({ stdout }));
@@ -90,7 +90,47 @@ describe('detectTerminalMux', () => {
   });
 });
 
+describe('snapPlacement', () => {
+  const size = { columns: 200, rows: 50 };
+  const full = { block_id: 'caller', rect: [0, 0, 1, 1] as [number, number, number, number] };
+  const view = { windows: [{ window_id: 'win', layers: [{ layout: full }] }] };
+
+  test('uses one column and 1.3 rows of a full-window grid', () => {
+    expect(snapPlacement('snap-left', 'caller', view, size)).toEqual({ windowId: 'win', bounds: [0.005, 0, 0.4, 0.974] });
+  });
+
+  test('matches the caller leaf rather than the layer or another block', () => {
+    const layout = { split: { before: { block_id: 'other' }, after: { block_id: 'caller', rect: [0.5, 0.5, 0.5, 0.5] as typeof full.rect } } };
+    const splitView = { windows: [{ window_id: 'win', layers: [{ layout }] }] };
+    expect(snapPlacement('snap-right', 'caller', splitView, { columns: 100, rows: 25 }).bounds).toEqual([0.595, 0, 0.4, 0.974]);
+  });
+
+  test.each([0, -1, NaN, Infinity, 1, 0.5])('falls back for unusable grid dimension %s', invalid => {
+    for (const grid of [{ ...size, rows: invalid }, { ...size, columns: invalid }]) {
+      expect(snapPlacement('snap-left', 'caller', view, grid).bounds).toEqual([0.005, 0, 0.4, 0.985]);
+    }
+  });
+
+  test('falls back for missing or invalid pane geometry', () => {
+    expect(snapPlacement('snap-right', 'absent', view, size).bounds).toEqual([0.595, 0, 0.4, 0.985]);
+    for (const width of [0, -1, NaN, Infinity, 2]) {
+      const layout = { block_id: 'caller', rect: [0, 0, width, 1] as typeof full.rect };
+      expect(snapPlacement('snap-right', 'caller', { windows: [{ window_id: 'win', layers: [{ layout }] }] }, size).bounds)
+        .toEqual([0.595, 0, 0.4, 0.985]);
+    }
+  });
+});
+
 describe('computeSplitTarget', () => {
+  test.each(['snap-left', 'snap-right'] as const)('defers %s measurements until creation', layout => {
+    const { mux, run } = setup();
+    expect(mux.computeSplitTarget({
+      mux: 'rex', callerPaneId: 'caller', liveSpawnedPaneIds: [],
+      councilLayout: { layout: 'float', float: { width: 0.8, height: 0.6, layout } },
+    })).toEqual({ mode: 'snap', callerPaneId: 'caller', layout });
+    expect(run).not.toHaveBeenCalled();
+  });
+
   test.each([
     { width: 0.7, height: 0.7, bounds: [0.15, 0.15, 0.7, 0.7] },
     { width: 1, height: 1, bounds: [0, 0, 1, 1] },
@@ -131,6 +171,19 @@ describe('computeSplitTarget', () => {
     expect(mux.computeSplitTarget({ ...opts, liveSpawnedPaneIds: ['first', 'last'] })).toEqual({ targetPaneId: 'last', direction: 'below' });
   });
 
+  test.each(['snap-left', 'snap-right'] as const)('uses only tiled tmux commands for %s', async layout => {
+    const { mux, run } = setup('%3');
+    const councilLayout = { layout: 'float', float: { width: 0.8, height: 0.6, layout } } as const;
+    for (const liveSpawnedPaneIds of [[], ['%1', '%2']]) {
+      const target = mux.computeSplitTarget({ mux: 'tmux', callerPaneId: '%0', liveSpawnedPaneIds, councilLayout });
+      await mux.splitPane({ ...target, mux: 'tmux', command: ['pi'] });
+    }
+    expect(run.mock.calls).toEqual([
+      ['tmux', ['split-window', '-h', '-d', '-t', '%0', '-P', '-F', '#{pane_id}', 'pi']],
+      ['tmux', ['split-window', '-v', '-d', '-t', '%2', '-P', '-F', '#{pane_id}', 'pi']],
+    ]);
+  });
+
   test('splits to the right of the caller when no spawned panes are live', () => {
     const { mux, run } = setup();
     expect(mux.computeSplitTarget({ callerPaneId: 'caller', liveSpawnedPaneIds: [] })).toEqual({ targetPaneId: 'caller', direction: 'right' });
@@ -159,6 +212,47 @@ test('default runner passes a 15-second timeout to execFile', async () => {
 });
 
 describe('splitPane', () => {
+  test.each(['snap-left', 'snap-right'] as const)('creates %s in the caller window with shell options and no focus', async layout => {
+    const { mux, run } = setup('{"block_ids":["member"]}');
+    const view = { windows: [
+      { window_id: 'other', layers: [] },
+      { window_id: 'win', layers: [{ layout: { block_id: 'caller', rect: [0, 0, 0.5, 1] } }] },
+    ] };
+    run.mockResolvedValueOnce({ stdout: JSON.stringify(view) }).mockResolvedValueOnce({ stdout: '{"columns":50,"rows":50}' });
+    const options = { command: ['pi', '--flag'], cwd: '/work', env: { KEY: 'value' } };
+    expect(await mux.splitPane({ mux: 'rex', mode: 'snap', layout, callerPaneId: 'caller', ...options })).toEqual({ paneId: 'member' });
+    expect(run.mock.calls).toEqual([
+      ['rex', ['api', 'call', '-s', 'caller', 'session.view', '{}']],
+      ['rex', ['block', 'call', '-b', 'caller', 'size']],
+      ['rex', ['api', 'call', '-s', 'caller', 'session.new_layer', JSON.stringify({
+        bounds: [layout === 'snap-left' ? 0.01 : 0.59, 0, 0.4, 0.974], focus: false, window_id: 'win',
+        layout: { block: { flavor: 'com.superlogical.terminal.shell', options } },
+      })]],
+    ]);
+  });
+
+  test('skips malformed windows and layers and accepts rounded split edges', async () => {
+    const { mux, run } = setup('{"block_ids":["member"]}');
+    const layout = { block_id: 'caller', rect: [0.6666667, 0.6666667, 0.33333334, 0.33333334] };
+    const windows = [{}, { layers: {} }, { window_id: 'win', layers: [null, { layout }] }];
+    run.mockResolvedValueOnce({ stdout: JSON.stringify({ windows }) }).mockResolvedValueOnce({ stdout: '{"columns":30,"rows":10}' });
+    await mux.splitPane({ mux: 'rex', mode: 'snap', layout: 'snap-left', callerPaneId: 'caller', command: ['pi'] });
+    const payload = JSON.parse(run.mock.calls[2]![1][5]!);
+    expect(payload.window_id).toBe('win');
+    expect(payload.bounds[0]).toBeCloseTo(0.33333334 / 30, 8);
+    expect(payload.bounds[3]).toBeCloseTo(1 - 1.3 * 0.33333334 / 10, 8);
+  });
+
+  test('snap lookup failures use fallback margins and inspection without masking creation errors', async () => {
+    const { mux, run } = setup();
+    run.mockRejectedValueOnce(new Error('timeout')).mockResolvedValueOnce({ stdout: 'invalid' })
+      .mockResolvedValueOnce({ stdout: '{"block":{"window_id":"win"}}' }).mockRejectedValueOnce(new Error('creation failed'));
+    await expect(mux.splitPane({ mux: 'rex', mode: 'snap', layout: 'snap-right', callerPaneId: 'caller', command: ['pi'] }))
+      .rejects.toThrow('creation failed');
+    expect(run.mock.calls[2]).toEqual(['rex', ['block', 'inspect', 'caller', '--json']]);
+    expect(JSON.parse(run.mock.calls[3]![1][5]!)).toMatchObject({ bounds: [0.595, 0, 0.4, 0.985], window_id: 'win', focus: false });
+  });
+
   test('Rex floating panes resolve the caller window and forward shell options', async () => {
     const { mux, run } = setup('{"block_ids":[" float-1 ","float-2"]}');
     run.mockResolvedValueOnce({ stdout: '{"block":{"window_id":"window-1"}}' });

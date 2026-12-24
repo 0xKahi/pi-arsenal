@@ -31,9 +31,76 @@ type MuxCommandRunner = (command: MuxType, args: string[]) => Promise<{ stdout: 
 
 type SplitDirection = 'right' | 'below';
 
+type SnapLayout = 'snap-left' | 'snap-right';
+type Bounds = [number, number, number, number];
+
+interface RexLayoutNode {
+  block_id?: string;
+  rect?: Bounds;
+  split?: { before: RexLayoutNode; after: RexLayoutNode };
+}
+
+interface RexView {
+  windows?: { window_id: string; layers: { layout?: RexLayoutNode }[] }[];
+}
+
+function findPane(node: RexLayoutNode | undefined, paneId: string): RexLayoutNode | undefined {
+  if (node?.block_id === paneId) return node;
+  if (node?.split) return findPane(node.split.before, paneId) ?? findPane(node.split.after, paneId);
+}
+
+export function snapPlacement(layout: SnapLayout, paneId: string, view?: RexView, size?: { columns: number; rows: number }) {
+  // A split pane's grid describes its own window-relative rect, not the layer bounds.
+  for (const window of Array.isArray(view?.windows) ? view.windows : []) {
+    if (!Array.isArray(window?.layers)) continue;
+    for (const layer of window.layers) {
+      const pane = findPane(layer?.layout, paneId);
+      if (pane) {
+        const windowId = typeof window.window_id === 'string' && window.window_id.trim() ? window.window_id : undefined;
+        return { windowId, bounds: snapBounds(layout, pane.rect, size) };
+      }
+    }
+  }
+  return { windowId: undefined, bounds: snapBounds(layout) };
+}
+
+function snapBounds(layout: SnapLayout, rect?: Bounds, size?: { columns: number; rows: number }): Bounds {
+  let side = 0.005;
+  let bottom = 0.015;
+  if (Array.isArray(rect) && rect.length === 4 && rect.every(Number.isFinite) && size) {
+    const [x, y, width, height] = rect;
+    const { columns, rows } = size;
+    const column = width / columns;
+    const gutter = (1.3 * height) / rows;
+    // Independently rounded split coordinates can sum to just over one at a window edge.
+    const edgeLimit = 1 + 1e-6;
+    if (
+      x >= 0 &&
+      y >= 0 &&
+      width > 0 &&
+      height > 0 &&
+      width <= 1 &&
+      height <= 1 &&
+      x + width <= edgeLimit &&
+      y + height <= edgeLimit &&
+      Number.isInteger(columns) &&
+      Number.isInteger(rows) &&
+      column > 0 &&
+      column <= 0.6 &&
+      gutter > 0 &&
+      gutter < 1
+    ) {
+      side = column;
+      bottom = gutter;
+    }
+  }
+  return [layout === 'snap-left' ? side : 0.6 - side, 0, 0.4, 1 - bottom];
+}
+
 export type SpawnTarget =
   | { mode?: 'split'; targetPaneId: string; direction: SplitDirection }
-  | { mode: 'float'; callerPaneId: string; bounds: [number, number, number, number] };
+  | { mode: 'float'; callerPaneId: string; bounds: Bounds }
+  | { mode: 'snap'; callerPaneId: string; layout: SnapLayout };
 
 type SplitPaneOptions = SpawnTarget & {
   mux: MuxType;
@@ -65,7 +132,7 @@ export function detectTerminalMux(env: Record<string, string | undefined> = proc
 }
 
 export function stackDirection(mux?: MuxType, layout?: P2pCouncilLayoutConfig): SplitDirection {
-  return mux === 'rex' && layout?.layout === 'float' && layout.float.layout !== 'horizontal' ? 'right' : 'below';
+  return mux === 'rex' && layout?.layout === 'float' && layout.float.layout === 'vertical' ? 'right' : 'below';
 }
 
 export class TerminalMux {
@@ -80,7 +147,8 @@ export class TerminalMux {
     const lastPaneId = opts.liveSpawnedPaneIds.at(-1);
     if (lastPaneId !== undefined) return { targetPaneId: lastPaneId, direction: stackDirection(opts.mux, opts.councilLayout) };
     if (opts.mux === 'rex' && opts.councilLayout?.layout === 'float') {
-      const { width, height } = opts.councilLayout.float;
+      const { width, height, layout } = opts.councilLayout.float;
+      if (layout === 'snap-left' || layout === 'snap-right') return { mode: 'snap', callerPaneId: opts.callerPaneId, layout };
       const centerOffset = (size: number) => Math.max(0, Math.min(1 - size, Math.round(((1 - size) / 2) * 1e6) / 1e6));
       return { mode: 'float', callerPaneId: opts.callerPaneId, bounds: [centerOffset(width), centerOffset(height), width, height] };
     }
@@ -131,24 +199,46 @@ export class TerminalMux {
     }
   }
 
+  private async inspectWindow(paneId: string): Promise<string | undefined> {
+    try {
+      const { stdout } = await this.run('rex', ['block', 'inspect', paneId, '--json']);
+      const id = JSON.parse(stdout)?.block?.window_id;
+      if (typeof id === 'string' && id.trim()) return id;
+    } catch {
+      // Creating the layer can still succeed without resolving the caller's window.
+    }
+  }
+
+  private async resolveSnap(layout: SnapLayout, paneId: string) {
+    const [view, size] = await Promise.allSettled([
+      this.run('rex', ['api', 'call', '-s', paneId, 'session.view', '{}']).then(({ stdout }) => JSON.parse(stdout)),
+      this.run('rex', ['block', 'call', '-b', paneId, 'size']).then(({ stdout }) => JSON.parse(stdout)),
+    ]);
+    try {
+      return snapPlacement(
+        layout,
+        paneId,
+        view.status === 'fulfilled' ? view.value : undefined,
+        size.status === 'fulfilled' ? size.value : undefined,
+      );
+    } catch {
+      // Older or incompatible session views may not include a usable layout tree.
+      return snapPlacement(layout, paneId);
+    }
+  }
+
   async splitPane(opts: SplitPaneOptions): Promise<{ paneId: string }> {
-    if (opts.mode === 'float') {
+    if (opts.mode === 'float' || opts.mode === 'snap') {
       if (opts.mux !== 'rex') throw new Error('Floating pane layout is only supported in rex');
-      let windowId: string | undefined;
-      try {
-        const { stdout } = await this.run('rex', ['block', 'inspect', opts.callerPaneId, '--json']);
-        const result = JSON.parse(stdout);
-        if (typeof result?.block?.window_id === 'string' && result.block.window_id.trim()) windowId = result.block.window_id;
-      } catch {
-        // Creating the layer can still succeed without resolving the caller's window.
-      }
+      const placement = opts.mode === 'snap' ? await this.resolveSnap(opts.layout, opts.callerPaneId) : { bounds: opts.bounds, windowId: undefined };
+      const windowId = placement.windowId ?? (await this.inspectWindow(opts.callerPaneId));
       const options = {
         command: opts.command,
         ...(opts.cwd !== undefined ? { cwd: opts.cwd } : {}),
         ...(opts.env && Object.keys(opts.env).length ? { env: opts.env } : {}),
       };
       const payload = {
-        bounds: opts.bounds,
+        bounds: placement.bounds,
         focus: false,
         ...(windowId !== undefined ? { window_id: windowId } : {}),
         layout: { block: { flavor: 'com.superlogical.terminal.shell', options } },

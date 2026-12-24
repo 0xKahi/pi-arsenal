@@ -129,7 +129,9 @@
                   "type": "string",
                   "enum": [
                     "vertical",
-                    "horizontal"
+                    "horizontal",
+                    "snap-left",
+                    "snap-right"
                   ]
                 }
               }

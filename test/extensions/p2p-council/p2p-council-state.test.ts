@@ -801,6 +801,52 @@ describe('P2pCouncilState', () => {
     expect(mux.splitPane.mock.calls[2]?.[0]).toMatchObject({ ...firstTarget, mux: muxType });
   });
 
+  test.each(['snap-left', 'snap-right'] as const)('%s stacks below and rebalances after departures and failed joins', async layout => {
+    const mux = mockMux();
+    const equalizePanes = jest.fn(async (_options: Parameters<TerminalMux['equalizePanes']>[0]) => {});
+    const config = P2pCouncilConfigSchema.parse({
+      externalHarnesses: ['claude'],
+      councilLayout: { layout: 'float', float: { width: 0.8, height: 0.6, layout } },
+    });
+    const host = spawn('host', {
+      terminalMux: { ...mux, equalizePanes },
+      getConfig: () => config,
+      detectMux: () => ({ mux: 'rex', paneId: 'caller' }),
+      piJoinTimeoutMs: 50,
+    });
+    expect((await host.createCouncil('snap-members')).success).toBe(true);
+    async function add(name: string) {
+      const result = await host.manageMembers({ action: 'add', members: [{ name, harness: 'claude' }] });
+      expect(result.results).toMatchObject([{ ok: true }]);
+    }
+    async function expectEqualHeights(paneIds: string[]) {
+      await waitFor(() => equalizePanes.mock.calls.at(-1)?.[0].paneIds.length === paneIds.length);
+      expect(equalizePanes).toHaveBeenLastCalledWith({ mux: 'rex', direction: 'below', paneIds });
+      equalizePanes.mockClear();
+    }
+
+    const fresh = { mode: 'snap', layout, callerPaneId: 'caller' };
+    await add('first');
+    await add('middle');
+    await add('last');
+    expect(mux.splitPane.mock.calls[0]?.[0]).toMatchObject(fresh);
+    expect(mux.splitPane.mock.calls[1]?.[0]).toMatchObject({ targetPaneId: '%1', direction: 'below' });
+    expect(mux.splitPane.mock.calls[2]?.[0]).toMatchObject({ targetPaneId: '%2', direction: 'below' });
+    await expectEqualHeights(['%1', '%2', '%3']);
+
+    await host.manageMembers({ action: 'kick', members: [{ name: 'middle' }] });
+    await expectEqualHeights(['%1', '%3']);
+    const failed = await host.manageMembers({ action: 'add', members: [{ name: 'never-joined' }] });
+    expect(failed.results).toMatchObject([{ ok: false }]);
+    expect(mux.splitPane.mock.calls[3]?.[0]).toMatchObject({ targetPaneId: '%3', direction: 'below' });
+    expect(mux.closePane).toHaveBeenCalledWith({ mux: 'rex', paneId: '%4' });
+    await expectEqualHeights(['%1', '%3']);
+
+    await host.manageMembers({ action: 'kick', members: [{ name: 'first' }, { name: 'last' }] });
+    await add('fresh');
+    expect(mux.splitPane.mock.calls[4]?.[0]).toMatchObject(fresh);
+  });
+
   test('opens a fresh floating layer when all tracked floating panes die without being kicked', async () => {
     const mux = mockMux();
     const config = P2pCouncilConfigSchema.parse({

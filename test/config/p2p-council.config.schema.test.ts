@@ -27,7 +27,7 @@ describe('P2P Council configuration schema', () => {
       float: { width: 0.7, height: 0.7, layout: 'vertical' },
     });
     expect(councilLayout.properties.layout.enum).toEqual(['default', 'float']);
-    expect(councilLayout.properties.float.properties.layout.enum).toEqual(['vertical', 'horizontal']);
+    expect(councilLayout.properties.float.properties.layout.enum).toEqual(['vertical', 'horizontal', 'snap-left', 'snap-right']);
   });
 
   it('defaults to no external harnesses and empty variant maps', () => {
@@ -52,6 +52,12 @@ describe('P2P Council configuration schema', () => {
       expect(P2pCouncilConfigSchema.parse(input).councilLayout).toEqual(defaults);
       expect(P2pCouncilConfigPartialSchema.parse(input)).toEqual(input);
     }
+  });
+
+  it.each(['snap-left', 'snap-right'])('rejects %s outside float', layout => {
+    const input = { councilLayout: { layout } };
+    expect(P2pCouncilConfigSchema.safeParse(input).success).toBe(false);
+    expect(P2pCouncilConfigPartialSchema.safeParse(input).success).toBe(false);
   });
 
   it('defaults float settings without filling omitted override fields', () => {
@@ -82,7 +88,7 @@ describe('P2P Council configuration schema', () => {
     expect(P2pCouncilConfigPartialSchema.parse(input)).toEqual(input);
   });
 
-  it.each(['vertical', 'horizontal'] as const)('accepts float layout %p', layout => {
+  it.each(['vertical', 'horizontal', 'snap-left', 'snap-right'] as const)('accepts float layout %p', layout => {
     const input = { councilLayout: { float: { layout } } };
     expect(P2pCouncilConfigSchema.parse(input).councilLayout.float.layout).toBe(layout);
     expect(P2pCouncilConfigPartialSchema.parse(input)).toEqual(input);
