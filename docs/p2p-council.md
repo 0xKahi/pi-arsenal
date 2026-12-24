@@ -97,6 +97,8 @@ join:    council     →  detail view   →  Join         →  member name  → 
 
 When creating, leave the council name blank (or whitespace only) in either Vim mode to get a generated six-character lowercase hex name such as `dae18a`; the field hints at this. A generated candidate that matches a live council is retried automatically, up to five attempts, before an error is shown on the name step. The resolved name is written back into the field and shown in the next heading, so after Esc back from member name you can edit it, or clear it to generate a fresh one. Nothing is reserved: the council is created only after the role step, and if the name is taken meanwhile the final conflict error is shown. Manually typed names keep the usual validation and duplicate check, and member names are still required.
 
+In Pi’s fullscreen mode, the council name, member name, and role fields in both inline and overlay layouts support left-click to place the cursor, drag to select text, double-click to select a word, and triple-click to select a logical line. Dragging makes a Vim selection instead of copying on release. Set `"mouse": false` in your pi-vim-keys config to restore Pi’s copy-on-release behavior.
+
 The mini-vim inputs start in insert mode. Member name and role are prefilled from the resolved defaults, with the caret at the end. Enter confirms in either mode. Use Shift+Enter to add a newline in the role editor. You can submit an empty role, including by clearing the prefill. With the default Vim bindings, press Esc once to switch to normal mode, then again to go back one step without connecting.
 
 - The name must be **at least one character** and contain **no whitespace**.

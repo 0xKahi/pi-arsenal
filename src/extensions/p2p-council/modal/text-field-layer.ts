@@ -1,7 +1,7 @@
 import type { MiniVimInput } from '@0xkahi/pi-vim-keys/mini';
 import type { Theme } from '@earendil-works/pi-coding-agent';
-import type { TUI } from '@earendil-works/pi-tui';
-import type { ModalVim } from '../../../libs/mini-vim';
+import type { TUI, TuiMouseEvent, TuiMouseEventResult } from '@earendil-works/pi-tui';
+import { MiniVimViewport, type ModalVim } from '../../../libs/mini-vim';
 import { fitLine, type Hint, hintRow, type ModalLayer } from '../../../libs/modal';
 
 export type SubmitResult = { success: true; value?: string } | { success: false; error: string };
@@ -27,6 +27,7 @@ export class TextFieldLayer implements ModalLayer {
   public readonly inputPolicy = 'text-focused';
   public readonly rendersHints = true;
   private readonly input: MiniVimInput;
+  private readonly viewport = new MiniVimViewport();
   private busy = false;
   private error: string | undefined;
   private active = true;
@@ -55,11 +56,16 @@ export class TextFieldLayer implements ModalLayer {
 
   public hints(): Hint[] {
     const { busyLabel, confirmLabel } = this.options;
-    return [this.busy ? ['...', busyLabel] : ['Enter', confirmLabel], ['Esc', this.input.getMode() === 'insert' ? 'Normal' : 'Back']];
+    return [this.busy ? ['...', busyLabel] : ['Enter', confirmLabel], ['Esc', this.input.getMode() === 'normal' ? 'Back' : 'Normal']];
   }
 
   public handleInput(data: string): void {
     if (this.active && !this.busy) this.input.handleInput(data);
+  }
+
+  public handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    if (!this.active || this.busy) return;
+    return this.viewport.handleMouse(event, this.input);
   }
 
   public handleEscape(): boolean {
@@ -72,7 +78,11 @@ export class TextFieldLayer implements ModalLayer {
 
   public render(width: number, height: number | undefined): string[] {
     const { theme, heading, busyMessage, hint } = this.options;
-    const lines = [theme.fg('mdHeading', heading), '', ...this.input.render(width)];
+    const lines = [theme.fg('mdHeading', heading), ''];
+    const inputTop = lines.length;
+    const inputRows = this.input.render(width);
+    const room = height === undefined ? inputRows.length : height - inputTop;
+    lines.push(...this.viewport.crop(inputRows, inputTop, room));
     if (hint) lines.push(theme.fg('muted', hint));
     if (this.busy) lines.push('', theme.fg('muted', busyMessage));
     else if (this.error) lines.push('', theme.fg('error', this.error));

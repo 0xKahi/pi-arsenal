@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import type { KeybindingsManager, Theme } from '@earendil-works/pi-coding-agent';
-import type { TUI } from '@earendil-works/pi-tui';
+import type { TUI, TuiMouseEvent } from '@earendil-works/pi-tui';
 import {
   BlockListLayer,
   ModalDialog,
@@ -10,6 +10,8 @@ import {
   type NavigationAction,
   VimNavigationScheme,
 } from '../../../src/libs/modal';
+
+import { mouse } from '../mini-vim-test-support';
 
 const theme = {
   fg: (_color: string, text: string) => text,
@@ -51,6 +53,64 @@ class RecordingLayer implements ModalLayer {
   public hints() {
     return [];
   }
+}
+
+for (const frame of ['inline', 'none', 'bordered'] as const) {
+  test(`routes mouse events relative to visible ${frame} content only`, () => {
+    const received: TuiMouseEvent[] = [];
+    const result = { capture: true, focus: true };
+    const layer = Object.assign(new RecordingLayer(), {
+      render: () => Array.from({ length: 20 }, () => 'layer'),
+      handleMouse(event: TuiMouseEvent) {
+        received.push(event);
+        return result;
+      },
+    });
+    let context!: ModalTabContext;
+    const tab = makeTab([], [], value => (context = value));
+    tab.filterCaption = () => ['search'];
+    const notices = ['warning', 'second'];
+    const dialog = new ModalDialog(tui, theme, keybindings, {
+      tabs: [tab],
+      frame,
+      height: 'fit',
+      title: 'Title',
+      notices,
+      filter: {},
+      cancelValue: undefined,
+      onComplete() {},
+    });
+    dialog.render(80);
+    expect(dialog.handleMouse(mouse('press', 4, 8))).toBeUndefined();
+    context.pushLayer(layer);
+    const lines = dialog.render(80);
+    const top = lines.findIndex(line => line.includes('layer'));
+    const left = frame === 'bordered' ? 1 : 0;
+    const width = 80 - left * 2;
+    expect(top).toBeGreaterThan(0);
+    const press = mouse('press', left + 2, top);
+    expect(dialog.handleMouse(press)).toBe(result);
+    expect(received.pop()).toEqual({ ...press, x: 2, y: 0, width, height: 1 });
+    for (const [x, y] of [
+      [left - 1, top],
+      [left + width, top],
+      [4, top - 1],
+      [4, top + 1],
+    ] as const) {
+      expect(dialog.handleMouse(mouse('press', x, y))).toBeUndefined();
+      expect(dialog.handleMouse(mouse('click', x, y))).toBeUndefined();
+    }
+    expect(received).toHaveLength(0);
+    for (const type of ['drag', 'release'] as const) {
+      expect(dialog.handleMouse(mouse(type, left - 1, top - 1))).toBe(result);
+      expect(received.pop()).toMatchObject({ type, x: -1, y: -1 });
+    }
+    notices.push('third', 'fourth');
+    expect(dialog.render(80).join('\n')).not.toContain('layer');
+    expect(dialog.handleMouse(mouse('drag', 4, top))).toBeUndefined();
+    context.popLayer();
+    expect(dialog.handleMouse(press)).toBeUndefined();
+  });
 }
 
 test('self-rendered layer hints retain shell order and copy status replaces the row', async () => {

@@ -212,6 +212,8 @@ Each question gets its own tab: `single` (default) picks one option, `multi` pic
 | Review | Enter; 1–3 | Run the highlighted action; digits only move the highlight. |
 | Form navigation | Esc / `q` / Ctrl+C | Cancel; press twice if the form has answers or notes. |
 
+In Pi’s fullscreen mode, the answer and note editors support left-click to place the cursor, drag to select text, double-click to select a word, and triple-click to select a logical line. Dragging makes a Vim selection instead of copying on release. Set `"mouse": false` in your pi-vim-keys config to restore Pi’s copy-on-release behavior.
+
 On **Review**, choose **Submit** (partial answers are fine), **Elaborate** (ask the model to address your notes first), or **Cancel** (stop the run; no answers are returned and nothing is approved).
 
 An `answered` question returns your selection or text. A `skipped` question leaves the choice to the model, which should prefer a recommendation and tell you what it chose. A `deferred` question stays undecided: the model should continue only independent work and ask about it in chat at the end of the turn. With **Elaborate**, questions with notes are marked `needs_clarification`: the model should address the notes and re-ask only unresolved questions.

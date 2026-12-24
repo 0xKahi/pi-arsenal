@@ -15,7 +15,7 @@ import { CouncilRegistry, type CouncilRegistryEntry } from '../../../../src/exte
 import type { ModalComponentFactory, ModalDialog } from '../../../../src/libs/modal';
 import { P2pCouncilConfigSchema } from '../../../../src/schemas/p2p-council.config.schema';
 import { PathUtil } from '../../../../src/utils/path.util';
-import { createFakeVimTui, miniVimTestTheme, withIsolatedVimConfig } from '../../../libs/mini-vim-test-support';
+import { createFakeVimTui, miniVimTestTheme, mouse, withIsolatedVimConfig } from '../../../libs/mini-vim-test-support';
 
 type CouncilDialog = ModalDialog<P2pCouncilModalResult> & { dispose(): void };
 
@@ -183,6 +183,30 @@ describe('buildCouncilModalFactory', () => {
     reopened.selectTab(2);
     expect(renderText(reopened)).not.toMatch(warning);
   });
+
+  for (const [layout, frame] of [
+    ['inline', 'inline'],
+    ['overlay', 'bordered'],
+  ] as const) {
+    test(`clicking a council name through the ${layout} root places the caret`, () => {
+      const factory = buildCouncilModalFactory(spawn('agent-a'), [], modalOptions());
+      const { tui } = createFakeVimTui();
+      const dialog = factory(tui, miniVimTestTheme, keybindings, () => {}, frame) as CouncilDialog;
+      dialogs.push(dialog);
+      dialog.focused = true;
+      dialog.handleInput('\r');
+      for (const key of 'fixer') dialog.handleInput(key);
+      const lines = renderText(dialog, 80).split('\n');
+      const y = lines.findIndex(line => line.includes('fixer'));
+      const x = lines[y]?.indexOf('xer') ?? -1;
+      expect(x).toBeGreaterThan(0);
+      expect(dialog.handleMouse(mouse('press', x, y))).toMatchObject({ focus: true });
+      dialog.handleMouse(mouse('release', x, y));
+      dialog.handleMouse(mouse('click', x, y, 1));
+      dialog.handleInput('-');
+      expect(renderText(dialog, 80)).toContain('fi-xer');
+    });
+  }
 
   test('creates a council, reports connection, and closes the modal', async () => {
     const state = spawn('agent-a');

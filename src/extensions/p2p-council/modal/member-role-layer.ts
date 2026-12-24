@@ -1,7 +1,7 @@
 import type { MiniVimEditor } from '@0xkahi/pi-vim-keys/mini';
 import type { Theme } from '@earendil-works/pi-coding-agent';
-import { CURSOR_MARKER, type TUI } from '@earendil-works/pi-tui';
-import type { ModalVim } from '../../../libs/mini-vim.ts';
+import type { TUI, TuiMouseEvent, TuiMouseEventResult } from '@earendil-works/pi-tui';
+import { MiniVimViewport, type ModalVim } from '../../../libs/mini-vim.ts';
 import { fitLine, type Hint, hintRow, type ModalLayer, singleLine } from '../../../libs/modal/index.ts';
 import type { SubmitResult } from './text-field-layer.ts';
 
@@ -19,6 +19,7 @@ export class MemberRoleLayer implements ModalLayer {
   public readonly inputPolicy = 'text-focused';
   public readonly rendersHints = true;
   private readonly editor: MiniVimEditor;
+  private readonly viewport = new MiniVimViewport();
   private busy = false;
   private error: string | undefined;
   private active = true;
@@ -53,6 +54,11 @@ export class MemberRoleLayer implements ModalLayer {
     return true;
   }
 
+  public handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    if (!this.active || this.busy) return;
+    return this.viewport.handleMouse(event, this.editor);
+  }
+
   public handleNavigation(): void {}
 
   public hints(): Hint[] {
@@ -60,7 +66,7 @@ export class MemberRoleLayer implements ModalLayer {
     return [
       ['Enter', 'Confirm'],
       ['Shift+Enter', 'Newline'],
-      ['Esc', this.editor.getMode() === 'insert' ? 'Normal' : 'Back'],
+      ['Esc', this.editor.getMode() === 'normal' ? 'Back' : 'Normal'],
     ];
   }
 
@@ -73,13 +79,14 @@ export class MemberRoleLayer implements ModalLayer {
       ...(this.error ? [theme.fg('error', singleLine(this.error, width))] : []),
       fitLine(hintRow(theme, this.hints()), width),
     ];
-    if (height === undefined || height >= 1 + editor.length + footer.length) return [title, ...editor, ...footer];
-    if (height < 1) return [];
+    if (height === undefined || height >= 1 + editor.length + footer.length) return [title, ...this.viewport.crop(editor, 1), ...footer];
+    if (height < 1) {
+      this.viewport.crop(editor, 0, 0);
+      return [];
+    }
     const footerCount = Math.min(footer.length, height - 1);
     const room = height - footerCount;
-    const cursor = editor.findIndex(line => line.includes(CURSOR_MARKER));
-    const offset = Math.max(0, cursor - room + 1);
-    return [...editor.slice(offset, offset + room), ...footer.slice(footer.length - footerCount)];
+    return [...this.viewport.crop(editor, 0, room), ...footer.slice(footer.length - footerCount)];
   }
 
   public invalidate(): void {

@@ -2,6 +2,14 @@
 
 This modal library is vendored from **pi-qol** and should normally remain copy-compatible with it.
 
+## Local divergence: mouse coordinates
+
+Unlike pi-qol's raw-coordinate passthrough, `ModalDialog` passes the optional
+`ModalLayer.handleMouse` content-local cells and visible bounds. Preserve
+out-of-bounds drag/release forwarding and return results unchanged so Pi
+captures the mounted root. Port the frame and clipping tests in
+`test/libs/modal/modal-dialog.test.ts` with this change.
+
 ## Context-view ports
 
 Sources below are relative to pi-qol's `src/extensions/context-view/ui/`:
