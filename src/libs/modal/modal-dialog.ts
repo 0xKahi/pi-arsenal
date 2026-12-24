@@ -16,7 +16,16 @@
  *      the active tab.
  */
 import type { KeybindingsManager, Theme } from '@earendil-works/pi-coding-agent';
-import { type Component, type Focusable, Input, Key, matchesKey, type TUI } from '@earendil-works/pi-tui';
+import {
+  type Component,
+  type Focusable,
+  Input,
+  Key,
+  matchesKey,
+  type TUI,
+  type TuiMouseEvent,
+  type TuiMouseEventResult,
+} from '@earendil-works/pi-tui';
 import { PiKeybindingsScheme } from './navigation/pi-scheme';
 import { renderTabStrip } from './tab-strip';
 import { fitToTerminalHeight, hintRow, normalizeTerminalRows, padLine, singleLine } from './text';
@@ -65,6 +74,7 @@ export class ModalDialog<TResult> implements Component, Focusable {
   private readonly height: ModalHeight;
   private readonly filterInput: Input | undefined;
   private readonly layerStacks = new Map<ModalTab, ModalLayer[]>();
+  private region?: { layer: ModalLayer; left: number; top: number; width: number; height: number };
   private activeTabIndex: number;
   private _focused = false;
   private disposed = false;
@@ -172,6 +182,16 @@ export class ModalDialog<TResult> implements Component, Focusable {
     this.options.onComplete(result);
   }
 
+  public handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    const region = this.region;
+    if (!region || region.layer !== this.topLayer()) return;
+    const { left, top, width, height } = region;
+    const x = event.x - left;
+    const y = event.y - top;
+    if (event.type !== 'drag' && event.type !== 'release' && (x < 0 || x >= width || y < 0 || y >= height)) return;
+    return region.layer.handleMouse?.({ ...event, x, y, width, height });
+  }
+
   public handleInput(data: string): void {
     const layer = this.topLayer();
     if (layer?.inputPolicy === 'text-focused') {
@@ -222,7 +242,10 @@ export class ModalDialog<TResult> implements Component, Focusable {
       const side = borderColor('│');
       if (this.height === 'fit') {
         const innerBudget = Math.max(1, (this.heightBudget() ?? 3) - 2);
-        if (lines.length > innerBudget) lines = [...lines.slice(0, innerBudget - 1), ''];
+        if (lines.length > innerBudget) {
+          lines = [...lines.slice(0, innerBudget - 1), ''];
+          this.clipRegion(innerBudget);
+        }
       }
       return [borderColor(`╭${horizontal}╮`), ...lines.map(line => `${side}${padLine(line, inner)}${side}`), borderColor(`╰${horizontal}╯`)];
     }
@@ -231,6 +254,7 @@ export class ModalDialog<TResult> implements Component, Focusable {
     const lines = [rule, ...this.buildContentLines(safeWidth, this.contentHeight()), rule];
     const budget = this.heightBudget();
     const fitted = budget === undefined ? lines : fitToTerminalHeight(lines, budget, rule);
+    this.clipRegion(fitted.length - 1 - (this.frame === 'none' ? 1 : 0));
     return this.frame === 'none' ? fitted.slice(1, -1) : fitted;
   }
 
@@ -310,6 +334,13 @@ export class ModalDialog<TResult> implements Component, Focusable {
     return Math.max(1, budget - chrome);
   }
 
+  /** Exclusive end row in the rendered dialog, in the same coordinates as region.top. */
+  private clipRegion(end: number): void {
+    if (!this.region) return;
+    this.region.height = Math.min(this.region.height, end - this.region.top);
+    if (this.region.height <= 0) this.region = undefined;
+  }
+
   private buildContentLines(width: number, contentHeight: number | undefined): string[] {
     const lines: string[] = [];
     const title = this.titleText();
@@ -339,6 +370,16 @@ export class ModalDialog<TResult> implements Component, Focusable {
       if (this.height !== 'fit') while (content.length < contentHeight) content.push('');
       content.length = Math.min(content.length, contentHeight);
     }
+    this.region =
+      layer && content.length
+        ? {
+            layer,
+            left: this.frame === 'bordered' ? 1 : 0,
+            top: lines.length + (this.frame === 'none' ? 0 : 1),
+            width,
+            height: content.length,
+          }
+        : undefined;
     lines.push(...content, '');
 
     if (bottomNotices) lines.push(...this.noticeLines(width));

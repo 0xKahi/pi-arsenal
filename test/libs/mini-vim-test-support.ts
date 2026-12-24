@@ -2,7 +2,11 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Theme } from '@earendil-works/pi-coding-agent';
-import type { TUI } from '@earendil-works/pi-tui';
+import type { TUI, TuiMouseEvent } from '@earendil-works/pi-tui';
+
+export function mouse(type: TuiMouseEvent['type'], x: number, y: number, clickCount?: number): TuiMouseEvent {
+  return { type, x, y, screenX: x + 10, screenY: y + 20, width: 80, height: 24, button: 'left', shift: false, alt: false, ctrl: false, clickCount };
+}
 
 export function createFakeVimTui({ rows = 24, showHardwareCursor = true } = {}): { tui: TUI; writes: string[] } {
   const writes: string[] = [];

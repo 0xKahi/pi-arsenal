@@ -4,7 +4,7 @@ import type { ExtensionContext, ExtensionUIContext, KeybindingsManager, Theme } 
 import { type Component, CURSOR_MARKER, isFocusable, TUI_KEYBINDINGS, KeybindingsManager as TuiKeybindingsManager } from '@earendil-works/pi-tui';
 import type { NormalizedForm } from '../../../src/extensions/ask-user/types';
 import { openAskForm } from '../../../src/extensions/ask-user/ui/open-ask-form';
-import { createFakeVimTui, miniVimTestTheme, withIsolatedVimConfig } from '../../libs/mini-vim-test-support';
+import { createFakeVimTui, miniVimTestTheme, mouse, withIsolatedVimConfig } from '../../libs/mini-vim-test-support';
 
 let isolated: ReturnType<typeof withIsolatedVimConfig>;
 
@@ -164,6 +164,26 @@ test('a pre-aborted signal never mounts or hides the working loader', async () =
   expect(ui.optionsSeen).toEqual([]);
   expect(ui.setWorkingVisible).not.toHaveBeenCalled();
   expect(ui.done).not.toHaveBeenCalled();
+});
+
+test('root mouse coordinates focus the note editor and typing follows the click', async () => {
+  const controller = new AbortController();
+  const ui = open(controller.signal);
+  ui.press(' ', 'n', 'use MySQL');
+  const root = ui.mounted();
+  const lines = Bun.stripANSI(ui.view()?.replaceAll(CURSOR_MARKER, '') ?? '').split('\n');
+  const y = lines.findIndex(line => line.includes('use MySQL'));
+  const x = lines[y]?.indexOf('MySQL') ?? -1;
+  expect(x).toBeGreaterThan(0);
+  const press = mouse('press', x, y);
+  expect(root?.handleMouse?.(press)).toMatchObject({ focus: true, capture: true });
+  root?.handleMouse?.(mouse('release', x, y));
+  root?.handleMouse?.(mouse('click', x, y, 1));
+  ui.press('>');
+  expect(Bun.stripANSI(ui.view()?.replaceAll(CURSOR_MARKER, '') ?? '')).toContain('use >MySQL');
+  controller.abort();
+  await ui.pending;
+  expect(root?.handleMouse?.(press)).toBeUndefined();
 });
 
 test('Escape pops the editor only from normal mode and does not arm dirty cancel', async () => {

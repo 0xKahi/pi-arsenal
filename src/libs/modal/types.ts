@@ -5,6 +5,8 @@
  * directory can be copied unchanged into other Pi plugin projects.
  */
 
+import type { TuiMouseEvent, TuiMouseEventResult } from '@earendil-works/pi-tui';
+
 /** Semantic action produced by a navigation scheme for one key press. */
 export type NavigationAction = 'step-back' | 'step-forward' | 'page-back' | 'page-forward' | 'first' | 'last' | 'confirm' | 'dismiss';
 
@@ -38,6 +40,8 @@ export interface ModalLayer {
   setShellHints?(lead: Hint[], trail: Hint[]): void;
   /** Defaults to navigation-first. Text-focused layers receive raw keys except Esc. */
   readonly inputPolicy?: ModalLayerInputPolicy;
+  /** Coordinates are local to the visible content, excluding dialog chrome. */
+  handleMouse?(event: TuiMouseEvent): TuiMouseEventResult | undefined;
   /** Optional focus plumbing for layers that contain a cursor-bearing input. */
   focused?: boolean;
   render(width: number, height: number | undefined): string[];

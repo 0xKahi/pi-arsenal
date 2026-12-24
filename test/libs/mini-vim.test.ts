@@ -1,8 +1,48 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { createModalVim } from '../../src/libs/mini-vim';
-import { createFakeVimTui, miniVimTestTheme, withIsolatedVimConfig } from './mini-vim-test-support';
+import { CURSOR_MARKER, type TuiMouseEvent } from '@earendil-works/pi-tui';
+import { createModalVim, MiniVimViewport } from '../../src/libs/mini-vim';
+import { createFakeVimTui, miniVimTestTheme, mouse, withIsolatedVimConfig } from './mini-vim-test-support';
+
+test('viewport follows the caret minimally, retaining its offset without a marker and clamping on shrink', () => {
+  const view = new MiniVimViewport();
+  const crop = (caret: number, length = 8) =>
+    view
+      .crop(
+        Array.from({ length }, (_, i) => String(i) + (i === caret ? CURSOR_MARKER : '')),
+        2,
+        3,
+      )
+      .map(row => row.replace(CURSOR_MARKER, ''));
+  expect(crop(6)).toEqual(['4', '5', '6']);
+  expect(crop(4)).toEqual(['4', '5', '6']);
+  expect(crop(3)).toEqual(['3', '4', '5']);
+  expect(crop(-1)).toEqual(['3', '4', '5']);
+  expect(crop(-1, 4)).toEqual(['1', '2', '3']);
+});
+
+test('viewport restores full control coordinates even during captured drags', () => {
+  const view = new MiniVimViewport();
+  const events: TuiMouseEvent[] = [];
+  const control = {
+    handleMouse(event: TuiMouseEvent) {
+      events.push(event);
+      return { focus: true };
+    },
+  };
+  view.crop(['a', 'b', 'c', 'd', CURSOR_MARKER], 2, 2);
+  expect(view.handleMouse(mouse('press', 3, 1), control)).toBeUndefined();
+  for (const [type, y] of [
+    ['press', 2],
+    ['drag', 1],
+    ['release', 4],
+  ] as const) {
+    const event = mouse(type, 3, y);
+    expect(view.handleMouse(event, control)).toEqual({ focus: true });
+    expect(events.pop()).toEqual({ ...event, y: y + 1, height: 5 });
+  }
+});
 
 const CURSOR_RESET = '\x1b[0 q';
 

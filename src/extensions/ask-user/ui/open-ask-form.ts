@@ -78,6 +78,7 @@ export const openAskForm: OpenAskForm = async (ctx, form, signal) => {
           set focused(value) {
             dialog.focused = value;
           },
+          handleMouse: event => (finished ? undefined : dialog.handleMouse(event)),
           handleInput(data) {
             if (finished) return;
             const wasArmed = state.dismissArmed;

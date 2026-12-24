@@ -3,7 +3,7 @@ import { MEMBER_NAME_MAX_LENGTH } from '../../../../src/extensions/p2p-council/c
 import { MemberNameLayer } from '../../../../src/extensions/p2p-council/modal/member-name-layer';
 import type { SubmitResult } from '../../../../src/extensions/p2p-council/modal/text-field-layer';
 import { createModalVim, type ModalVim } from '../../../../src/libs/mini-vim';
-import { createFakeVimTui, miniVimTestTheme, withIsolatedVimConfig } from '../../../libs/mini-vim-test-support';
+import { createFakeVimTui, miniVimTestTheme, mouse, withIsolatedVimConfig } from '../../../libs/mini-vim-test-support';
 
 const ENTER = '\r';
 let isolated: ReturnType<typeof withIsolatedVimConfig>;
@@ -152,5 +152,92 @@ describe('MemberNameLayer', () => {
     await Bun.sleep(0);
 
     expect(submitted).toEqual(['ajkgq']);
+  });
+
+  // Rows: heading, blank, input. The input text starts after the two-cell mode prefix.
+  const inputRow = 2;
+  const textStart = 2;
+
+  function click(layer: MemberNameLayer, x: number, y = inputRow, clickCount = 1): void {
+    layer.handleMouse(mouse('press', x, y, clickCount));
+    layer.handleMouse(mouse('release', x, y, clickCount));
+    layer.handleMouse(mouse('click', x, y, clickCount));
+  }
+
+  async function submittedName(act: (layer: MemberNameLayer) => void, height?: number): Promise<string[]> {
+    const submitted: string[] = [];
+    const { layer } = makeLayer('fixer', async name => {
+      submitted.push(name);
+      return { success: true };
+    });
+    layer.render(40, height);
+    act(layer);
+    layer.handleInput(ENTER);
+    await Bun.sleep(0);
+    return submitted;
+  }
+
+  test('places the caret on the clicked character', async () => {
+    const submitted = await submittedName(layer => {
+      click(layer, textStart + 'fixer'.indexOf('x'));
+      layer.handleInput('_');
+    });
+
+    expect(submitted).toEqual(['fi_xer']);
+  });
+
+  test('selects the whole name on triple-click so c replaces it', async () => {
+    const submitted = await submittedName(layer => {
+      for (const clickCount of [1, 2, 3]) click(layer, textStart + 1, inputRow, clickCount);
+      for (const key of 'cteam-a') layer.handleInput(key);
+    });
+
+    expect(submitted).toEqual(['team-a']);
+  });
+
+  test('ignores a press outside the input', async () => {
+    const submitted = await submittedName(layer => {
+      for (const row of [0, inputRow - 1, inputRow + 1]) click(layer, textStart, row);
+      layer.handleInput('_');
+    });
+
+    expect(submitted).toEqual(['fixer_']);
+  });
+
+  test('ignores a click while busy', async () => {
+    const pending = Promise.withResolvers<SubmitResult>();
+    const { layer } = makeLayer('fixer', () => pending.promise);
+    layer.render(40, undefined);
+    layer.handleInput(ENTER);
+    const before = layer.render(40, undefined);
+
+    expect(layer.handleMouse(mouse('press', textStart, inputRow, 1))).toBeUndefined();
+    expect(layer.handleMouse(mouse('drag', textStart + 3, inputRow))).toBeUndefined();
+    expect(layer.render(40, undefined)).toEqual(before);
+
+    pending.resolve({ success: true });
+    await Bun.sleep(0);
+  });
+
+  test('has no hit region when too short to show the input', async () => {
+    const submitted = await submittedName(layer => {
+      expect(layer.handleMouse(mouse('press', textStart, inputRow, 1))).toBeUndefined();
+      layer.handleInput('_');
+    }, inputRow);
+
+    expect(submitted).toEqual(['fixer_']);
+  });
+
+  test('describes Esc as returning to normal mode after a drag selection', () => {
+    const { layer } = makeLayer('fixer');
+    layer.render(40, undefined);
+
+    layer.handleMouse(mouse('press', textStart, inputRow, 1));
+    layer.handleMouse(mouse('drag', textStart + 3, inputRow));
+    layer.handleMouse(mouse('release', textStart + 3, inputRow));
+
+    expect(layer.hints()).toContainEqual(['Esc', 'Normal']);
+    expect(layer.handleEscape()).toBe(true);
+    expect(layer.hints()).toContainEqual(['Esc', 'Back']);
   });
 });
