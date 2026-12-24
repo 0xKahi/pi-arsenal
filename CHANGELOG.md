@@ -1,5 +1,11 @@
 # @0xkahi/pi-arsenal
 
+## 0.10.12
+
+### Patch Changes
+
+- a7421c8: Enable click, drag, double-click, and triple-click in fullscreen `ask_user` and `/p2p-council` mini-vim fields. Dragging now selects text in Vim instead of copying on release. Set `"mouse": false` in pi-vim-keys to restore copy-on-release.
+
 ## 0.10.11
 
 ### Patch Changes
