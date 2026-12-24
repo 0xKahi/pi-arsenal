@@ -44,10 +44,12 @@ export const P2pCouncilVariantsPartialSchema = z.object({
   codex: z.record(z.string(), CodexVariantSchema).optional(),
 });
 
+const FloatLayoutModeSchema = z.enum(['vertical', 'horizontal', 'snap-left', 'snap-right']);
+
 export const P2pCouncilFloatLayoutSchema = z.object({
   width: z.number().gt(0).lte(1).default(0.7),
   height: z.number().gt(0).lte(1).default(0.7),
-  layout: z.enum(['vertical', 'horizontal']).default('vertical'),
+  layout: FloatLayoutModeSchema.default('vertical'),
 });
 
 export type P2pCouncilFloatLayoutConfig = z.infer<typeof P2pCouncilFloatLayoutSchema>;
@@ -55,7 +57,7 @@ export type P2pCouncilFloatLayoutConfig = z.infer<typeof P2pCouncilFloatLayoutSc
 export const P2pCouncilFloatLayoutPartialSchema = z.object({
   width: z.number().gt(0).lte(1).optional(),
   height: z.number().gt(0).lte(1).optional(),
-  layout: z.enum(['vertical', 'horizontal']).optional(),
+  layout: FloatLayoutModeSchema.optional(),
 });
 
 export const P2pCouncilLayoutSchema = z.object({

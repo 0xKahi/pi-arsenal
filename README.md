@@ -62,11 +62,17 @@ Connect local Pi sessions for real-time collaboration. Agents in `rex` or `tmux`
 - `layout` (`"inline"` | `"overlay"`, default `"inline"`) — modal presentation style.
 - `councilLayout.layout` (`"default"` | `"float"`, default `"default"`) — spawned member pane layout, separate from the modal style.
 - `councilLayout.float.width` / `councilLayout.float.height` — fractional window dimensions in `(0, 1]`, each defaulting to `0.7`.
-- `councilLayout.float.layout` (`"vertical"` | `"horizontal"`, default `"vertical"`) — tmux-style split direction: `"vertical"` splits right, `"horizontal"` splits below.
+- `councilLayout.float.layout` (`"vertical"` | `"horizontal"` | `"snap-left"` | `"snap-right"`, default `"vertical"`) — for centered floats, `"vertical"` splits right, `"horizontal"` splits below.
 - `externalHarnesses` (default `[]`) — include `"claude"` for Claude Code, `"gemini"` for Gemini via `agy`, or `"codex"` for interactive Codex. Combine as needed.
 - `variants` — optional named Pi (`provider`, `modelId`, optional `reasoning`), Claude, Gemini, and Codex launch settings. `variants.gemini.<name>.model` takes an optional model ID from `agy models`; each Gemini variant also takes an optional `effort` of `"low"`, `"medium"`, `"high"`, `"xhigh"`, or `"max"`. Variant maps merge by harness and name; a same-name project variant replaces the global entry. For Gemini's **Setup** defaults, the council reads top-level `model` (and `effort` if present) from `~/.gemini/antigravity-cli/settings.json`; the built-in `default` variant adds neither launch flag.
 
-In Rex with `councilLayout.layout: "float"`, the first spawned member opens in a centered floating layer without stealing focus; subsequent members split inside that same layer. On `tmux`, `"float"` falls back to the `"default"` tiled layout.
+In Rex with `councilLayout.layout: "float"` and a vertical or horizontal layout, the first spawned member opens in a centered floating layer without stealing focus; subsequent members split inside that same layer. On `tmux`, all floating modes use the default tiled layout.
+
+To open a Rex side column, set `councilLayout.layout` to `"float"` and `councilLayout.float.layout` to `"snap-left"` or `"snap-right"`. The separate `p2p_council.layout` setting controls the modal.
+
+```json
+{ "p2p_council": { "councilLayout": { "layout": "float", "float": { "layout": "snap-left" } } } }
+```
 
 When a member joins or leaves, the council divides the member area equally along the split direction without resizing the caller. This overwrites manual adjustments between member panes. In tmux, heights can differ by one row.
 

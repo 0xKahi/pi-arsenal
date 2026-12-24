@@ -138,6 +138,24 @@ describe('ConfigLoader', () => {
     });
   });
 
+  it.each(['snap-left', 'snap-right'])('resolves %s globally without dimensions', layout => {
+    writeFileSync(globalPath, JSON.stringify({ p2p_council: { councilLayout: { layout: 'float', float: { layout } } } }));
+    const result = ConfigLoader.load(createCtx(false, tmpDir), createResolver(globalPath, projectPath));
+    expect(result.success).toBe(true);
+    if (result.success) expect(result.config.p2p_council.councilLayout.float.layout).toBe(layout);
+  });
+
+  it.each(['snap-left', 'snap-right'] as const)('only accepts %s from trusted projects and retains global float settings', layout => {
+    const float = { width: 0.8, height: 0.6, layout: 'vertical' } as const;
+    writeFileSync(globalPath, JSON.stringify({ p2p_council: { councilLayout: { layout: 'float', float } } }));
+    writeFileSync(projectPath, JSON.stringify({ p2p_council: { councilLayout: { float: { layout } } } }));
+    for (const trusted of [true, false]) {
+      const result = ConfigLoader.load(createCtx(trusted, tmpDir), createResolver(globalPath, projectPath));
+      expect(result.success).toBe(true);
+      if (result.success) expect(result.config.p2p_council.councilLayout).toEqual({ layout: 'float', float: { ...float, layout: trusted ? layout : 'vertical' } });
+    }
+  });
+
   it('ignores councilLayout overrides from an untrusted project', () => {
     const councilLayout = { layout: 'float', float: { width: 0.8, height: 0.6, layout: 'horizontal' } } as const;
     writeFileSync(globalPath, JSON.stringify({ p2p_council: { councilLayout } }));

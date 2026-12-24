@@ -85,7 +85,7 @@ Runtime validation and the published configuration schema SHALL support optional
 
 ### Requirement: Council pane layout configuration
 
-Runtime validation and the published JSON schema SHALL accept `p2p_council.councilLayout` with optional `layout` (`"default"` or `"float"`, default `"default"`) and optional `float` (`width` in `(0, 1]` default `0.7`, `height` in `(0, 1]` default `0.7`, and `layout` `"vertical"` or `"horizontal"` default `"vertical"`). Global and trusted-project configs SHALL nested-merge `councilLayout` and `councilLayout.float`.
+Runtime validation and the published JSON schema SHALL accept `p2p_council.councilLayout` with optional `layout` (`"default"` or `"float"`, default `"default"`) and optional `float` (`width` in `(0, 1]` default `0.7`, `height` in `(0, 1]` default `0.7`, and `layout` `"vertical"`, `"horizontal"`, `"snap-left"` or `"snap-right"` default `"vertical"`). Global and trusted-project configs SHALL nested-merge `councilLayout` and `councilLayout.float`.
 
 #### Scenario: Partial float configuration uses defaults
 - **WHEN** configuration sets `p2p_council.councilLayout` to `{ "layout": "float" }` without specifying `float`
@@ -96,8 +96,16 @@ Runtime validation and the published JSON schema SHALL accept `p2p_council.counc
 - **THEN** the resolved `councilLayout` is `{ layout: "float", float: { width: 0.5, height: 0.6, layout: "horizontal" } }`
 
 #### Scenario: Invalid councilLayout mode or float dimensions
-- **WHEN** configuration sets `councilLayout.layout` to an unsupported string, `councilLayout.float.layout` to a value other than `"vertical"` or `"horizontal"`, or `width`/`height` to `0`, a negative number, or a number greater than `1`
+- **WHEN** configuration sets `councilLayout.layout` to an unsupported string (including `"snap-left"` or `"snap-right"`), `councilLayout.float.layout` to an unsupported value, or `width`/`height` to `0`, a negative number, or a number greater than `1`
 - **THEN** configuration validation fails with an error identifying the invalid field
+
+#### Scenario: Fixed side presets
+- **WHEN** global or trusted-project configuration sets `councilLayout.layout` to `float` and `councilLayout.float.layout` to `snap-left` or `snap-right` without dimensions
+- **THEN** runtime validation and the published schema accept the selection without requiring dimensions
+
+#### Scenario: Project selects a preset over a centered float
+- **WHEN** a trusted project sets only `councilLayout.float.layout` to `snap-right` over a global centered float with width 0.8, height 0.6 and vertical splits
+- **THEN** the preset replaces the vertical direction and retains the global dimensions without using them for placement or splits
 
 ### Requirement: Codex variant configuration
 The system SHALL accept named `variants.codex` entries with optional nonblank model ID and optional effort from `none`, `minimal`, `low`, `medium`, `high`, or `xhigh`. Trusted project entries SHALL replace same-name global Codex entries without changing other names. Defining variants SHALL NOT enable Codex.
