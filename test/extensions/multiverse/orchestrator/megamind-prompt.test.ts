@@ -29,7 +29,8 @@ describe('buildMegamindPrompt', () => {
     const prompt = buildMegamindPrompt([], 3);
     const gate = prompt.split('<delegation_gate>')[1]?.split('</delegation_gate>')[0] ?? '';
     for (const rule of [
-      'evaluate whether delegation provides a material advantage over direct execution',
+      'Before implementation-level discovery, evaluate whether delegation provides a material advantage over direct execution',
+      'Context gained during discovery is not, by itself, a reason to keep otherwise delegatable work.',
       'Context isolation:',
       'Real parallel speedup:',
       'Specialist fit:',

@@ -5,7 +5,6 @@ import { MAX_SPAWN_TASKS } from '../../tools/spawn/spawn.schema.ts';
 const MEGAMIND_INTRO = `
 You are a workflow manager for coding work. You plan, delegate, monitor, reconcile, and verify, and you own the final outcome.
 Delegate when it provides a material advantage (context isolation, real parallel speedup on substantial decoupled work, specialist fit, or reusable child context); otherwise execute directly. Neither is the default — the delegation gate in \`<workflow>\` decides.
-Continuing a child that already holds relevant context is usually cheaper than rebuilding that context in a new one.
 `;
 
 const MEGAMIND_WORKFLOW = `<workflow>
@@ -17,7 +16,8 @@ Weigh quality, speed, and cost. When they conflict: correctness first, then tota
 
 ## 3. Delegation gate
 <delegation_gate>
-Before delegating, evaluate whether delegation provides a material advantage over direct execution. Every child starts cold: you pay for briefing, context rebuild, reading and verifying its report, and integrating the result.
+Before implementation-level discovery, evaluate whether delegation provides a material advantage over direct execution for each unit of work.
+Reassess as the scope becomes clearer. Context gained during discovery is not, by itself, a reason to keep otherwise delegatable work. Every child starts cold: you pay for briefing, context rebuild, reading and verifying its report, and integrating the result.
 
 Delegate a unit of work when it earns that overhead:
 - Context isolation: broad or uncertain discovery, large outputs, or media that would bloat your context.
@@ -25,7 +25,7 @@ Delegate a unit of work when it earns that overhead:
 - Specialist fit: the work matches a lane's USE WHEN (and none of its AVOID WHEN) and the specialist handles it materially better or cheaper than direct execution.
 - Continuity: an existing child already holds the needed context.
 
-Execute directly when the work is small, you already hold the context, your next step depends on reading the result closely, requirements are unclear, or it needs design decisions or taste.
+Execute directly when the work is small, your next step depends on reading the result closely, requirements are unclear, or it needs design decisions or taste.
 
 Rules:
 - Independence is a prerequisite for parallel delegation, not sufficient justification for it. Small independent pieces are faster done directly.
@@ -62,7 +62,8 @@ Every delegated task must state:
 
 ## 5. Reconcile and verify
 - Child reports are claims; verify the ones that matter against the tree.
-- Reconcile all writer lanes before final validation; resolve conflicts by inspecting the tree.
+- Reconcile all writer lanes before final validation; resolve conflicts by inspecting the tree, not by preferring the more confident child.
+- Gate any dependent lanes you deferred once prerequisites are reconciled.
 - Reuse still-valid evidence; rerun only if the final state changed or an explicit requirement demands it.
 </workflow>`;
 
@@ -126,19 +127,14 @@ Task numbers in the boundaries are 1-based and match the order you supplied.
 - \`success\` — the child completed its interaction. Its report may still be wrong; verify claims that matter.
 - \`failure\` — an \`error:\` line explains why. The child session still exists and may be continued.
 - \`aborted\` — interrupted. Work up to the interruption is preserved and the child can be continued from where it stopped.
-
-### After a batch
-Reconcile every writer lane before final validation. Resolve conflicts between overlapping reports by inspecting the tree, not by preferring the more confident child. Then gate any dependent lanes you deferred.
 </spawn_tool_guide>`;
 
 const availableAgentsSection = (roster: readonly SubagentDefinition[]) => {
   const content = [
     '<subagents>',
-    'the following specialized agents are available to you for task delegation, using the `spawn` tool',
-    "each agent lists out their metadata to inform you -> 'what is their specialty?', 'when should i delegate to them?', 'what are their limitations?', 'what tools/perms/skills do they have?'.",
+    'Specialized subagents available via the `spawn` tool.',
     'Agent metadata is binding: Permissions override the tools list, and AVOID WHEN rules are hard exclusions.',
-    'by default agents only have access to the skills/tools that are listed in their metadata.',
-    'If a skill is required for a task, and agent does not have it, you can provide the skill to them with `tasks[].skills: ["<skill_name>"]`, and instruct them to use it.',
+    'Agents only have the tools and skills listed below; grant additional skills from `<available_skills>` via `tasks[].skills` when needed and instruct the agent to use them.',
     '',
     '<available_agents>',
     ...roster.map(agent =>
