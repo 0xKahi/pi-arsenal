@@ -13,6 +13,13 @@ const definition = (name: string): SubagentDefinition => ({
 });
 
 describe('buildMegamindPrompt', () => {
+  it('instructs direct work instead of advertising an empty roster', () => {
+    const prompt = buildMegamindPrompt([], 3);
+    expect(prompt).toContain('<subagents>\nNo subagents are available. Execute tasks directly and do not call `spawn`.\n</subagents>');
+    expect(prompt).not.toContain('<name>');
+    expect(buildMegamindPrompt([definition('fixer')], 3)).not.toContain('No subagents are available');
+  });
+
   it('assembles approved sections around arbitrary roster names and their metadata', () => {
     const prompt = buildMegamindPrompt([definition('researcher'), definition('reviewer')], 3);
     expect(prompt).toStartWith('\nYou are a workflow manager for coding work.');

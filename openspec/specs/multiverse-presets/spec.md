@@ -69,7 +69,7 @@ A parent session's effective preset selection SHALL be recorded in the session a
 - **THEN** subsequent model resolution and the preset picker use the built-in default, and the session is not rewritten by that fallback
 
 ### Requirement: Preset picker
-The Presets tab SHALL list a built-in `[default]` option first, then every configured preset, mark exactly the effective active selection with `(active)`, and initially focus it. Each preset SHALL list available agents one per line as `<agent>: <modelId> <thinking meter> <level> (<provider>)` after inheritance, for example `explorer: model ▮▮▮▮▯▯ high (provider)`. Previews SHALL show unresolved parent inheritance instead of inventing values and SHALL NOT claim authentication or availability.
+The Presets tab SHALL list a built-in `[default]` option first, then every configured preset, mark exactly the effective active selection with `(active)`, and initially focus it. Each preset SHALL list the agents enabled in `subagents` one per line as `<agent>: <modelId> <thinking meter> <level> (<provider>)` after inheritance, for example `explorer: model ▮▮▮▮▯▯ high (provider)`. An agent that preset disables SHALL instead be shown as `<agent>: disabled`. Previews SHALL show unresolved parent inheritance instead of inventing values and SHALL NOT claim authentication or availability.
 
 #### Scenario: Sparse preset preview
 - **WHEN** smart overrides only explorer and fixer retains its baseline settings
@@ -103,8 +103,16 @@ The Presets tab SHALL list a built-in `[default]` option first, then every confi
 - **WHEN** the preset list exceeds the modal height or the terminal is resized or the theme changes
 - **THEN** only the visible rows are laid out, and cached preview lines follow the new width and theme
 
+#### Scenario: Preset-disabled agent row
+- **WHEN** a preset disables visualizer, which `subagents` enables
+- **THEN** that preset shows `visualizer: disabled` without model, meter, or provider, while other options show visualizer's effective model configuration
+
+#### Scenario: Agent disabled in subagent settings
+- **WHEN** `subagents` disables an agent
+- **THEN** no option shows a row for it, whatever any preset sets
+
 ### Requirement: Preset switching interaction
-Parent sessions SHALL allow preset selection through the modal's existing Vim navigation and confirmation. Successful confirmation SHALL activate and record the focused preset and close the modal without changing persona or agent availability; a named preset's parent model action applies on confirmation. Cancel SHALL leave selection unchanged. Child sessions SHALL show selection as disabled with no effect. Long lists SHALL remain navigable within the terminal.
+Parent sessions SHALL allow preset selection through the modal's existing Vim navigation and confirmation. Successful confirmation SHALL activate and record the focused preset and close the modal without changing persona; agent availability SHALL follow the newly active preset; a named preset's parent model action applies on confirmation. Cancel SHALL leave selection unchanged. Child sessions SHALL show selection as disabled with no effect. Long lists SHALL remain navigable within the terminal.
 
 #### Scenario: Parent selects a named preset
 - **WHEN** a parent focuses smart and confirms
@@ -125,6 +133,10 @@ Parent sessions SHALL allow preset selection through the modal's existing Vim na
 #### Scenario: Long picker
 - **WHEN** presets and agent rows exceed the terminal viewport
 - **THEN** users can navigate all preset choices, inspect their agent rows, and confirm the focused preset without overflowing the modal bounds
+
+#### Scenario: Switch to a preset that disables every agent
+- **WHEN** a Megamind parent confirms a preset that disables every available agent
+- **THEN** the switch succeeds and Megamind remains the active persona
 
 ### Requirement: Parent model action
 A named preset's supplied `megamind` fields SHALL be applied to the current host session as a parent model action, independently of persona, on confirmation and once per fresh parent (CLI or configured preset). Missing provider and model ID SHALL use their current parent values. Omitted reasoning SHALL retain the current level subject to host model limits. Explicit `--model` SHALL suppress only the automatic action, including reasoning.
@@ -290,3 +302,37 @@ While Multiverse is enabled, the system SHALL register a `pi.vimKeys.event:pi-ar
 #### Scenario: Session change updates cycling target
 - **WHEN** a user switches to another parent session in the same process and emits `pi.vimKeys.event:pi-arsenal.multiverse.cycle_preset`
 - **THEN** cycling reads and updates the new session's configuration, selection, and status rather than the previous session's
+
+### Requirement: Preset subagent availability
+In a parent session, a registered agent SHALL be available only when its `subagents` settings enable it and the effective preset does not disable it. `enabled: false` SHALL disable the named agent except for the reserved `megamind` key, where `enabled` SHALL be ignored. An omitted `enabled` or `enabled: true` SHALL leave the `subagents` result unchanged. The built-in default SHALL disable nothing.
+
+#### Scenario: Preset turns off an agent
+- **WHEN** visualizer is enabled in `subagents` and the active preset sets `enabled: false` for it
+- **THEN** it is absent from Megamind's roster and a create task targeting it is rejected before dispatch
+
+#### Scenario: Preset cannot enable an agent
+- **WHEN** reviewer is disabled in `subagents` and the active preset sets `enabled: true` for it
+- **THEN** reviewer remains unavailable
+
+#### Scenario: Continue a child of a disabled agent
+- **WHEN** a continue task names a child whose agent the active preset disables
+- **THEN** that task fails with an error identifying the agent as disabled, and the child session is preserved
+
+#### Scenario: Switching away restores the agent
+- **WHEN** the user switches from a preset that disables visualizer to one that does not
+- **THEN** the next Megamind turn lists visualizer, and later spawn calls can create or continue its children
+
+#### Scenario: Selected preset removed
+- **WHEN** the selected preset is no longer configured and selection falls back to the built-in default
+- **THEN** agents it disabled are available again according to `subagents`
+
+### Requirement: Preset availability does not reach child sessions
+Child sessions SHALL determine whether their own agent is available from `subagents` settings alone, ignoring every preset, including `defaultPreset`.
+
+#### Scenario: Default preset disables the child's agent
+- **WHEN** `defaultPreset` disables fixer and a parent using a different preset spawns a fixer child
+- **THEN** the child activates with fixer's prompt and declared tools
+
+#### Scenario: Directly reopened child
+- **WHEN** a user directly opens a persisted visualizer child and a configured preset disables visualizer
+- **THEN** the child activates normally because `subagents` still enables visualizer

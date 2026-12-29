@@ -9,6 +9,10 @@ const PresetModelConfigSchema = SubagentModelConfigSchema.extend({
   reasoning: ModelConfigSchema.shape.reasoning
     .optional()
     .describe('Optional requested reasoning override; omitted values inherit from the subagent model or parent session.'),
+  enabled: z
+    .boolean()
+    .optional()
+    .describe('Set to false to disable a subagent in this preset. Ignored for `megamind`. Cannot enable agents disabled in `subagents`.'),
 }).strict();
 
 // Zod skips `__proto__` keys while parsing records, so such a preset or agent name is

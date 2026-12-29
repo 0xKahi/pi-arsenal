@@ -23,7 +23,8 @@ Multiverse adds durable parent-owned subagents, initially shipping `explorer`, `
         "fixer": { "reasoning": "high" }
       },
       "cheap": {
-        "explorer": { "modelId": "claude-haiku-4-5" }
+        "explorer": { "modelId": "claude-haiku-4-5" },
+        "visualizer": { "enabled": false }
       }
     }
   }
@@ -35,7 +36,7 @@ Multiverse adds durable parent-owned subagents, initially shipping `explorer`, `
 - `maxConcurrency`: one batch-wide pool, `1..10`, default `5`.
 - `subagents`: settings keyed by registered agent name; names without settings default to enabled with parent-model fallback. Configuration alone does not register an agent.
 - `defaultPreset`: optional name of the preset a fresh parent session starts on. When it names a preset with a `megamind` entry, that parent action is also applied once on a fresh session. A name that matches no preset is not an error; the session simply starts on the built-in default. Once a session records its selection, `defaultPreset` no longer overrides it.
-- `presets`: optional map of preset name -> agent name -> partial model settings (`provider`, `modelId`, `reasoning`). Every field is optional, empty presets and empty agent entries are valid, and presets never register or enable an agent.
+- `presets`: optional map of preset name -> agent name -> partial settings (`provider`, `modelId`, `reasoning`, and `enabled`). Every field is optional, empty presets and empty agent entries are valid, and presets never register or enable an agent.
 - Nested global and trusted-project settings merge by name; invalid Multiverse settings disable only that feature.
 
 ## User-defined agents
@@ -113,7 +114,9 @@ Definitions load once per activation. Editing or adding a file takes effect only
 
 ## Model presets
 
-A preset is a named model lineup for the subagents. It is a convenience layer over `subagents.<agent>.model`, not a replacement for it.
+A preset can change subagent models and turn agents off. In the example above, `cheap` disables `visualizer`. Only `enabled: false` removes an agent. A trusted project can set `enabled: true` to undo a global preset's `false` for the same agent; a model-only patch preserves it. Neither a preset nor the built-in default can enable an agent disabled in `subagents`.
+
+The reserved `megamind` entry ignores `enabled` and applies only model fields. To disable a subagent named `megamind`, use `subagents.megamind.enabled`.
 
 ### Field-level inheritance
 
@@ -123,7 +126,7 @@ Each field resolves independently:
 selected preset field  ->  subagents.<agent>.model field  ->  current parent session value
 ```
 
-In the example above, `smart` gives `fixer` only `"reasoning": "high"`. The fixer keeps whatever `provider` and `modelId` its subagent settings define, and if those are absent too, it inherits the parent session's model. An agent omitted from a preset (`visualizer`, in both presets above) behaves exactly as it does with no preset selected. The built-in default contributes no child overrides at all, so switching back to it restores plain subagent behavior for children; it does not restore a previous parent model or reasoning (see below). Selecting a preset never rewrites configuration.
+In the example above, `smart` gives `fixer` only `"reasoning": "high"`. The fixer keeps whatever `provider` and `modelId` its subagent settings define, and if those are absent too, it inherits the parent session's model. An agent omitted from a preset (`visualizer` in `smart`) behaves exactly as it does with no preset selected. The built-in default contributes no child overrides at all, so switching back to it restores plain subagent behavior for children; it does not restore a previous parent model or reasoning (see below). Selecting a preset never rewrites configuration.
 
 ### Parent action (`megamind`)
 
@@ -182,9 +185,13 @@ The effective selection is recorded in the parent session and restored on reopen
 - If the selected preset is removed from configuration, resolution and the picker fall back to the built-in default without rewriting the record.
 - Selection never writes config files. Child sessions neither read nor write records.
 
+If a preset turns off every available agent, Megamind remains selectable and `spawn` stays active. The prompt tells Megamind to work directly without calling `spawn`. If no valid agent is enabled in `subagents` to begin with, Multiverse warns you, falls back to Default and leaves `spawn` inactive.
+
 ### When a switch takes effect
 
-Each `spawn` call captures the active preset and the composed per-agent settings once, before dispatch:
+The next Megamind turn lists only agents available under the new preset. Each `spawn` call captures the active preset, available agents and composed per-agent settings once, before dispatch:
+
+- A create targeting an unavailable agent rejects the whole call before dispatch. Continuing a disabled agent's child fails only that task and preserves the child and its checkpoint. Switch back to continue it. Directly opened children ignore presets, including `defaultPreset`, and use their own `subagents` settings.
 
 - **Create and continue alike** use the capture of the call that dispatched them, so a continued child keeps its conversation checkpoint but runs the new interaction under the currently selected preset.
 - **Already-dispatched batches are unaffected** by a later switch, including tasks still queued behind `maxConcurrency`. A switch applies from the next `spawn` call onward.
@@ -232,7 +239,7 @@ Continuation resolves the latest valid child reference from branch-scoped parent
 
 While enabled, a child prompt fully replaces the host prompt, appended files, CLI prompt additions, and Megamind content. At `session_start`, the registered subset of the definition's tools becomes active; undeclared tools are removed. Unknown tools produce a file-specific warning without disabling the agent. Duplicate tools and skills are silently deduplicated. Malformed YAML, missing required fields (`name`, `tools`, `skills`, `metadata`), and empty prompts still fail parsing.
 
-Availability is resolved at session start after arsenal config initialization. `before_agent_start` applies the registered child prompt or builds/appends Megamind's prompt from the in-memory roster and current config. On parent turns, it also captures the loaded skills for `spawn`; it does not reload files or mutate tools. Megamind roster entries contain names and authored metadata, not generated tool lists or child prompt bodies.
+Base availability is resolved at session start after arsenal config initialization. `before_agent_start` applies the registered child prompt or builds/appends Megamind's prompt from the in-memory roster and current config. On parent turns, it also captures the loaded skills for `spawn`; it does not reload files or mutate tools. Megamind roster entries contain names and authored metadata, not generated tool lists or child prompt bodies.
 
 A preset system prompt (see [Preset system prompts](#preset-system-prompts)) is distinct from the Megamind persona: it is additive, and only applies when the persona is Megamind, a named preset is selected and its file is enabled. It is added once as its declared custom section and recomputed each run, so it changes or disappears when the preset or persona changes. It never replaces the built-in `orchestrator_role` or other sections. A target naming a Pi core section, `orchestrator_role`, or a section supplied by another extension is left unchanged and the preset prompt is skipped with one warning. Default parents, children and disabled Multiverse never receive it.
 
@@ -248,19 +255,23 @@ When Multiverse is enabled, `/multiverse` and its Pi Vim key event open the same
 
 The **Switch Agents** tab selects Default or Megamind and starts on the currently active persona. A successful selection is persisted in an `arsenal-parent-agent` entry, updates the displayed agent name, and applies the matching prompt/tool policy to the next turn. In a child session both choices are visibly disabled. The **Child Sessions** tab browses recorded child transcripts.
 
-The **Presets** tab lists the built-in `[default]` first, then every configured preset, grouped with one preview row per available registered agent:
+Press `Ctrl+l` to open **Debug → System Prompt** and `Ctrl+h` to return. Debug lists Megamind and the agents available under the active preset. The Megamind preview uses that same roster.
+
+The **Presets** tab lists the built-in `[default]` first, then every configured preset, with one row per registered agent enabled in `subagents`. Each preset shows the agents it turns off as `<agent>: disabled`, without model details:
 
 ```
   [default]
     explorer: claude-sonnet-4-5 ▮▮▯▯▯▯ low (anthropic)
     fixer: inherits parent model ▯▯▯▯▯▯ off (inherits parent provider)
+    visualizer: inherits parent model ▯▯▯▯▯▯ off (inherits parent provider)
 
-> [smart] (active)
-    explorer: claude-sonnet-4-5 ▮▮▮▮▯▯ high (anthropic)
-    fixer: inherits parent model ▮▮▮▮▯▯ high (inherits parent provider)
+> [cheap] (active)
+    explorer: claude-haiku-4-5 ▮▮▯▯▯▯ low (anthropic)
+    fixer: inherits parent model ▯▯▯▯▯▯ off (inherits parent provider)
+    visualizer: disabled
 ```
 
-Each line reads `<agent>: <modelId> <thinking meter> <level> (<provider>)` after inheritance; an unresolved part is replaced by `inherits parent model`, `inherits parent reasoning`, or `(inherits parent provider)` instead of an invented value. It uses the shared [thinking meter](#usage-meters). The meter has six segments (`off` fills none, `minimal` through `max` fill one to six) and the level is the *requested* one. Preview rendering is limited to the visible rows and cached per width and theme, so long preset lists stay responsive on resize and theme change.
+Each enabled agent’s line reads `<agent>: <modelId> <thinking meter> <level> (<provider>)` after inheritance; an unresolved part is replaced by `inherits parent model`, `inherits parent reasoning`, or `(inherits parent provider)` instead of an invented value. It uses the shared [thinking meter](#usage-meters). The meter has six segments (`off` fills none, `minimal` through `max` fill one to six) and the level is the *requested* one. Preview rendering is limited to the visible rows and cached per width and theme, so long preset lists stay responsive on resize and theme change.
 
 The effective selection is marked `(active)` and focused when the tab opens. A preset with parent fields adds one separately labeled line directly under its heading, before the agent rows:
 
@@ -273,9 +284,9 @@ The effective selection is marked `(active)` and focused when the tab opens. A p
 
 Read the `Parent (on confirm, requested)` line as the model and reasoning that pressing `Enter` would request for the parent; it names only the fields the preset supplies (a missing provider or model ID shows the current parent value). It is a request, not a claim that the model exists or is authorized, and highlighting or scrolling past it changes nothing. The agent rows are children and keep their own labels, so a child named `megamind` is a separate row from the parent line. Children that inherit a field show the value they would get after the proposed parent switch rather than the old parent value; only without a parent action do they show the current parent's values.
 
-Rows show the values after field inheritance; unresolved fields say `inherits parent …` rather than inventing a value, a meter fill, or a provider. Only available registered agents appear — a preset naming a disabled or unregistered agent adds no row and no spawn target — and an empty roster shows `No available agents.` instead of fabricated entries. A configured preset literally named `default` stays selectable and is distinguished as `[default] (configured)` from the built-in `[default] (built-in)`.
+Rows show the values after field inheritance; unresolved fields say `inherits parent …` rather than inventing a value, a meter fill, or a provider. Only registered agents enabled in `subagents` appear — naming other agents adds no row and no spawn target — and an empty roster shows `No available agents.` instead of fabricated entries. A configured preset literally named `default` stays selectable and is distinguished as `[default] (configured)` from the built-in `[default] (built-in)`.
 
-Controls follow the rest of the modal: `Tab`/`Shift+Tab` cycle tabs, `j`/`k` (and page/first/last motions) move between presets, `Enter` activates the focused preset and closes the modal, `Esc` cancels and leaves the selection unchanged. When a preset's agent rows exceed the viewport, scrolling reaches every row. Preset switching is disabled in child sessions, where confirmation has no effect: the tab controls what the parent dispatches, not the current child's own model. Switching a preset changes no persona or agent availability, and changes the parent model or reasoning only through its `megamind` parent action, which runs on confirmation or once at fresh-session initialization.
+Controls follow the rest of the modal: `Tab`/`Shift+Tab` cycle tabs, `j`/`k` (and page/first/last motions) move between presets, `Enter` activates the focused preset and closes the modal, `Esc` cancels and leaves the selection unchanged. When a preset's agent rows exceed the viewport, scrolling reaches every row. Preset switching is disabled in child sessions, where confirmation has no effect: the tab controls what the parent dispatches, not the current child's own model. Switching a preset can change agent availability but not the persona. It changes the parent model or reasoning only through its `megamind` parent action, which runs on confirmation or once at fresh-session initialization.
 
 If the requested parent model cannot be found in the model registry, the host refuses it, or authorization is missing, the user gets an error notification (`parent model … was not found` or `could not switch parent … missing authorization or refused`), and the picker closes with no partial change: the parent keeps its prior model and reasoning, reasoning is not applied, and the previously active lineup stays selected and no selection is recorded. (At fresh-session startup the failure is notified too, but the initial lineup is kept and recorded.) This failure handling applies only to the parent action; child runs keep the fallback described above.
 
@@ -486,4 +497,4 @@ Limitations: the fake workload is small, so millisecond timings are noisy; compa
 - Parent crashes may leave an interaction without a reference; it is preserved but not imported.
 - Child Sessions is a read-only snapshot taken on first tab activation; attaching to children and live refresh are not supported.
 
-The approved Megamind content and builder live together in `src/extensions/multiverse/orchestrator/orchestrator-prompts/megamind.ts`. Megamind eligibility depends on enabled Multiverse and an available registered roster, not an introduction placeholder. Spawn execution reads the current model, thinking level, config, and active parent branch while reusing registry lookups.
+The approved Megamind content and builder live together in `src/extensions/multiverse/orchestrator/orchestrator-prompts/megamind.ts`. Megamind eligibility depends on enabled Multiverse and the base roster, before preset filtering. Spawn execution reads the current model, thinking level, config, and active parent branch while reusing registry lookups.

@@ -7,8 +7,9 @@ import type { ExtensionAPI, ExtensionContext, SessionEntry } from '@earendil-wor
 import type { ConfigProvider } from '../../../src/config/config-loader.ts';
 import * as promptResolver from '../../../src/extensions/multiverse/debug/prompt-resolver.ts';
 import { PI_VIM_CYCLE_PRESET_KEY_EVENT_ID, PI_VIM_KEY_EVENT_ID } from '../../../src/extensions/multiverse/constants.ts';
+import * as modal from '../../../src/extensions/multiverse/modal/open-multiverse-modal.ts';
 import { registerMultiverse } from '../../../src/extensions/multiverse/multiverse.extension.ts';
-import type { SpawnOrchestratorDependencies } from '../../../src/extensions/multiverse/orchestrator/spawn-orchestrator.ts';
+import { runSpawn, type SpawnOrchestratorDependencies } from '../../../src/extensions/multiverse/orchestrator/spawn-orchestrator.ts';
 import { SpawnProgress } from '../../../src/extensions/multiverse/tools/spawn/spawn-progress.ts';
 import { MultiverseConfigSchema } from '../../../src/schemas/multiverse.config.schema.ts';
 import { childInteraction } from './interaction-fixture.ts';
@@ -32,7 +33,7 @@ const identity = (agent = 'researcher', version = 1): SessionEntry => ({
 /** Persisted spawn details are JSON; serialize the typed fixture so the entry carries a genuinely JSON-compatible value. */
 const persistedJson = (value: unknown): JsonValue => JSON.parse(JSON.stringify(value));
 
-const reference = (): SessionEntry => ({
+const reference = (interaction = childInteraction({ agent: 'researcher' })): SessionEntry => ({
   type: 'message',
   id: 'result',
   parentId: null,
@@ -44,7 +45,7 @@ const reference = (): SessionEntry => ({
     content: [],
     isError: false,
     timestamp: 0,
-    details: persistedJson({ version: 1, kind: 'spawn', interactions: [childInteraction({ agent: 'researcher' })] }),
+    details: persistedJson({ version: 1, kind: 'spawn', interactions: [interaction] }),
   },
 });
 
@@ -230,6 +231,14 @@ describe('Multiverse activation lifecycle', () => {
       start,
       turn,
       spawn,
+      resume: () =>
+        tool.execute(
+          'call',
+          { context: 'shared', tasks: [{ action: 'continue', childSessionId: 'child-1', task: 'resume' }] } as never,
+          undefined,
+          undefined,
+          ctx,
+        ),
       command: () => command,
       hasHandler: (name: string) => handlers.has(name),
       vimHandlers,
@@ -306,6 +315,7 @@ describe('Multiverse activation lifecycle', () => {
     unavailable.start();
     expect(unavailable.activation.parentAgentState.getActive()).toBe('default');
     expect(unavailable.active()).not.toContain('spawn');
+    expect(unavailable.notifications.join(' ')).toContain('No enabled valid Multiverse subagent is available; using Default.');
   });
 
   it('uses the registered child prompt and tool subset without per-turn mutation', () => {
@@ -448,6 +458,145 @@ describe('Multiverse activation lifecycle', () => {
     const defaultTurn = runtime.turn({ orchestrator_role: 'STALE' });
     expect(defaultTurn.result).toBeUndefined();
     expect(defaultTurn.sections.orchestrator_role).toBeUndefined();
+  });
+
+  const soloConfig = (defaultPreset?: string) =>
+    MultiverseConfigSchema.parse({
+      enabled: true,
+      defaultAgent: 'megamind',
+      defaultPreset,
+      maxConcurrency: 1,
+      presets: { solo: { researcher: { enabled: false } } },
+    });
+
+  it.each(['switch', 'defaultPreset'])('keeps Megamind and spawn active when %s empties the roster', async mode => {
+    const runtime = setup();
+    runtime.setConfig(soloConfig(mode === 'switch' ? undefined : 'solo'));
+    await runtime.start('startup');
+    if (mode === 'switch') {
+      runtime.setModalResult({ action: 'select-preset', selection: { kind: 'named', name: 'solo' } });
+      await runtime.command()?.handler('', runtime.ctx);
+    }
+    expect(runtime.activation.parentAgentState.getActive()).toBe('megamind');
+    expect(runtime.active()).toContain('spawn');
+    expect(runtime.turn().contribution).toContain('No subagents are available');
+    expect(runtime.notifications.join(' ')).not.toContain('using Default');
+    await expect(runtime.spawn()).rejects.toThrow('unavailable agent "researcher"');
+  });
+
+  it('filters Debug and its last-turn preview but keeps Megamind selectable and all preset rows', async () => {
+    const runtime = setup();
+    runtime.setConfig(soloConfig());
+    await runtime.start();
+    const previous = runtime.turn().contribution;
+    runtime.ctx.getSystemPrompt = () => `HOST\n<orchestrator_role>\n${previous}\n</orchestrator_role>`;
+    runtime.setModalResult({ action: 'select-preset', selection: { kind: 'named', name: 'solo' } });
+    await runtime.command()?.handler('', runtime.ctx);
+    const spy = spyOn(modal, 'openMultiverseModal');
+    try {
+      runtime.setModalResult({ action: 'close' });
+      await runtime.command()?.handler('', runtime.ctx);
+      const state = spy.mock.calls[0]?.[1];
+      expect(state?.megamindAvailable).toBe(true);
+      expect(state?.debug?.agents).toEqual(['Megamind']);
+      const preview = await state?.debug?.resolvePrompt('Megamind');
+      expect(preview).toContain('No subagents are available');
+      expect(preview).not.toContain('<name>researcher</name>');
+      expect(state?.presets?.options.map(option => option.agents[0]?.disabled)).toEqual([false, true]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('does not rewrite a new session’s host prompt based on the previous session’s turn', async () => {
+    const runtime = setup();
+    await runtime.start();
+    const host = `HOST\n<orchestrator_role>\n${runtime.turn().contribution}\n</orchestrator_role>`;
+    runtime.entries.length = 0;
+    runtime.setConfig(soloConfig('solo'));
+    await runtime.start('new');
+    runtime.ctx.getSystemPrompt = () => host;
+    const spy = spyOn(modal, 'openMultiverseModal');
+    try {
+      await runtime.command()?.handler('', runtime.ctx);
+      expect(await spy.mock.calls[0]?.[1].debug?.resolvePrompt('Megamind')).toBe(host);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('ignores defaultPreset availability when opening a child', async () => {
+    const runtime = setup([identity()]);
+    runtime.setConfig(soloConfig('solo'));
+    await runtime.start();
+    expect(runtime.turn().options.customPrompt).toBe('original child prompt');
+    expect(runtime.active()).toEqual(['read']);
+  });
+
+  it('keeps queued work eligible but blocks later creates and continuations until switching back', async () => {
+    const runtime = setup();
+    runtime.setConfig(soloConfig());
+    runtime.setBranch([reference()]);
+    await runtime.start();
+    await runtime.spawn();
+    const captured = runtime.executions[0]!;
+    let created = 0;
+    const task = { action: 'create' as const, agent: 'researcher', task: 'work' };
+    const batch = await runSpawn(
+      { context: 'shared', tasks: [task, task] },
+      {
+        ...captured,
+        registry: { find: () => captured.model, getApiKeyAndHeaders: async () => ({ ok: true }) },
+        repository: {
+          create: () => ({ sessionId: String(++created), sessionFile: 'child.jsonl', sessionManager: { getEntry: () => ({}) } }),
+        } as unknown as SpawnOrchestratorDependencies['repository'],
+        runtime: {
+          run: async () => {
+            if (created === 1) {
+              runtime.setModalResult({ action: 'select-preset', selection: { kind: 'named', name: 'solo' } });
+              await runtime.command()?.handler('', runtime.ctx);
+            }
+            return { ...childInteraction(), text: 'done' };
+          },
+        } as unknown as SpawnOrchestratorDependencies['runtime'],
+      },
+    );
+    expect(batch.interactions.map(item => item.status)).toEqual(['success', 'success']);
+    await expect(runtime.spawn()).rejects.toThrow('unavailable agent "researcher"');
+    expect(runtime.executions).toHaveLength(1);
+
+    await runtime.resume();
+    const input = { context: 'shared', tasks: [{ action: 'continue' as const, childSessionId: 'child-1', task: 'resume' }] };
+    const failed = await runSpawn(input, runtime.executions[1]!);
+    expect(failed.interactions[0]).toMatchObject({ status: 'failure', error: 'Subagent "researcher" is disabled.', childSessionFile: '' });
+    runtime.setBranch([reference(), reference(failed.interactions[0])]);
+    runtime.setModalResult({ action: 'select-preset', selection: { kind: 'baseline' } });
+    await runtime.command()?.handler('', runtime.ctx);
+    await runtime.spawn();
+    expect(runtime.executions[2]?.getSubAgent('researcher')?.enabled).toBe(true);
+    expect(runtime.executions[2]?.resolveContinuation('child-1')?.checkpointAfter).toBe('leaf');
+  });
+
+  it('updates the next Megamind roster without enabling agents disabled in subagents', async () => {
+    writeFileSync(path.join(directory, 'helper.md'), userSource('helper', 'help'));
+    writeFileSync(path.join(directory, 'hidden.md'), userSource('hidden', 'hidden'));
+    const runtime = setup();
+    runtime.setConfig(
+      MultiverseConfigSchema.parse({
+        enabled: true,
+        defaultAgent: 'megamind',
+        subagents: { hidden: { enabled: false } },
+        presets: { limited: { researcher: { enabled: false }, hidden: { enabled: true } } },
+      }),
+    );
+    await runtime.start();
+    expect(rosterNames(runtime.turn().contribution).sort()).toEqual(['helper', 'researcher']);
+    runtime.setModalResult({ action: 'select-preset', selection: { kind: 'named', name: 'limited' } });
+    await runtime.command()?.handler('', runtime.ctx);
+    expect(rosterNames(runtime.turn().contribution)).toEqual(['helper']);
+    runtime.setModalResult({ action: 'select-preset', selection: { kind: 'baseline' } });
+    await runtime.command()?.handler('', runtime.ctx);
+    expect(rosterNames(runtime.turn().contribution).sort()).toEqual(['helper', 'researcher']);
   });
 
   it('selects presets independently of persona, snapshots them per spawn call, and restores the record on session start', async () => {
