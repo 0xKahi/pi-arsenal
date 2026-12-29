@@ -92,7 +92,7 @@ describe('p2p_chat execution', () => {
     expect(state).not.toHaveBeenCalled();
     const tool = registerTool.mock.calls[0]![0];
     expect(tool.name).toBe('p2p_chat');
-    expect(tool.exposure).toBeUndefined();
+    expect(tool.exposure).toBe('hidden');
     expect(tool.parameters.properties.requests).toHaveProperty('minItems', 1);
     expect(tool.parameters.properties.requests.items).toHaveProperty('required', ['to', 'message', 'wait']);
     expect(tool.promptSnippet).not.toContain('\n');

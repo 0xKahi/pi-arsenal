@@ -4,7 +4,7 @@ import { type Component, Container, truncateToWidth } from '@earendil-works/pi-t
 import { Type } from 'typebox';
 import { treeConnector, treeContinuation } from '../../../libs/tui-glyphs.ts';
 import type { P2pCouncilConfig } from '../../../schemas/p2p-council.config.schema.ts';
-import { P2P_LS_TOOL_NAME } from '../constants.ts';
+import { P2P_COUNCIL_LS_TOOL_NAME, P2P_COUNCIL_NAMESPACE, P2P_LS_TOOL_NAME } from '../constants.ts';
 import { FormatUtil } from '../format.util.ts';
 import { HarnessCatalog } from '../harness-catalog.util.ts';
 import type { P2pRosterEntry } from '../p2p-council-state.ts';
@@ -16,6 +16,7 @@ import {
   resolveState,
   ToolFormatUtil,
   textResult,
+  toolErrorResult,
   toolErrorSchema,
   toolHarnessSchema,
   variantNames,
@@ -85,15 +86,17 @@ type P2pLsTheme = {
 export function createP2pLsTool(
   source: P2pStateSource,
   getConfig: () => P2pCouncilConfig,
+  exposure: 'hidden' | 'codemode' = 'hidden',
 ): ToolDefinition<typeof p2pLsSchema, Record<string, unknown>> {
   return {
-    name: P2P_LS_TOOL_NAME,
-    label: 'p2p ls',
+    name: P2P_COUNCIL_LS_TOOL_NAME,
+    namespace: P2P_COUNCIL_NAMESPACE,
+    exposure,
+    label: 'p2p council ls',
     description:
       'List connected council members, their roles and statuses, and the allowed harnesses and variants. You can kick members whose lineage includes you.',
-    promptSnippet: 'p2p_ls(): check council members, available variants, and can_kick permissions',
     promptGuidelines: [
-      'Call p2p_ls() before messaging, adding, or kicking council members when you need current names, variants, or `can_kick` eligibility.',
+      'Call p2p_council__ls() before messaging, adding, or kicking council members when you need current names, variants, or `canKick` eligibility.',
     ],
     parameters: p2pLsSchema,
     outputSchema: p2pLsOutputSchema,
@@ -129,19 +132,45 @@ export function createP2pLsTool(
         })),
       });
     },
-    renderCall() {
-      return new Container();
-    },
-    renderResult(result, { expanded }, theme, context) {
-      const content = result.content[0];
-      const output = content?.type === 'text' ? content.text : '';
-      const component =
-        context?.lastComponent instanceof P2pLsResultComponent ? context.lastComponent : new P2pLsResultComponent(theme, undefined, '', false);
-      component.update(theme, readDetails(result.details), output, expanded);
-      return component;
-    },
+    renderCall,
+    renderResult,
   };
 }
+
+/** Never exposed: exists so restored `p2p_ls` transcript entries keep their renderer. */
+export function createLegacyP2pLsTool(source: P2pStateSource): ToolDefinition<typeof p2pLsSchema, Record<string, unknown>> {
+  return {
+    name: P2P_LS_TOOL_NAME,
+    exposure: 'hidden',
+    label: 'p2p ls',
+    description: `Replaced by ${P2P_COUNCIL_LS_TOOL_NAME}.`,
+    parameters: p2pLsSchema,
+    async execute(): Promise<AgentToolResult<Record<string, unknown>>> {
+      if (!resolveState(source)?.isConnected()) return notConnectedResult();
+      return toolErrorResult(`${P2P_LS_TOOL_NAME} was replaced by ${P2P_COUNCIL_LS_TOOL_NAME}.`, 'tool_replaced');
+    },
+    renderCall,
+    renderResult,
+  };
+}
+
+function renderCall(): Component {
+  return new Container();
+}
+
+const renderResult: NonNullable<ToolDefinition<typeof p2pLsSchema, Record<string, unknown>>['renderResult']> = (
+  result,
+  { expanded },
+  theme,
+  context,
+) => {
+  const content = result.content[0];
+  const output = content?.type === 'text' ? content.text : '';
+  const component =
+    context?.lastComponent instanceof P2pLsResultComponent ? context.lastComponent : new P2pLsResultComponent(theme, undefined, '', false);
+  component.update(theme, readDetails(result.details), output, expanded);
+  return component;
+};
 
 export class P2pLsResultComponent implements Component {
   public constructor(

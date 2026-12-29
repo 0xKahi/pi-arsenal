@@ -7,7 +7,11 @@ import { HarnessCatalog } from '../../../../src/extensions/p2p-council/harness-c
 import type { ManageMembersRequest, P2pCouncilState } from '../../../../src/extensions/p2p-council/p2p-council-state.ts';
 import type { ManageMemberResult } from '../../../../src/extensions/p2p-council/protocol.types.ts';
 import type { DetectedMux } from '../../../../src/extensions/p2p-council/terminal-mux.ts';
-import { createP2pCouncilTool } from '../../../../src/extensions/p2p-council/tools/p2p-council.tool.ts';
+import {
+  createP2pCouncilAddTool,
+  createP2pCouncilKickTool,
+  createP2pCouncilTool,
+} from '../../../../src/extensions/p2p-council/tools/p2p-council.tool.ts';
 import { P2pCouncilConfigSchema } from '../../../../src/schemas/p2p-council.config.schema.ts';
 import { miniVimTestTheme } from '../../../libs/mini-vim-test-support.ts';
 
@@ -54,19 +58,72 @@ function render(tool: ReturnType<typeof createP2pCouncilTool>, result: Awaited<R
 }
 
 describe('p2p_council', () => {
-  test('renders an empty call and exposes concise prompt guidance', () => {
+  test('keeps the legacy tool hidden with an empty call and no prompt guidance', () => {
     const { state } = makeState(true);
     const tool = createP2pCouncilTool(state);
     const call = tool.renderCall?.({ action: 'add', members: [{ name: 'helper' }] }, miniVimTestTheme, undefined as never);
     expect(call).toBeInstanceOf(Container);
     expect(call?.render(80)).toEqual([]);
-    expect(tool.exposure).toBeUndefined();
-    expect(tool.promptSnippet).not.toContain('\n');
-    for (const term of ['p2p_council', 'add', 'kick']) expect(tool.promptSnippet).toContain(term);
-    expect(tool.promptGuidelines?.join('\n')).toContain('p2p_ls');
-    expect(tool.promptGuidelines?.join('\n')).toContain('batch');
-    expect(Value.Check(tool.parameters, { action: 'add', members: [{ name: 'advisor', harness: 'gemini' }] })).toBe(true);
+    expect(tool.exposure).toBe('hidden');
+    expect(tool.promptSnippet).toBeUndefined();
+    expect(tool.promptGuidelines).toBeUndefined();
     expect(Value.Check(tool.parameters, { action: 'add', members: [{ name: 'coder', harness: 'codex', variant: 'review' }] })).toBe(true);
+  });
+
+  test('defines namespaced add and kick tools with explicit exposure', () => {
+    const { state } = makeState(true);
+    const add = createP2pCouncilAddTool(state);
+    const kick = createP2pCouncilKickTool(state);
+    expect([add.name, kick.name]).toEqual(['p2p_council__add', 'p2p_council__kick']);
+    for (const tool of [add, kick]) {
+      expect(tool.namespace?.name).toBe('p2p_council');
+      expect(tool.exposure).toBe('hidden');
+      expect(Value.Check(tool.parameters, { members: [] })).toBe(false);
+    }
+    expect(createP2pCouncilAddTool(state, {}, 'codemode').exposure).toBe('codemode');
+    expect(createP2pCouncilKickTool(state, {}, 'codemode').exposure).toBe('codemode');
+    for (const harness of ['pi', 'claude', 'gemini', 'codex']) {
+      expect(Value.Check(add.parameters, { members: [{ name: 'a', harness }] })).toBe(true);
+    }
+    expect(Value.Check(kick.parameters, { members: [{ name: 'a' }] })).toBe(true);
+  });
+
+  test('add and kick tools report disconnected and missing-mux errors', async () => {
+    for (const create of [createP2pCouncilAddTool, createP2pCouncilKickTool]) {
+      for (const [connected, error] of [
+        [false, 'not_connected'],
+        [true, 'mux_required'],
+      ] as const) {
+        const { state, manageMembers } = makeState(connected);
+        const tool = create(state, { detectMux: () => undefined });
+        const result = await tool.execute('id', { members: [{ name: 'helper' }] }, undefined, undefined, undefined as never);
+        expect(result.structuredContent).toEqual({ ok: false, error });
+        expect(Value.Check(tool.outputSchema!, result.structuredContent)).toBe(true);
+        expect(manageMembers).not.toHaveBeenCalled();
+      }
+    }
+  });
+
+  test('add tool forwards Codex members and returns allowed variants', async () => {
+    const added: ManageMemberResult[] = [{ name: 'cx', ok: true, harness: 'codex', variant: 'review', paneId: '%7' }];
+    const { state, manageMembers } = makeState(true, added);
+    const tool = createP2pCouncilAddTool(() => state, { getConfig: () => config, detectMux: () => mux }, 'codemode');
+    const members = [{ name: 'cx', harness: 'codex' as const, variant: 'review' }];
+    const result = await tool.execute('id', { members }, undefined, undefined, undefined as never);
+    expect(manageMembers).toHaveBeenCalledWith({ action: 'add', members }, { config, detectedMux: mux });
+    expect(result.structuredContent).toMatchObject({ ok: true, results: added, allowedCodexVariants: ['default', 'review'] });
+    expect(result.structuredContent).not.toHaveProperty('action');
+    expect(Value.Check(tool.outputSchema!, result.structuredContent)).toBe(true);
+  });
+
+  test('kick tool forwards names only and preserves mixed results', async () => {
+    const { state, manageMembers } = makeState(true, kickResults);
+    const tool = createP2pCouncilKickTool(state, { detectMux: () => mux }, 'codemode');
+    const members = [{ name: 'helper-2' }, { name: 'peer' }];
+    const result = await tool.execute('id', { members }, undefined, undefined, undefined as never);
+    expect(manageMembers).toHaveBeenCalledWith({ action: 'kick', members }, { config: undefined, detectedMux: mux });
+    expect(result.structuredContent).toEqual({ ok: true, results: kickResults });
+    expect(Value.Check(tool.outputSchema!, result.structuredContent)).toBe(true);
   });
 
   test('returns a non-throwing disconnected error before detecting the mux', async () => {

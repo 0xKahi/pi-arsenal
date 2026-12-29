@@ -34,6 +34,11 @@ export class CouncilClient {
   private promotionTimer: ReturnType<typeof setTimeout> | undefined;
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   private revision = 0;
+  private recovering = false;
+
+  get isRecovering(): boolean {
+    return this.recovering;
+  }
 
   constructor(private readonly deps: CouncilClientDeps) {}
 
@@ -47,6 +52,7 @@ export class CouncilClient {
 
   stop(): void {
     this.revision++;
+    this.recovering = false;
     if (this.promotionTimer) clearTimeout(this.promotionTimer);
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.promotionTimer = undefined;
@@ -74,6 +80,7 @@ export class CouncilClient {
       this.deps.welcomeTimeoutMs,
       msg => {
         if (this.socket !== socket) return;
+        this.recovering = false;
         this.hostName = msg.host.name;
         this.roster.reset();
         this.roster.identities.set(msg.host.name, msg.host);
@@ -177,6 +184,7 @@ export class CouncilClient {
   private schedulePromotion(session: HostSession, external: ExternalSnapshot[], panes: SpawnedPaneSnapshot[]): void {
     if (!this.deps.canPromote() || this.promotionTimer) return;
     const revision = this.revision;
+    this.recovering = true;
     this.promotionTimer = setTimeout(
       () => {
         this.promotionTimer = undefined;
@@ -191,6 +199,7 @@ export class CouncilClient {
     const result = await this.deps.promote(session, external, panes);
     if (revision !== this.revision) return;
     if (result.success) {
+      this.recovering = false;
       this.deps.notify(`Promoted to host of council "${session.name}"`, 'info');
       return;
     }

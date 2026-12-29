@@ -1,9 +1,16 @@
+import type { AgentToolResult } from '@earendil-works/pi-agent-core';
 import type { ThemeColor, ToolDefinition } from '@earendil-works/pi-coding-agent';
 import { type Component, Container, truncateToWidth } from '@earendil-works/pi-tui';
-import { Type } from 'typebox';
+import { type TSchema, Type } from 'typebox';
 import { STATUS_SYMBOLS, treeConnector, treeContinuation } from '../../../libs/tui-glyphs.ts';
 import type { P2pCouncilConfig } from '../../../schemas/p2p-council.config.schema.ts';
-import { BATCH_MAX_ITEMS } from '../constants.ts';
+import {
+  BATCH_MAX_ITEMS,
+  P2P_COUNCIL_ADD_TOOL_NAME,
+  P2P_COUNCIL_KICK_TOOL_NAME,
+  P2P_COUNCIL_LS_TOOL_NAME,
+  P2P_COUNCIL_NAMESPACE,
+} from '../constants.ts';
 import { HarnessCatalog } from '../harness-catalog.util.ts';
 import type { ManageMembersRequest } from '../p2p-council-state.ts';
 import type { ManageMemberResult } from '../protocol.types.ts';
@@ -24,43 +31,51 @@ import {
 export const P2pCouncilToolName = 'p2p_council';
 
 const actionSchema = Type.Union([Type.Literal('add'), Type.Literal('kick')]);
-const p2pCouncilSchema = Type.Object({
-  action: actionSchema,
-  members: Type.Array(
-    Type.Object({
-      name: Type.String(),
-      harness: Type.Optional(toolHarnessSchema),
-      role: Type.Optional(Type.String()),
-      cwd: Type.Optional(Type.String()),
-      variant: Type.Optional(Type.String()),
-    }),
-    { minItems: 1, maxItems: BATCH_MAX_ITEMS },
-  ),
+const membersOptions = { minItems: 1, maxItems: BATCH_MAX_ITEMS };
+const addMemberSchema = Type.Object({
+  name: Type.String(),
+  harness: Type.Optional(toolHarnessSchema),
+  role: Type.Optional(Type.String()),
+  cwd: Type.Optional(Type.String()),
+  variant: Type.Optional(Type.String()),
 });
+const p2pCouncilSchema = Type.Object({ action: actionSchema, members: Type.Array(addMemberSchema, membersOptions) });
+const addSchema = Type.Object({ members: Type.Array(addMemberSchema, membersOptions) });
+const kickSchema = Type.Object({ members: Type.Array(Type.Object({ name: Type.String() }), membersOptions) });
+
+const addResultSchema = Type.Object({
+  name: Type.String(),
+  ok: Type.Boolean(),
+  harness: Type.Optional(toolHarnessSchema),
+  variant: Type.Optional(Type.String()),
+  role: Type.Optional(Type.String()),
+  cwd: Type.Optional(Type.String()),
+  paneId: Type.Optional(Type.String()),
+  error: Type.Optional(Type.String()),
+});
+const kickResultSchema = Type.Object({
+  name: Type.String(),
+  ok: Type.Boolean(),
+  harness: Type.Optional(toolHarnessSchema),
+  paneId: Type.Optional(Type.String()),
+  error: Type.Optional(Type.String()),
+});
+const allowedVariantsSchema = {
+  allowedPiVariants: Type.Optional(Type.Array(Type.String())),
+  allowedClaudeVariants: Type.Optional(Type.Array(Type.String())),
+  allowedGeminiVariants: Type.Optional(Type.Array(Type.String())),
+  allowedCodexVariants: Type.Optional(Type.Array(Type.String())),
+};
 
 const p2pCouncilOutputSchema = Type.Union([
-  Type.Object({
-    ok: Type.Literal(true),
-    action: actionSchema,
-    results: Type.Array(
-      Type.Object({
-        name: Type.String(),
-        ok: Type.Boolean(),
-        harness: Type.Optional(toolHarnessSchema),
-        variant: Type.Optional(Type.String()),
-        role: Type.Optional(Type.String()),
-        cwd: Type.Optional(Type.String()),
-        paneId: Type.Optional(Type.String()),
-        error: Type.Optional(Type.String()),
-      }),
-    ),
-    allowedPiVariants: Type.Optional(Type.Array(Type.String())),
-    allowedClaudeVariants: Type.Optional(Type.Array(Type.String())),
-    allowedGeminiVariants: Type.Optional(Type.Array(Type.String())),
-    allowedCodexVariants: Type.Optional(Type.Array(Type.String())),
-  }),
+  Type.Object({ ok: Type.Literal(true), action: actionSchema, results: Type.Array(addResultSchema), ...allowedVariantsSchema }),
   toolErrorSchema,
 ]);
+const addOutputSchema = Type.Union([
+  Type.Object({ ok: Type.Literal(true), results: Type.Array(addResultSchema), ...allowedVariantsSchema }),
+  toolErrorSchema,
+]);
+const kickOutputSchema = Type.Union([Type.Object({ ok: Type.Literal(true), results: Type.Array(kickResultSchema) }), toolErrorSchema]);
 
 type P2pCouncilDetails = {
   action: ManageMembersRequest['action'];
@@ -72,49 +87,110 @@ type P2pCouncilDetails = {
 };
 type P2pCouncilTheme = { fg: (color: ThemeColor, text: string) => string; bold: (text: string) => string };
 
+type P2pCouncilToolOptions = { getConfig?: () => P2pCouncilConfig; detectMux?: () => DetectedMux | undefined };
+type P2pCouncilToolExposure = 'hidden' | 'codemode';
+
+/** Legacy action-union tool, kept hidden so restored transcripts keep their renderer. */
 export function createP2pCouncilTool(
   source: P2pStateSource,
-  { getConfig, detectMux = detectTerminalMux }: { getConfig?: () => P2pCouncilConfig; detectMux?: () => DetectedMux | undefined } = {},
+  options: P2pCouncilToolOptions = {},
 ): ToolDefinition<typeof p2pCouncilSchema, Record<string, unknown>> {
   return {
     name: P2pCouncilToolName,
     label: 'P2P Council',
     description: 'Add or kick council members in terminal panes. New members default to the caller\'s cwd, harness "pi", and variant "default".',
-    promptSnippet: 'p2p_council({action, members[]}): add or kick council members',
-    promptGuidelines: ['Use p2p_council to batch additions or removals in a single call. Only kick members with `can_kick: true` (see p2p_ls).'],
+    exposure: 'hidden',
     parameters: p2pCouncilSchema,
     outputSchema: p2pCouncilOutputSchema,
-    async execute(_toolCallId, { action, members }) {
-      const state = resolveState(source);
-      if (!state?.isConnected()) return notConnectedResult();
-
-      const detectedMux = detectMux();
-      if (!detectedMux) return toolErrorResult('Managing council members requires a tmux or rex terminal.', 'mux_required');
-
+    execute(_toolCallId, { action, members }) {
       const request: ManageMembersRequest = action === 'add' ? { action, members } : { action, members: members.map(({ name }) => ({ name })) };
-      const config = getConfig?.();
-      const { results } = await state.manageMembers(request, { config, detectedMux });
-      const details: P2pCouncilDetails = { action, results };
-      if (action === 'add') {
-        const allowed = HarnessCatalog.allowedHarnesses(config);
-        details.allowedPiVariants = variantNames(config?.variants.pi);
-        if (allowed.includes('claude')) details.allowedClaudeVariants = variantNames(config?.variants.claude);
-        if (allowed.includes('gemini')) details.allowedGeminiVariants = variantNames(config?.variants.gemini);
-        if (allowed.includes('codex')) details.allowedCodexVariants = variantNames(config?.variants.codex);
-      }
-      return textResult([summarize(details), ...results.map(memberSummary)].join('\n'), details, { ...details, ok: true });
+      return manageCouncil(source, request, options, true);
     },
-    renderCall() {
-      return new Container();
-    },
-    renderResult(result, { expanded }, theme, context) {
-      const content = result.content[0];
-      const component = context?.lastComponent instanceof P2pCouncilResultComponent ? context.lastComponent : new P2pCouncilResultComponent();
-      component.update(theme, readDetails(result.details), content?.type === 'text' ? content.text : '', expanded);
-      return component;
-    },
+    ...renderers,
   };
 }
+
+export function createP2pCouncilAddTool(
+  source: P2pStateSource,
+  options: P2pCouncilToolOptions = {},
+  exposure: P2pCouncilToolExposure = 'hidden',
+): ToolDefinition<typeof addSchema, Record<string, unknown>> {
+  return {
+    name: P2P_COUNCIL_ADD_TOOL_NAME,
+    label: 'P2P Council Add',
+    description: `Add council members in terminal panes (tmux or rex). New members default to the caller's cwd, harness "pi", and variant "default". Check allowed harnesses and variants with ${P2P_COUNCIL_LS_TOOL_NAME}.`,
+    namespace: P2P_COUNCIL_NAMESPACE,
+    exposure,
+    promptGuidelines: ['Batch new members in one call and check each result before messaging them.'],
+    parameters: addSchema,
+    outputSchema: addOutputSchema,
+    execute(_toolCallId, { members }) {
+      return manageCouncil(source, { action: 'add', members }, options);
+    },
+    ...renderers,
+  };
+}
+
+export function createP2pCouncilKickTool(
+  source: P2pStateSource,
+  options: P2pCouncilToolOptions = {},
+  exposure: P2pCouncilToolExposure = 'hidden',
+): ToolDefinition<typeof kickSchema, Record<string, unknown>> {
+  return {
+    name: P2P_COUNCIL_KICK_TOOL_NAME,
+    label: 'P2P Council Kick',
+    description: `Kick council members and close their terminal panes (tmux or rex). Only kick members with \`canKick: true\` (see ${P2P_COUNCIL_LS_TOOL_NAME}).`,
+    namespace: P2P_COUNCIL_NAMESPACE,
+    exposure,
+    promptGuidelines: ['Batch eligible targets in one call. Kicking closes their panes.'],
+    parameters: kickSchema,
+    outputSchema: kickOutputSchema,
+    execute(_toolCallId, { members }) {
+      return manageCouncil(source, { action: 'kick', members: members.map(({ name }) => ({ name })) }, options);
+    },
+    ...renderers,
+  };
+}
+
+async function manageCouncil(
+  source: P2pStateSource,
+  request: ManageMembersRequest,
+  { getConfig, detectMux = detectTerminalMux }: P2pCouncilToolOptions,
+  includeAction = false,
+): Promise<AgentToolResult<Record<string, unknown>>> {
+  const state = resolveState(source);
+  if (!state?.isConnected()) return notConnectedResult();
+
+  const detectedMux = detectMux();
+  if (!detectedMux) return toolErrorResult('Managing council members requires a tmux or rex terminal.', 'mux_required');
+
+  const config = getConfig?.();
+  const { results } = await state.manageMembers(request, { config, detectedMux });
+  const { action } = request;
+  const details: P2pCouncilDetails = { action, results };
+  if (action === 'add') {
+    const allowed = HarnessCatalog.allowedHarnesses(config);
+    details.allowedPiVariants = variantNames(config?.variants.pi);
+    if (allowed.includes('claude')) details.allowedClaudeVariants = variantNames(config?.variants.claude);
+    if (allowed.includes('gemini')) details.allowedGeminiVariants = variantNames(config?.variants.gemini);
+    if (allowed.includes('codex')) details.allowedCodexVariants = variantNames(config?.variants.codex);
+  }
+  const { action: _action, ...structuredWithoutAction } = details;
+  const structured = includeAction ? { ...details, ok: true } : { ...structuredWithoutAction, ok: true };
+  return textResult([summarize(details), ...results.map(memberSummary)].join('\n'), details, structured);
+}
+
+const renderers: Pick<ToolDefinition<TSchema, Record<string, unknown>>, 'renderCall' | 'renderResult'> = {
+  renderCall() {
+    return new Container();
+  },
+  renderResult(result, { expanded }, theme, context) {
+    const content = result.content[0];
+    const component = context?.lastComponent instanceof P2pCouncilResultComponent ? context.lastComponent : new P2pCouncilResultComponent();
+    component.update(theme, readDetails(result.details), content?.type === 'text' ? content.text : '', expanded);
+    return component;
+  },
+};
 
 function summarize({ action, results }: P2pCouncilDetails): string {
   const succeeded = results.filter(result => result.ok).length;

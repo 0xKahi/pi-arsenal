@@ -4,6 +4,15 @@ export const COMMAND_NAME = 'p2p-council';
 export const COUNCIL_MCP_SERVER_NAME = 'p2p-council';
 export const P2P_CHAT_TOOL_NAME = 'p2p_chat';
 export const P2P_LS_TOOL_NAME = 'p2p_ls';
+export const P2P_COUNCIL_NAMESPACE = {
+  name: 'p2p_council',
+  description: 'Create a council, list peers, and manage members in rex or tmux.',
+  instructions: 'Create only when disconnected. List peers before adding or kicking members; check allowed variants and canKick.',
+};
+export const P2P_COUNCIL_CREATE_TOOL_NAME = 'p2p_council__create';
+export const P2P_COUNCIL_LS_TOOL_NAME = 'p2p_council__ls';
+export const P2P_COUNCIL_ADD_TOOL_NAME = 'p2p_council__add';
+export const P2P_COUNCIL_KICK_TOOL_NAME = 'p2p_council__kick';
 export const AGY_SETTINGS_SUFFIX = '.agy-settings';
 export const PI_VIM_KEY_EVENT_ID = piVimKeyEventId('p2p_council');
 

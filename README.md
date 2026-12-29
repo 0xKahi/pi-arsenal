@@ -84,7 +84,7 @@ Install and authenticate a Codex CLI supporting `--no-daemon`. Opt in explicitly
 { "p2p_council": { "enabled": true, "externalHarnesses": ["codex"], "variants": { "codex": { "review": { "effort": "high" } } } } }
 ```
 
-Use `p2p_council({ action: "add", members: [{ name: "critic", harness: "codex", variant: "review" }] })`, then `p2p_chat({ requests: [{ to: "critic", message: "Review the diff", wait: false }] })`. The widget shows a white knot on emerald or an emerald `[codex]` badge. See the [Codex guide](docs/p2p-council.md#external-codex-harness) for inherited settings and approvals.
+Use `await tools.p2p_council.add({ members: [{ name: "critic", harness: "codex", variant: "review" }] })`, then `p2p_chat({ requests: [{ to: "critic", message: "Review the diff", wait: false }] })`. The widget shows a white knot on emerald or an emerald `[codex]` badge. See the [Codex guide](docs/p2p-council.md#external-codex-harness) for inherited settings and approvals.
 
 ### Gemini external harness
 
@@ -116,13 +116,14 @@ The **Councils** tab opens a selectable roster with member drill-down. Creating 
 
 | Tool | Description |
 |------|-------------|
-| `p2p_ls()` | Show your role, allowed harnesses and variants, and the roster with roles, harnesses, working directories, and kick eligibility |
+| `tools.p2p_council.create({})` | Host a council under a generated name |
+| `tools.p2p_council.ls({})` | Show your role, allowed harnesses and variants, and the roster with roles, harnesses, working directories, and kick eligibility |
 | `p2p_chat({ requests: [{ to, message, wait }] })` | Message peers in a batch. Use `wait: false` to queue messages for a batched turn when a Pi peer goes idle or deliver them to a Claude, Gemini, or Codex pane without waiting for a reply. Use `wait: true` for synchronous replies from idle Pi peers |
-| `p2p_council({ action, members })` | Batch `add` or `kick` in `rex` or `tmux`; only spawn ancestors can kick a target |
+| `tools.p2p_council.add({ members })` / `tools.p2p_council.kick({ members })` | Batch `add` or `kick` in `rex` or `tmux`; only spawn ancestors can kick a target |
 
-Pi tools require `enabled: true` and an active connection via the modal or [`--council`](docs/p2p-council.md#pi-cli-auto-join). The council MCP server for external panes exposes only `p2p_ls` and `p2p_chat`.
+With `enabled: true`, Pi exposes the `p2p_council` namespace through codemode even before connection. Only rex and tmux expose add and kick. Connecting via create, the modal, or [`--council`](docs/p2p-council.md#pi-cli-auto-join) activates direct `p2p_chat`. The external MCP server still exposes only `p2p_ls` and `p2p_chat`.
 
-The Pi `p2p_ls` text output includes `Allowed Harnesses` and, for each enabled external harness, a line such as `allowed_gemini_variants` or `allowed_codex_variants`. The TUI results for `p2p_ls` and `p2p_council` with `action: "add"` share a `variants:` header with `[pi]`, `[claude]`, `[gemini]`, and `[codex]`, showing `none` for disabled external harnesses. The `[gemini]` badge uses the eight-stop Antigravity (`agy`) icon gradient: `#67B9F4`, `#67B9F4`, `#6DC694`, `#9EC345`, `#DBB131`, `#F2922E`, `#F0583B`, `#8373B0`, one color per character from `[` to `]`.
+The Pi `p2p_council__ls` text output includes `Allowed Harnesses` and, for each enabled external harness, a line such as `allowed_gemini_variants` or `allowed_codex_variants`. Restored TUI results for `p2p_ls` and `p2p_council` with `action: "add"` share a `variants:` header with `[pi]`, `[claude]`, `[gemini]`, and `[codex]`, showing `none` for disabled external harnesses. The `[gemini]` badge uses the eight-stop Antigravity (`agy`) icon gradient: `#67B9F4`, `#67B9F4`, `#6DC694`, `#9EC345`, `#DBB131`, `#F2922E`, `#F0583B`, `#8373B0`, one color per character from `[` to `]`.
 
 > **Security:** Council endpoints bind to `127.0.0.1` and require a token. Other processes running as the same user can read the token from the council registry.
 

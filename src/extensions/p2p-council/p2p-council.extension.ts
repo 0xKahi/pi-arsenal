@@ -10,13 +10,12 @@ import { installP2pCouncilService, resolveP2pCouncilService } from './p2p-counci
 import { type P2pCouncilBindingToken, type P2pCouncilRuntimeBinding, P2pCouncilState } from './p2p-council-state.ts';
 import { CouncilRegistry } from './registry.util.ts';
 import { detectTerminalMux } from './terminal-mux.ts';
-import { registerP2pChatTool } from './tools/p2p-chat.tool.ts';
-import { createP2pCouncilTool, P2pCouncilToolName } from './tools/p2p-council.tool.ts';
-import { createP2pLsTool } from './tools/p2p-ls.tool.ts';
+import { createP2pChatTool } from './tools/p2p-chat.tool.ts';
+import { createP2pCouncilAddTool, createP2pCouncilKickTool, createP2pCouncilTool, P2pCouncilToolName } from './tools/p2p-council.tool.ts';
+import { createP2pCouncilCreateTool } from './tools/p2p-council-create.tool.ts';
+import { createLegacyP2pLsTool, createP2pLsTool } from './tools/p2p-ls.tool.ts';
 import { P2PWidgetController } from './widget/status-widget-controller.ts';
 
-const P2P_CORE_TOOL_NAMES: readonly string[] = [P2P_CHAT_TOOL_NAME, P2P_LS_TOOL_NAME];
-const P2P_TOOL_NAMES = [...P2P_CORE_TOOL_NAMES, P2pCouncilToolName];
 const AUTO_JOIN_FLAGS = {
   council: 'Council name to auto-join on startup',
   'council-member-name': 'Member name override for council auto-join',
@@ -85,19 +84,31 @@ async function autoJoinCouncil(
   }
 }
 
-/**
- * Tools are registered at load so restored history keeps its renderers, then activated or
- * deactivated here once `enabled` is known. Deactivating keeps the definitions resolvable for
- * rendering while removing them from the model's tool list.
- */
-function setP2pToolsActive(pi: ExtensionAPI, active: boolean, hasMux = active && Boolean(detectTerminalMux())): void {
+// Hidden definitions preserve restored renderers. Inactive codemode tools would still be callable.
+function syncP2pToolExposures(pi: ExtensionAPI, deps: P2pCouncilExtensionDeps, source: () => P2pCouncilState | undefined, connected?: boolean): void {
+  const getConfig = () => deps.config.getP2pCouncil();
+  // At load time config is not trusted yet and active tools are unavailable.
+  const enabled = connected !== undefined && getConfig().enabled;
+  const chat = enabled && connected;
+  const exposure = enabled ? 'codemode' : 'hidden';
+  const management = enabled && detectTerminalMux() ? 'codemode' : 'hidden';
+  const onConnected = () => syncP2pToolExposures(pi, deps, source, true);
+  pi.registerTool(createP2pChatTool(source, chat ? 'direct' : 'hidden'));
+  pi.registerTool(createP2pCouncilCreateTool(source, onConnected, exposure));
+  pi.registerTool(createP2pLsTool(source, getConfig, exposure));
+  pi.registerTool(createP2pCouncilAddTool(source, { getConfig }, management));
+  pi.registerTool(createP2pCouncilKickTool(source, { getConfig }, management));
+  if (connected === undefined) return;
+
   try {
     const current = pi.getActiveTools();
-    const eligible = active ? (hasMux ? P2P_TOOL_NAMES : P2P_CORE_TOOL_NAMES) : [];
-    const next = [...new Set([...current.filter(name => !P2P_TOOL_NAMES.includes(name) || eligible.includes(name)), ...eligible])];
+    const next = current.filter(
+      name => name !== P2P_LS_TOOL_NAME && name !== P2pCouncilToolName && !name.startsWith('p2p_council__') && (name !== P2P_CHAT_TOOL_NAME || chat),
+    );
+    if (chat && !next.includes(P2P_CHAT_TOOL_NAME)) next.push(P2P_CHAT_TOOL_NAME);
     if (next.length !== current.length || next.some((name, index) => name !== current[index])) pi.setActiveTools(next);
   } catch {
-    // Tool activation is unavailable in this runtime (e.g. tests or non-interactive hosts).
+    // Some hosts register tools but do not support active tool selection.
   }
 }
 
@@ -215,7 +226,7 @@ export function activateP2pCouncil(
     // No idle gate is needed: the agent loop snapshots its context per run and uses that
     // same snapshot both to build the payload and dispatch calls, so a tool call can only
     // be emitted from a payload that contained the tool.
-    setP2pToolsActive(pi, deps.config.getP2pCouncil().enabled && connected);
+    syncP2pToolExposures(pi, deps, () => state, connected);
   };
 
   pi.on('session_start', (_event, ctx) => {
@@ -224,7 +235,7 @@ export function activateP2pCouncil(
     // Pi force-activates every extension tool in `_buildRuntime` at startup and `/reload`
     // through `_refreshToolRegistry({ includeAllExtensionTools: true })` before emitting
     // `session_start`. This reconcile re-establishes the connection gate; it is not redundant.
-    updateP2pTools(state.isConnected());
+    updateP2pTools(state.hasCouncilMembership());
   });
 
   pi.on('resources_discover', (_event, ctx) => {
@@ -324,8 +335,8 @@ export function activateP2pCouncil(
  * Registration is deliberately unconditional: config is only loaded during `session_start`
  * (see `index.ts`) and project-local config must not be read before trust is resolved, so
  * `enabled` is not knowable at load time and gating here would register nothing at all.
- * Availability is handled separately once config and connection state are known, so tools are
- * active only for an enabled, connected council without losing renderers for restored history.
+ * Availability is handled separately once config and connection state are known, so tools
+ * can be withdrawn without losing renderers for restored history.
  * Council state stays lazy because it needs a session context.
  */
 export function registerP2pCouncil(pi: ExtensionAPI, deps: P2pCouncilExtensionDeps): void {
@@ -336,15 +347,14 @@ export function registerP2pCouncil(pi: ExtensionAPI, deps: P2pCouncilExtensionDe
     pi.registerFlag?.(name, { type: 'string', description });
   }
   pi.registerMessageRenderer('p2p_council', renderP2pCouncilMessage);
-  registerP2pChatTool(pi, currentState);
-  const getConfig = () => deps.config.getP2pCouncil();
-  pi.registerTool(createP2pLsTool(currentState, getConfig));
-  pi.registerTool(createP2pCouncilTool(() => resolveP2pCouncilService(), { getConfig, detectMux: detectTerminalMux }));
+  syncP2pToolExposures(pi, deps, currentState);
+  pi.registerTool(createLegacyP2pLsTool(currentState));
+  pi.registerTool(createP2pCouncilTool(currentState));
 
   pi.on('session_start', async (_event, ctx) => {
     const enabled = deps.config.getP2pCouncil().enabled;
     if (!enabled) {
-      setP2pToolsActive(pi, false);
+      syncP2pToolExposures(pi, deps, currentState, false);
       disposePreservedService(ctx);
       return;
     }
@@ -356,14 +366,14 @@ export function registerP2pCouncil(pi: ExtensionAPI, deps: P2pCouncilExtensionDe
     // event. Reconcile here so a disconnected first startup still strips the p2p tools that Pi
     // force-activates before `session_start`. `activateP2pCouncil`'s own listener refreshes on
     // later `session_start` events (restored connections, `/reload`).
-    const connected = created.state.isConnected();
-    setP2pToolsActive(pi, connected);
+    const connected = created.state.hasCouncilMembership();
+    syncP2pToolExposures(pi, deps, currentState, connected);
     if (connected || processState[AUTO_JOIN_ATTEMPTED]) return;
 
     const councilName = getStringFlag(pi, 'council')?.trim();
     if (!councilName) return;
     processState[AUTO_JOIN_ATTEMPTED] = true;
     await autoJoinCouncil(pi, ctx, created.state, councilName, deps.registry);
-    setP2pToolsActive(pi, deps.config.getP2pCouncil().enabled && created.state.isConnected());
+    syncP2pToolExposures(pi, deps, currentState, created.state.hasCouncilMembership());
   });
 }

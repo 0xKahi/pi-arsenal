@@ -14,14 +14,14 @@ import {
   type EntryBase,
 } from './chat-batch-formatter.ts';
 import { ChatResultComponent } from './p2p-chat-result.component.ts';
-import { notConnectedResult, type P2pStateSource, resolveState, toolErrorResult } from './tool-helpers.ts';
+import { NOT_CONNECTED_MESSAGE, notConnectedResult, type P2pStateSource, resolveState, toolErrorResult } from './tool-helpers.ts';
 
 export { ChatResultComponent } from './p2p-chat-result.component.ts';
 
 const p2pChatSchema = Type.Object({
   requests: Type.Array(
     Type.Object({
-      to: Type.String({ description: 'Target agent name (see p2p_ls)' }),
+      to: Type.String({ description: 'Target agent name (see codemode p2p_council.ls)' }),
       message: Type.String({ description: 'Message or prompt to send' }),
       wait: Type.Boolean({
         description: 'Wait for an idle Pi peer to reply; use false to send without waiting for a reply or when working with external harness',
@@ -35,9 +35,13 @@ export function registerP2pChatTool(pi: ExtensionAPI, state: P2pStateSource): vo
   pi.registerTool(createP2pChatTool(state));
 }
 
-export function createP2pChatTool(source: P2pStateSource): ToolDefinition<typeof p2pChatSchema, ChatResult['details']> {
+export function createP2pChatTool(
+  source: P2pStateSource,
+  exposure: 'hidden' | 'direct' = 'hidden',
+): ToolDefinition<typeof p2pChatSchema, ChatResult['details']> {
   return {
     name: P2P_CHAT_TOOL_NAME,
+    exposure,
     label: 'p2p chat',
     description:
       'Send messages to council peers concurrently. Set `wait: true` to await a reply from an idle Pi peer, or `wait: false` for asynchronous messaging on any harness.',
@@ -170,7 +174,7 @@ function failure(entry: EntryBase, error: string, message: string): ChatEntry {
 function normalizeFailure(entry: EntryBase, error: string): ChatEntry {
   switch (error) {
     case 'not_connected':
-      return failure(entry, error, 'Not connected to a council. Run /p2p-council to join one.');
+      return failure(entry, error, NOT_CONNECTED_MESSAGE);
     case 'self_target':
       return failure(entry, error, 'Cannot message yourself');
     case 'not_found':
