@@ -2,7 +2,11 @@
 description: Assign your p2p council member roles
 ---
 
-run `p2p_ls` to view all available council members.  
+run the following in `codemode` to view all available council members:
+
+```js
+return await tools.p2p_council.ls({});
+```
 
 **NOTE:** Each member is an independent agent: they share no memory or conversation history — p2p_council only passes messages and prompts between them.
 Anything a remote agent needs — file paths, task state, expected output, where to send its callback — must be in the message itself.
@@ -11,9 +15,13 @@ Anything a remote agent needs — file paths, task state, expected output, where
 
 | Tool | Use |
 |------|-----|
-| `p2p_ls` | Find members' assigned names, harnesses, live status, working directories, and roles. |
+| `tools.p2p_council.create({ memberName?, role? })` | Host a new council under a generated name, only when not already connected. |
+| `tools.p2p_council.ls({})` | Find members' assigned names, harnesses, live status, working directories, and roles. |
+| `tools.p2p_council.add({ members: [{ name, harness?, role?, cwd?, variant? }] })` | Add members when connected in rex or tmux. |
+| `tools.p2p_council.kick({ members: [{ name }] })` | Kick members with `canKick: true` when connected in rex or tmux. |
 | `p2p_chat({ requests: [{ to, message, wait }] })` | Message one or more members in a single call. Use each case-sensitive target name only once per batch. |
-| `p2p_council` | Add or kick members when connected in rex or tmux. |
+
+The `p2p_council` tools are called from `codemode` scripts; `api("p2p_council")` shows their signatures. `p2p_chat` is a direct tool, available only while connected. If there is no council connection, create one or ask the user to join with `/p2p-council`.
 
 **Selection Guide:**
 - Need answers back now? Use `wait: true` for idle Pi peers. Batch independent requests to run them concurrently.
@@ -21,17 +29,17 @@ Anything a remote agent needs — file paths, task state, expected output, where
 
 **Guardrails:**
 - With `wait: false`, there is no automatic reply. Ask the recipient to report back if you need a result.
-- After delegating with `wait: false`, wait for the recipient's callback or for `p2p_ls` to show the Pi peer idle again before sending a `wait: true` request to that peer.
+- After delegating with `wait: false`, end your turn if you have no independent work and rely on the recipient's callback; do not sleep or poll. Send a `wait: true` request to that peer only once it is idle again.
 - Give each agent a specific task. When agents share a working directory, split work by file or responsibility to avoid duplicate work and conflicting edits.
 
 ## Defining Agent Identity 
 
-each agent should have a unique identity and purpose, shown by the `p2p_ls` tool
+each agent should have a unique identity and purpose, shown by `tools.p2p_council.ls`
 
 - **name**: the unique identifier of the agent
 - **cwd**: the current working directory of the agent. This marks the agent's domain and the files it can access.
 Agents with the same cwd as you share the same domain and can execute tasks within that domain.
-- **role**: this optional field in `p2p_ls` describes the agent's responsibilities.
+- **role**: this optional field in the `ls` result describes the agent's responsibilities.
 Some agents might have the same role but different working directories.
 This could mean that they are in different worktrees/workspaces
 
@@ -40,7 +48,7 @@ This could mean that they are in different worktrees/workspaces
 
 ### Assigning Roles
 
-after running the `p2p_ls` tool list out all your available council members don't include yourself; always return as a numbered list
+after running `tools.p2p_council.ls` list out all your available council members don't include yourself; always return as a numbered list
 and ask the user to assign a role to each member
 
 **Return Format:**

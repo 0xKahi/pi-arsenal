@@ -11,6 +11,7 @@ import { P2pCouncilState, type P2pCouncilStateDeps } from '../../../src/extensio
 import { CouncilRegistry } from '../../../src/extensions/p2p-council/registry.util.ts';
 import type { createP2pChatTool } from '../../../src/extensions/p2p-council/tools/p2p-chat.tool.ts';
 import type { createP2pCouncilTool } from '../../../src/extensions/p2p-council/tools/p2p-council.tool.ts';
+import type { createP2pCouncilCreateTool } from '../../../src/extensions/p2p-council/tools/p2p-council-create.tool.ts';
 import type { createP2pLsTool } from '../../../src/extensions/p2p-council/tools/p2p-ls.tool.ts';
 import type { ModalDialog } from '../../../src/libs/modal/index.ts';
 import { PathUtil } from '../../../src/utils/path.util.ts';
@@ -26,6 +27,7 @@ function makePi(initialActiveTools: string[] = ['read', 'bash'], flags: Record<s
   const handlersByEvent = new Map<string, Handler[]>();
   const registerFlagCalls: { name: string; options: Parameters<ExtensionAPI['registerFlag']>[1] }[] = [];
   const registerToolCalls: unknown[] = [];
+  const exposures = new Map<string, string>();
   const registerMessageRendererCalls: { customType: string; renderer: unknown }[] = [];
   const registerCommandCalls: { name: string; options: { handler: (args: string, ctx: ExtensionContext) => Promise<void> } }[] = [];
   const sendMessageCalls: { message: Record<string, unknown>; options?: Record<string, unknown> }[] = [];
@@ -49,8 +51,11 @@ function makePi(initialActiveTools: string[] = ['read', 'bash'], flags: Record<s
       registerFlagCalls.push({ name, options });
     },
     getFlag: (name: string) => (registerFlagCalls.some(call => call.name === name) ? flags[name] : undefined),
-    registerTool: (tool: unknown) => {
-      registerToolCalls.push(tool);
+    registerTool: (tool: { name: string; exposure: string }) => {
+      exposures.set(tool.name, tool.exposure);
+      const index = registerToolCalls.findIndex(entry => (entry as { name: string }).name === tool.name);
+      if (index < 0) registerToolCalls.push(tool);
+      else registerToolCalls[index] = tool;
     },
     registerCommand: (name: string, options: { handler: (args: string, ctx: ExtensionContext) => Promise<void> }) => {
       registerCommandCalls.push({ name, options });
@@ -88,6 +93,17 @@ function makePi(initialActiveTools: string[] = ['read', 'bash'], flags: Record<s
     sessionShutdownHandlers,
     handlersByEvent,
     registerToolCalls,
+    expectExposures(enabled: boolean, connected = false, mux = false) {
+      expect(Object.fromEntries(exposures)).toEqual({
+        p2p_chat: enabled && connected ? 'direct' : 'hidden',
+        p2p_ls: 'hidden',
+        p2p_council: 'hidden',
+        p2p_council__create: enabled ? 'codemode' : 'hidden',
+        p2p_council__ls: enabled ? 'codemode' : 'hidden',
+        p2p_council__add: enabled && mux ? 'codemode' : 'hidden',
+        p2p_council__kick: enabled && mux ? 'codemode' : 'hidden',
+      });
+    },
     registerMessageRendererCalls,
     registerCommandCalls,
     sendMessageCalls,
@@ -269,7 +285,8 @@ describe('registerP2pCouncil lazy activation', () => {
         mux: 'tmux',
         variant: 'fast',
       });
-      expect(runtime.getActiveTools()).toEqual(['read', 'bash', 'p2p_chat', 'p2p_ls', 'p2p_council']);
+      expect(runtime.getActiveTools()).toEqual(['read', 'bash', 'p2p_chat']);
+      runtime.expectExposures(true, true, true);
     } finally {
       host.dispose();
       for (const [name, value] of previousEnv) {
@@ -336,11 +353,12 @@ describe('registerP2pCouncil lazy activation', () => {
 
     registerP2pCouncil(runtime.pi, { config: countingConfig });
     expect(configReads).toBe(0);
-    expect(registerToolCalls.map(tool => (tool as { name: string }).name)).toEqual(['p2p_chat', 'p2p_ls', 'p2p_council']);
+    runtime.expectExposures(false);
     expect(registerMessageRendererCalls).toEqual([{ customType: 'p2p_council', renderer: expect.any(Function) }]);
 
     await runtime.emitSessionStart(makeCtx(cwd), 'resume');
     expect(configReads).toBeGreaterThan(0);
+    runtime.expectExposures(false);
     const council = (registerToolCalls as ReturnType<typeof createP2pCouncilTool>[]).find(tool => tool.name === 'p2p_council');
     const restoredCouncil = council?.renderResult?.(
       { content: [{ type: 'text', text: 'saved output' }], details: { action: 'kick', results: [{ name: 'former-peer', ok: true }] } },
@@ -384,19 +402,26 @@ describe('registerP2pCouncil lazy activation', () => {
     const state = resolveP2pCouncilService();
     if (!state) throw new Error('missing p2p service');
     expect(state.isConnected()).toBe(false);
-    await state.createCouncil('mux-council');
+    runtime.expectExposures(true, false, true);
+    const create = (runtime.registerToolCalls as ReturnType<typeof createP2pCouncilCreateTool>[]).find(tool => tool.name === 'p2p_council__create');
+    const result = await create?.execute('id', {}, undefined, undefined, undefined as never);
+    expect(result?.structuredContent).toMatchObject({ ok: true });
+    runtime.expectExposures(true, true, true);
+    expect(runtime.getActiveTools()).toEqual(['read', 'bash', 'p2p_chat']);
 
     await runtime.emitSessionStart(ctx, 'resume');
-    expect(runtime.getActiveTools()).toEqual(['read', 'bash', 'p2p_chat', 'p2p_ls', 'p2p_council']);
+    expect(runtime.getActiveTools()).toEqual(['read', 'bash', 'p2p_chat']);
+    runtime.expectExposures(true, true, true);
 
     for (const key of muxEnvKeys) delete process.env[key];
     await runtime.emitSessionStart(ctx, 'resume');
-    expect(runtime.getActiveTools()).toEqual(['read', 'bash', 'p2p_chat', 'p2p_ls']);
+    expect(runtime.getActiveTools()).toEqual(['read', 'bash', 'p2p_chat']);
+    runtime.expectExposures(true, true, false);
     expect(runtime.registerCommandCalls.map(call => call.name)).toEqual(['p2p-council']);
-    expect(runtime.registerToolCalls).toHaveLength(3);
+    expect(runtime.registerToolCalls).toHaveLength(7);
   });
 
-  it('uses the replacement config for p2p_ls and client-routed management on a preserved host', async () => {
+  it('uses the replacement config for p2p_council__ls and client-routed management on a preserved host', async () => {
     mockConfig(true);
     const runtime = makePi();
     const ctx = makeCtx(cwd);
@@ -414,7 +439,7 @@ describe('registerP2pCouncil lazy activation', () => {
     registerP2pCouncil(replacement.pi, { config: replacementConfig });
     await replacement.emitSessionStart(ctx, 'reload');
 
-    const ls = (replacement.registerToolCalls as ReturnType<typeof createP2pLsTool>[]).find(tool => tool.name === 'p2p_ls');
+    const ls = (replacement.registerToolCalls as ReturnType<typeof createP2pLsTool>[]).find(tool => tool.name === 'p2p_council__ls');
     const roster = await ls?.execute('id', {}, undefined, undefined, undefined as never);
     expect(roster?.details.allowedHarnesses).toEqual(['pi', 'claude']);
 
@@ -434,7 +459,8 @@ describe('registerP2pCouncil lazy activation', () => {
     process.env.REX_BLOCK = 'block-1';
     const runtime = makePi();
     const { ctx, find, confirm } = makeModalCtx(cwd);
-    activateP2pCouncil(runtime.pi, ctx, { config });
+    registerP2pCouncil(runtime.pi, { config });
+    await runtime.emitSessionStart(ctx);
     const command = runtime.registerCommandCalls.find(call => call.name === 'p2p-council');
     if (!command) throw new Error('missing p2p-council command');
 
@@ -446,13 +472,15 @@ describe('registerP2pCouncil lazy activation', () => {
     await confirm('Create "transition-council"');
     await confirm('Member Role');
     await commandPromise;
-    expect(runtime.getActiveTools()).toEqual(['read', 'bash', 'p2p_chat', 'p2p_ls', 'p2p_council']);
+    expect(runtime.getActiveTools()).toEqual(['read', 'bash', 'p2p_chat']);
+    runtime.expectExposures(true, true, true);
 
     const disconnectPromise = command.options.handler('', ctx);
     await confirm('→ transition-council');
     await confirm('[Leave]');
     await disconnectPromise;
     expect(runtime.getActiveTools()).toEqual(['read', 'bash']);
+    runtime.expectExposures(true, false, true);
   });
 
   it('toggles tools without duplicate entries across repeated modal join/disconnect cycles', async () => {
@@ -462,7 +490,8 @@ describe('registerP2pCouncil lazy activation', () => {
 
     const runtime = makePi();
     const { ctx, confirm, find } = makeModalCtx(cwd);
-    activateP2pCouncil(runtime.pi, ctx, { config });
+    registerP2pCouncil(runtime.pi, { config });
+    await runtime.emitSessionStart(ctx);
     const command = runtime.registerCommandCalls.find(call => call.name === 'p2p-council');
     if (!command) throw new Error('missing p2p-council command');
 
@@ -475,17 +504,30 @@ describe('registerP2pCouncil lazy activation', () => {
         await confirm('Join "cycle-council"');
         await confirm('Member Role');
         await joinPromise;
-        expect(runtime.getActiveTools()).toEqual(['read', 'bash', 'p2p_chat', 'p2p_ls']);
+        expect(runtime.getActiveTools()).toEqual(['read', 'bash', 'p2p_chat']);
+        runtime.expectExposures(true, true, false);
 
         const disconnectPromise = command.options.handler('', ctx);
         await confirm('→ cycle-council');
         await confirm('[Leave]');
         await disconnectPromise;
         expect(runtime.getActiveTools()).toEqual(['read', 'bash']);
+        runtime.expectExposures(true, false, false);
       }
     } finally {
       host.dispose();
     }
+  });
+
+  it('still registers codemode tools when active tool selection is unavailable', async () => {
+    mockConfig(true);
+    const runtime = makePi();
+    runtime.pi.getActiveTools = () => {
+      throw new Error('unavailable');
+    };
+    registerP2pCouncil(runtime.pi, { config });
+    await runtime.emitSessionStart(makeCtx(cwd));
+    runtime.expectExposures(true);
   });
 
   it('keeps tools active during automatic host-loss promotion churn', async () => {
@@ -496,14 +538,23 @@ describe('registerP2pCouncil lazy activation', () => {
     if (!entry) throw new Error('missing promotion council');
 
     const runtime = makePi();
-    const activation = activateP2pCouncil(runtime.pi, makeCtx(cwd), { config });
-    await activation.state.joinCouncil(entry);
+    registerP2pCouncil(runtime.pi, { config });
+    await runtime.emitSessionStart(makeCtx(cwd));
+    const state = resolveP2pCouncilService();
+    if (!state) throw new Error('missing service');
+    await state.joinCouncil(entry);
     await runtime.emitSessionStart(makeCtx(cwd));
     expect(runtime.getActiveTools()).toContain('p2p_chat');
 
     host.dispose();
-    await waitFor(() => !activation.state.isConnected());
-    expect(runtime.getActiveTools()).toEqual(['read', 'bash', 'p2p_chat', 'p2p_ls']);
+    await waitFor(() => !state.isConnected());
+    const create = (runtime.registerToolCalls as ReturnType<typeof createP2pCouncilCreateTool>[]).find(tool => tool.name === 'p2p_council__create');
+    const result = await create?.execute('id', {}, undefined, undefined, undefined as never);
+    expect(result?.structuredContent).toEqual({ ok: false, error: 'already_connected' });
+    expect(state.hasCouncilMembership()).toBe(true);
+    await runtime.emitSessionStart(makeCtx(cwd), 'resume');
+    expect(runtime.getActiveTools()).toEqual(['read', 'bash', 'p2p_chat']);
+    runtime.expectExposures(true, true, false);
   });
 
   it('delivers attributed triggering batches and remote prompts without membership notices', async () => {
@@ -685,7 +736,8 @@ describe('registerP2pCouncil lazy activation', () => {
     await newRuntime.emitSessionStart(newCtx, 'reload');
     const entryAfter = registry.read('reload-council');
 
-    expect(newRuntime.getActiveTools()).toEqual(['read', 'bash', 'p2p_chat', 'p2p_ls']);
+    expect(newRuntime.getActiveTools()).toEqual(['read', 'bash', 'p2p_chat']);
+    newRuntime.expectExposures(true, true, false);
     expect(resolveP2pCouncilService()).toBe(oldActivation.state);
     expect(oldActivation.state.getRoster().find(row => row.isSelf)?.connectionType).toBe('host');
     expect(entryAfter?.port).toBe(entryBefore?.port);

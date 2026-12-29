@@ -92,7 +92,7 @@ role: Handles API and database work
 ```
 
 - **name** — display name in the council roster. Falls back to `basename(cwd)`.
-- **role** — optional text shown in `p2p_ls` and the council detail modal. The legacy `description` key supplies the default only if `role` is absent.
+- **role** — optional text shown by `p2p_council__ls` and in the council detail modal. The legacy `description` key supplies the default only if `role` is absent.
 
 If the file is absent or invalid, the directory name is used as the agent name.
 
@@ -129,26 +129,53 @@ pi --council my-council --council-member-name worker --council-member-role "Revi
 
 ## Council tools
 
-Pi exposes three council tools: `p2p_chat` for messaging, `p2p_ls` for inspecting the roster, and `p2p_council` for adding or kicking members. They require `p2p_council.enabled: true` and a council connection established through the modal or CLI. Membership management additionally requires rex or tmux.
+Pi exposes `p2p_chat` for messaging and a `p2p_council` codemode namespace for council management:
 
-### Inspect the roster (`p2p_ls`)
+| Tool | Codemode call | Purpose |
+|------|---------------|---------|
+| `p2p_council__create` | `tools.p2p_council.create({ memberName?, role? })` | Host and join a new council |
+| `p2p_council__ls` | `tools.p2p_council.ls({})` | Inspect the roster |
+| `p2p_council__add` | `tools.p2p_council.add({ members })` | Spawn members |
+| `p2p_council__kick` | `tools.p2p_council.kick({ members })` | Remove members |
 
-Call `p2p_ls` with no arguments. The Pi tool output includes `Your Role`, `Allowed Harnesses`, `allowed_pi_variants`, and one line per allowed external harness: `allowed_claude_variants`, `allowed_gemini_variants`, or `allowed_codex_variants`. The structured `allowedCodexVariants` is `[]` when disabled. Each member entry shows its assigned name, whether it is you, role (if set), harness, variant, working directory (`cwd`), status, and `can_kick` from your perspective. The listing omits model, context usage, and network connection type.
+The namespace tools are not declared directly to the model. They appear as one line in the `codemode` tool, and `api("p2p_council")` returns their signatures and guidelines. They need `codemode` to be enabled; without it, manage councils through `/p2p-council`. Each returns structured output as well as text.
 
-### Manage membership (`p2p_council`)
+### Exposure lifecycle
 
-`p2p_council({ action, members })` is active only when the feature is enabled, Pi is connected, and the terminal is `rex` (detected via `$REX_BLOCK`) or `tmux` (detected via `$TMUX`). Pass `"add"` or `"kick"` as `action` and a `members` array of 1–20 entries. The host handles each batch and reports per-member outcomes, so one member's failure does not undo successful operations for others.
+| State | `p2p_chat` | `create`, `ls` | `add`, `kick` |
+|-------|------------|----------------|---------------|
+| `p2p_council.enabled: false` | `hidden` | `hidden` | `hidden` |
+| Enabled, disconnected | `hidden` | `codemode` | `codemode` in rex or tmux, otherwise `hidden` |
+| Enabled, connected | `direct` (active) | `codemode` | `codemode` in rex or tmux, otherwise `hidden` |
 
-- `action: "add"` takes `members: [{ name, harness?, role?, cwd?, variant? }]`. `harness` defaults to `"pi"` and can also be `"claude"`, `"gemini"`, or `"codex"` when enabled. `cwd` defaults to the caller's working directory and `variant` to `"default"`. With the `"default"` tiled layout (also the fallback for all floating modes on tmux), the first spawned pane opens to the right of the caller. Later panes open below the most recently spawned pane that is still live in that multiplexer. If no spawned pane is live, the next one opens to the right of the caller again. In Rex, floating members share a centered layer with `"vertical"` or `"horizontal"` or a side column with `"snap-left"` or `"snap-right"`, as described under [Configuration](#configuration). For Pi, success means the new session has registered with the council.
-- `action: "kick"` takes `members: [{ name }]`, using assigned roster names. Kicking closes the target pane and removes the member. Only ancestors in the target's spawn lineage have permission (`can_kick: true` in `p2p_ls`). A grandparent can kick a grandchild even if the intermediate member leaves; a child cannot kick a parent, and manually joined members without spawn lineage cannot be kicked.
+All tools are registered as `hidden` when the extension loads and reconciled at session start. Creating or joining a council (through `/p2p-council`, `--council`, or `create`) activates `p2p_chat`; disconnecting hides it again. Host loss and promotion do not. The `rex` and `tmux` terminals are detected via `$REX_BLOCK` and `$TMUX`.
+
+Calling `p2p_chat`, `ls`, `add`, or `kick` without a connection returns a non-throwing error that points to `p2p_council__create` and `/p2p-council`.
+
+The old `p2p_ls` and `p2p_council` Pi tools stay registered as `hidden` only so restored sessions still render their past calls. This does not affect external harnesses: the council MCP server still offers them `p2p_ls` and `p2p_chat`.
+
+### Create a council (`create`)
+
+`await tools.p2p_council.create({})` hosts a council under a generated six-character lowercase hex name; you cannot choose the council name. Optional `memberName` and `role` override the resolved [identity](#identity). It returns `ok`, `councilName`, `memberName`, and `role`, and activates `p2p_chat`. It returns an error, leaving the session unchanged, if you are already connected or no free name can be generated.
+
+### Inspect the roster (`ls`)
+
+Call `await tools.p2p_council.ls({})`. The text output includes `Your Role`, `Allowed Harnesses`, `allowed_pi_variants`, and one line per allowed external harness: `allowed_claude_variants`, `allowed_gemini_variants`, or `allowed_codex_variants`. The structured `allowedCodexVariants` is `[]` when disabled. Each member entry shows its assigned name, whether it is you, role (if set), harness, variant, working directory (`cwd`), status, and `can_kick` from your perspective. The listing omits model, context usage, and network connection type.
+
+### Manage membership (`add` and `kick`)
+
+`add` and `kick` require a council connection and rex or tmux. Each takes a `members` array of 1–20 entries. The host handles each batch and reports per-member outcomes, so one member's failure does not undo successful operations for others.
+
+- `add` takes `members: [{ name, harness?, role?, cwd?, variant? }]`. `harness` defaults to `"pi"` and can also be `"claude"`, `"gemini"`, or `"codex"` when enabled. `cwd` defaults to the caller's working directory and `variant` to `"default"`. With the `"default"` tiled layout (also the fallback for all floating modes on tmux), the first spawned pane opens to the right of the caller. Later panes open below the most recently spawned pane that is still live in that multiplexer. If no spawned pane is live, the next one opens to the right of the caller again. In Rex, floating members share a centered layer with `"vertical"` or `"horizontal"` or a side column with `"snap-left"` or `"snap-right"`, as described under [Configuration](#configuration). For Pi, success means the new session has registered with the council.
+- `kick` takes `members: [{ name }]`, using assigned roster names. Kicking closes the target pane and removes the member. Only ancestors in the target's spawn lineage have permission (`canKick: true` from `ls`; shown as `can_kick` in the text output). A grandparent can kick a grandchild even if the intermediate member leaves; a child cannot kick a parent, and manually joined members without spawn lineage cannot be kicked.
 
 ### External Codex harness
 
 Upgrade participating Pi sessions first. Install and sign in to a Codex CLI that supports interactive `codex --no-daemon`, native HTTP MCP, and invocation-scoped `-c` settings. Make it available on the Rex or tmux pane's PATH. Enable `"codex"` in `externalHarnesses`. With the configuration above, use:
 
 ```js
-p2p_council({ action: "add", members: [{ name: "critic", harness: "codex", variant: "review" }] })
-p2p_chat({ requests: [{ to: "critic", message: "Review the diff and reply", wait: false }] })
+await tools.p2p_council.add({ members: [{ name: "critic", harness: "codex", variant: "review" }] });
+await tools.p2p_chat({ requests: [{ to: "critic", message: "Review the diff and reply", wait: false }] })
 ```
 
 The launcher auto-approves tools on the `p2p-council` MCP server for this invocation only. Codex inherits workspace trust, sandbox and all other approval settings, including shell and filesystem permissions. Respond to prompts in its pane. No profile is selected. **Setup** shows any top-level `model` and `model_reasoning_effort` from `$CODEX_HOME/config.toml` (normally `~/.codex/config.toml`) on the `default` row and displays only configured fields on named variants, matching Claude and Gemini. Only explicit model and effort values become `--model` and `model_reasoning_effort` overrides. Codex decides which combinations it supports.
@@ -221,11 +248,11 @@ A target sends periodic keepalive status updates (every 30s) while processing a 
 
 ## TUI rendering
 
-The three Pi tools use a shared `spawn`-style tree and the same colored `[pi]`, `[claude]`, `[gemini]`, and `[codex]` harness badges as the status widget. The `[gemini]` badge uses the eight-stop Antigravity (`agy`) icon gradient: `#67B9F4`, `#67B9F4`, `#6DC694`, `#9EC345`, `#DBB131`, `#F2922E`, `#F0583B`, `#8373B0`, mapped to `[`, `g`, `e`, `m`, `i`, `n`, `i`, `]` in that order. Tool status symbols are colored separately from agent names.
+`p2p_chat` and restored `p2p_ls` / `p2p_council` results use a shared `spawn`-style tree and the same colored `[pi]`, `[claude]`, `[gemini]`, and `[codex]` harness badges as the status widget. The `[gemini]` badge uses the eight-stop Antigravity (`agy`) icon gradient: `#67B9F4`, `#67B9F4`, `#6DC694`, `#9EC345`, `#DBB131`, `#F2922E`, `#F0583B`, `#8373B0`, mapped to `[`, `g`, `e`, `m`, `i`, `n`, `i`, `]` in that order. Tool status symbols are colored separately from agent names.
 
 - **`p2p_chat (<N>)`** lists one row per target, with an animated spinner while pending and `✓` or `✗` when settled. Wait rows show elapsed time and mark successful replies with `↩ replied`; fire-and-forget successes show ` sent`. Separate footer lines count replies, pending requests, and failures (`↩`) and sends (``). Expand to see each soft-wrapped outbound message and the settled replies or errors.
-- **`p2p_ls · <council>`** shows a `variants:` header and member rows with harness badges, a `(you)` marker on your row, variants, and statuses. Expand for the full listing.
-- **`p2p_council · <action>`** shows per-member outcomes. The add tree shows the same `variants:` header and each requested variant; add and kick have separate action-specific success/failure footers. Expand for per-member details or errors.
+- **`p2p_ls · <council>`** (restored history) shows a `variants:` header and member rows with harness badges, a `(you)` marker on your row, variants, and statuses. Expand for the full listing.
+- **`p2p_council · <action>`** (restored history) shows per-member outcomes. The add tree shows the same `variants:` header and each requested variant; add and kick have separate action-specific success/failure footers. Expand for per-member details or errors.
 
 The shared TUI header lists `default` and configured names for allowed harnesses and `none` for disabled external harnesses. For example, with only Gemini enabled as an external harness:
 
@@ -238,7 +265,7 @@ The shared TUI header lists `default` and configured names for allowed harnesses
 │
 ```
 
-The model-facing `p2p_council` add result instead starts with `add · <N> succeeded / <M> failed`, followed by a line for each member.
+Calls to `p2p_council__*` appear inside the `codemode` tool block, not as standalone trees. The model-facing `add` result starts with `add · <N> succeeded / <M> failed`, followed by a line for each member.
 
 Inbound Pi messages appear in a rounded `p2p-council` box with a message count, `> @<sender>` lines, and message previews. Synchronous remote prompts mark the sender with `[awaiting]`. Expand for the full message text. The model sees sender attribution without the decorative box.
 
@@ -280,7 +307,7 @@ When Pi reports Kitty graphics support (for example in Rex), the harness badge i
 ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━3 members ┛
 ```
 
-`<pi>`, `<cl>` and `<ag>` stand for the two-cell images. Without Kitty graphics (for example in tmux or an unsupported terminal) nothing is loaded or emitted and the unchanged colored text badges shown above are used. Tool-result badges (`p2p_ls`, `p2p_chat`, `p2p_council`) are always text. Icons are removed when a member leaves, rows reorder, the terminal narrows until the harness column is dropped, or the council disconnects.
+`<pi>`, `<cl>` and `<ag>` stand for the two-cell images. Without Kitty graphics (for example in tmux or an unsupported terminal) nothing is loaded or emitted and the unchanged colored text badges shown above are used. Tool-result badges (`p2p_chat`, and restored `p2p_ls` and `p2p_council` results) are always text. Icons are removed when a member leaves, rows reorder, the terminal narrows until the harness column is dropped, or the council disconnects.
 
 Pi's compositor leaves out an overlay's text on any row that carries an image, even when the icon sits outside the overlay's columns. While an overlay (such as the modal in `overlay` layout) is open, the widget therefore keeps each icon's two-column slot blank instead of swapping to the wider text badge, so columns do not shift. Icons return when the overlay closes. Removed, moved, reassigned or hidden icons are deleted once, at the start of the first affected row.
 
@@ -329,11 +356,11 @@ All messages are routed through the host (hub-and-spoke topology), which forward
 
 ### Name deduplication
 
-If two agents join with the same name, the host appends a suffix (e.g. `backend-agent-2`). Use the **assigned** name (from the `welcome` message) as `to` in `p2p_chat`. Check `p2p_ls` for actual names.
+If two agents join with the same name, the host appends a suffix (e.g. `backend-agent-2`). Use the **assigned** name (from the `welcome` message) as `to` in `p2p_chat`. Check `tools.p2p_council.ls` for actual names.
 
 ### One council at a time
 
-An agent can only be connected to one council. Creating or joining a new council silently disconnects from the current one. Creating a council whose name is already live will fail.
+An agent can only be connected to one council. Switching councils through `/p2p-council` disconnects the previous one. Codemode `create` rejects an existing connection, including during host recovery. Creating a council whose name is already live will fail.
 
 ### Reply truncation
 
@@ -345,7 +372,7 @@ A `p2p_chat` entry targeting yourself returns a `self_target` error.
 
 ## Session lifecycle
 
-- **`session_start`** — activates council state if enabled, reconciles tool visibility.
+- **`session_start`** — activates council state if enabled, reconciles [tool exposure](#exposure-lifecycle).
 - **`session_shutdown`** — on `quit`, fully disposes the connection. On `reload`/`new`/`resume`/`fork`, detaches the runtime but preserves the connection for up to 5 seconds (handoff window) so the new session can reattach.
 - **`agent_start` / `agent_end`** — updates status and flushes the inbox on idle.
 - **`tool_execution_start` / `tool_execution_end`** — tracks active tool name for status display.

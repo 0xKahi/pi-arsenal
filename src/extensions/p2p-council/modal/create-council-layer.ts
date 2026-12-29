@@ -1,14 +1,12 @@
-import { randomBytes } from 'node:crypto';
 import type { Theme } from '@earendil-works/pi-coding-agent';
 import type { TUI } from '@earendil-works/pi-tui';
 import type { ModalVim } from '../../../libs/mini-vim';
 import type { ModalTabContext } from '../../../libs/modal';
 import { CouncilValidation } from '../council-validation.util.ts';
+import { generateFreeCouncilName } from '../generate-free-council-name.ts';
 import type { P2pCouncilState } from '../p2p-council-state';
 import { runJoinOrCreateFlow } from './join-or-create-flow.ts';
 import { TextFieldLayer } from './text-field-layer.ts';
-
-const GENERATED_NAME_ATTEMPTS = 5;
 
 interface CreateCouncilLayerOptions {
   theme: Theme;
@@ -36,10 +34,8 @@ export class CreateCouncilLayer extends TextFieldLayer {
       validate: name => (name ? CouncilValidation.validateCouncilName(name) : undefined),
       onSubmit: async name => {
         if (!name) {
-          for (let attempt = 0; attempt < GENERATED_NAME_ATTEMPTS; attempt++) {
-            const candidate = randomBytes(3).toString('hex');
-            if (!(await state.findLiveCouncilConflict(candidate))) return { success: true, value: candidate };
-          }
+          const value = await generateFreeCouncilName(state);
+          if (value) return { success: true, value };
           return { success: false, error: 'Could not generate a free council name. Try again or enter one.' };
         }
         const conflict = await state.findLiveCouncilConflict(name);

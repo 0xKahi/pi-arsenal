@@ -10,7 +10,12 @@ import { P2pCouncilState, type P2pCouncilStateDeps } from '../../../../src/exten
 import { CouncilRegistry } from '../../../../src/extensions/p2p-council/registry.util.ts';
 import { TerminalMux } from '../../../../src/extensions/p2p-council/terminal-mux.ts';
 import { createP2pChatTool } from '../../../../src/extensions/p2p-council/tools/p2p-chat.tool.ts';
-import { createP2pLsTool, type P2pLsDetails, P2pLsResultComponent } from '../../../../src/extensions/p2p-council/tools/p2p-ls.tool.ts';
+import {
+  createLegacyP2pLsTool,
+  createP2pLsTool,
+  type P2pLsDetails,
+  P2pLsResultComponent,
+} from '../../../../src/extensions/p2p-council/tools/p2p-ls.tool.ts';
 import { type P2pCouncilConfig, P2pCouncilConfigSchema } from '../../../../src/schemas/p2p-council.config.schema.ts';
 import { PathUtil } from '../../../../src/utils/path.util.ts';
 
@@ -70,7 +75,12 @@ describe('p2p-council tools', () => {
     const execute = () => tool.execute('id', {}, undefined, undefined, undefined as never);
     const send = () => chat.execute('id', { requests: [{ to: 'client-a', message: 'hi', wait: false }] }, undefined, undefined, undefined as never);
     const disconnected = await execute();
-    expect(tool.exposure).toBeUndefined();
+    expect(tool.exposure).toBe('hidden');
+    expect(chat.exposure).toBe('hidden');
+    expect(createP2pLsTool(() => state, defaultConfig, 'codemode').exposure).toBe('codemode');
+    expect(createP2pChatTool(() => state, 'direct').exposure).toBe('direct');
+    expect(tool.name).toBe('p2p_council__ls');
+    expect(tool.namespace?.name).toBe('p2p_council');
     expect(disconnected.details.error).toBe('not_connected');
     expect(Value.Check(tool.outputSchema!, disconnected.structuredContent)).toBe(true);
     expect(disconnected.structuredContent).toEqual({ ok: false, error: 'not_connected' });
@@ -126,14 +136,13 @@ describe('p2p-council tools', () => {
     const source = () => undefined;
     const ls = createP2pLsTool(source, defaultConfig);
     const chat = createP2pChatTool(source);
-    for (const tool of [ls, chat]) {
-      expect(tool.promptSnippet).toStartWith(tool.name);
-      expect(tool.promptSnippet).not.toContain('\n');
-      expect((tool.promptSnippet ?? '').length).toBeLessThanOrEqual(120);
-      expect(tool.promptGuidelines?.length).toBeLessThanOrEqual(3);
-    }
-    for (const term of ['members', 'variants', 'can_kick']) {
-      expect(ls.promptSnippet).toContain(term);
+    expect(ls.promptSnippet).toBeUndefined();
+    expect(ls.promptGuidelines?.length).toBeLessThanOrEqual(3);
+    expect(chat.promptSnippet).toStartWith(chat.name);
+    expect(chat.promptSnippet).not.toContain('\n');
+    expect((chat.promptSnippet ?? '').length).toBeLessThanOrEqual(120);
+    expect(chat.promptGuidelines?.length).toBeLessThanOrEqual(3);
+    for (const term of ['members', 'variants', 'canKick']) {
       expect(ls.promptGuidelines?.join(' ')).toContain(term);
     }
     for (const term of ['wait: true', 'wait: false', 'idle Pi', 'any harness']) {
@@ -367,7 +376,9 @@ describe('p2p-council tools', () => {
 
   test('p2p_ls renders a compact member tree and reveals full output when expanded', () => {
     const theme = { fg: (_color: string, value: string) => value, bold: (value: string) => value };
-    const tool = createP2pLsTool(() => undefined, defaultConfig);
+    const tool = createLegacyP2pLsTool(() => undefined);
+    expect(tool.name).toBe('p2p_ls');
+    expect(tool.exposure).toBe('hidden');
     const call = tool.renderCall?.({}, theme as never, {} as never);
     expect(call).toBeInstanceOf(Container);
     expect(call?.render(120)).toEqual([]);

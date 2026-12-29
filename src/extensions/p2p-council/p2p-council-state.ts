@@ -285,6 +285,11 @@ export class P2pCouncilState {
     return this.identity.name;
   }
 
+  /** Membership survives host loss even while the transport is unavailable. */
+  public hasCouncilMembership(): boolean {
+    return this.isConnected() || this.client.isRecovering;
+  }
+
   public isConnected(): boolean {
     return this.host.session !== undefined || this.client.connectedSocket !== null;
   }

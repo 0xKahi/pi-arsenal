@@ -3,7 +3,7 @@ import type { AgentToolResult } from '@earendil-works/pi-agent-core';
 import type { Theme } from '@earendil-works/pi-coding-agent';
 import { truncateToWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui';
 import { Type } from 'typebox';
-import { COMMAND_NAME } from '../constants';
+import { COMMAND_NAME, P2P_COUNCIL_CREATE_TOOL_NAME } from '../constants';
 import { HarnessCatalog } from '../harness-catalog.util.ts';
 import type { P2pCouncilState } from '../p2p-council-state';
 import type { P2pHarness } from '../protocol.types';
@@ -30,8 +30,10 @@ export function toolErrorResult(text: string, error: string, extra: Record<strin
   return textResult(text, details, { ...details, ok: false });
 }
 
+export const NOT_CONNECTED_MESSAGE = `Not connected to a council. Use ${P2P_COUNCIL_CREATE_TOOL_NAME} to create one or /${COMMAND_NAME} to join.`;
+
 export function notConnectedResult() {
-  return toolErrorResult(`Not connected to a council. Run /${COMMAND_NAME} to join one.`, 'not_connected');
+  return toolErrorResult(NOT_CONNECTED_MESSAGE, 'not_connected');
 }
 
 export const ToolFormatUtil = {
