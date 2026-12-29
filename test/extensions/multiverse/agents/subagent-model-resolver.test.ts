@@ -50,10 +50,34 @@ describe('SubAgentModelResolver', () => {
     expect(resolver.currentSelection()).toEqual({ kind: 'baseline' });
   });
 
+  it('only disables explicit false entries and keeps availability out of models', () => {
+    const smart = { fixer: { enabled: false, reasoning: 'high' }, explorer: { enabled: true }, visualizer: {}, constructor: { enabled: false } };
+    const resolver = new SubAgentModelResolver(config({ presets: { smart } }));
+    expect(resolver.isDisabledByPreset('fixer')).toBe(false);
+    resolver.select({ kind: 'named', name: 'smart' });
+    expect(resolver.isDisabledByPreset('fixer')).toBe(true);
+    expect(resolver.isDisabledByPreset('constructor')).toBe(true);
+    expect(resolver.isDisabledByPreset('__proto__')).toBe(false);
+    expect(resolver.isDisabledByPreset('explorer')).toBe(false);
+    expect(resolver.isDisabledByPreset('visualizer')).toBe(false);
+    expect(resolver.presetOverride('fixer')).toEqual({ reasoning: 'high' });
+    expect(resolver.presetOverride('explorer')).toBeUndefined();
+    expect(resolver.resolveModel('fixer')).toEqual({ provider: 'base-provider', modelId: 'base-model', reasoning: 'high' });
+    resolver.updateConfig(config());
+    expect(resolver.isDisabledByPreset('fixer')).toBe(false);
+  });
+
   describe('presetOverride', () => {
     const named = (megamind: unknown, extra: Record<string, unknown> = {}) =>
       new SubAgentModelResolver(config({ presets: { smart: { megamind, ...extra } } }));
     const smart = { kind: 'named', name: 'smart' } as const;
+
+    it('ignores enabled on the reserved megamind entry without losing model fields', () => {
+      const resolver = named({ enabled: false, modelId: 'parent' });
+      expect(resolver.isDisabledByPreset('megamind', smart)).toBe(false);
+      expect(resolver.presetOverride('megamind', smart)).toEqual({ modelId: 'parent' });
+      expect(named({ enabled: false }).presetOverride('megamind', smart)).toBeUndefined();
+    });
 
     it('returns sparse model-only, provider-only, and reasoning-only fields unfilled', () => {
       expect(named({ modelId: 'm2' }).presetOverride('megamind', smart)).toEqual({ modelId: 'm2' });

@@ -77,6 +77,10 @@ interface MultiverseRuntime {
   presetPrompts?: PresetPromptCache;
 }
 
+function effectiveRoster({ subAgents, modelResolver }: MultiverseRuntime, selection = modelResolver.currentSelection()) {
+  return subAgents.availableSubAgents.filter(agent => !modelResolver.isDisabledByPreset(agent.name, selection));
+}
+
 export function registerMultiverse(pi: ExtensionAPI, dependencies: MultiverseDependencies): MultiverseActivation {
   pi.registerFlag('multiversePreset', {
     type: 'string',
@@ -115,7 +119,7 @@ export function registerMultiverse(pi: ExtensionAPI, dependencies: MultiverseDep
         // preset changes must not alter queued continuations in this batch.
         const selection = modelResolver.currentSelection();
         const models = new Map<string, Partial<ModelConfig>>(
-          subAgents.availableSubAgents.map(agent => [agent.name, modelResolver.resolveModel(agent.name, selection)]),
+          effectiveRoster(runtime, selection).map(agent => [agent.name, modelResolver.resolveModel(agent.name, selection)]),
         );
         const agentModel = (name: string) => models.get(name);
         const parentSkills = runtime.parentSkills;
@@ -130,7 +134,10 @@ export function registerMultiverse(pi: ExtensionAPI, dependencies: MultiverseDep
           registry: ctx.modelRegistry,
           subagentModel: agentModel,
           subagentReasoning: name => agentModel(name)?.reasoning,
-          getSubAgent: name => subAgents.getSubAgent(name),
+          getSubAgent: name => {
+            const registered = subAgents.getSubAgent(name);
+            return registered && { agent: registered.agent, enabled: models.has(name) };
+          },
           parentSkills: () => parentSkills,
           // One pass over the branch as it is for this call, built lazily so later batches re-read it.
           resolveContinuation: (() => {
@@ -142,7 +149,7 @@ export function registerMultiverse(pi: ExtensionAPI, dependencies: MultiverseDep
           })(),
         };
       },
-      availableAgents: () => subAgents.availableSubAgents.map(agent => agent.name),
+      availableAgents: () => effectiveRoster(runtime).map(agent => agent.name),
       availableSkills: () => runtime.parentSkills.keys(),
       definitionSkills: name => subAgents.getSubAgent(name)?.agent.skills,
       appendManifest: (customType, manifest) => pi.appendEntry(customType, manifest),
@@ -313,6 +320,7 @@ function activateMultiverse(
     latestCtx = ctx;
     // Clean our entry from the sections we mutated before ownership is dropped.
     releasePresetSection();
+    lastMegamindPrompt = undefined;
     runtime.registeredSubAgentSession = undefined;
     const settings = dependencies.config.getMultiverse();
     if (!settings.enabled) {
@@ -383,6 +391,7 @@ function activateMultiverse(
   };
 
   // Pi keeps the base prompt options across runs, so remember what this hook added and remove it first.
+  let lastMegamindPrompt: string | undefined;
   let appliedPresetSection: { sections: Record<string, string>; name: string; body: string } | undefined;
   /** Remove only the entry this hook added, leaving a foreign section of the same name untouched. */
   const releasePresetSection = (): void => {
@@ -473,7 +482,9 @@ function activateMultiverse(
     }
 
     const config = dependencies.config.getMultiverse();
-    const megamindPrompt = buildMegamindPrompt(subAgents.availableSubAgents, config.maxConcurrency);
+    runtime.modelResolver.updateConfig(config);
+    const megamindPrompt = buildMegamindPrompt(effectiveRoster(runtime), config.maxConcurrency);
+    lastMegamindPrompt = megamindPrompt;
     event.systemPromptOptions.sections.orchestrator_role = megamindPrompt;
     applyPresetPrompt(event.systemPromptOptions.sections, true);
 
@@ -516,6 +527,7 @@ function activateMultiverse(
           selection,
           agents: agentNames.map(name => ({
             name,
+            disabled: resolver.isDisabledByPreset(name, selection),
             model: resolver.resolveModel(name, selection),
           })),
           parentOverride: resolver.presetOverride('megamind', selection),
@@ -531,6 +543,17 @@ function activateMultiverse(
         findContextWindow: (provider, model) => ctx.modelRegistry.find(provider, model)?.contextWindow,
         definitionSkills: name => subAgents.getSubAgent(name)?.agent.skills,
       });
+    const debugRoster = roleState.get().kind === 'parent' ? effectiveRoster(runtime) : subAgents.availableSubAgents;
+    const megamindSection = buildMegamindPrompt(debugRoster, settings.maxConcurrency);
+    const hostPrompt = ctx.getSystemPrompt?.() ?? '';
+    // A switch can precede the next turn. Refresh only our own previous contribution.
+    const hostSystemPrompt =
+      lastMegamindPrompt && lastMegamindPrompt !== megamindSection
+        ? hostPrompt.replace(
+            `<orchestrator_role>\n${lastMegamindPrompt}\n</orchestrator_role>`,
+            () => `<orchestrator_role>\n${megamindSection}\n</orchestrator_role>`,
+          )
+        : hostPrompt;
     const result = await openMultiverseModal(
       ctx,
       {
@@ -539,14 +562,14 @@ function activateMultiverse(
         role: roleState.get(),
         megamindAvailable: subAgents.availableSubAgents.length > 0,
         debug: {
-          agents: [MEGAMIND_DEBUG_LABEL, ...subAgents.availableSubAgents.map(agent => agent.name)],
+          agents: [MEGAMIND_DEBUG_LABEL, ...debugRoster.map(agent => agent.name)],
           cache: new PromptCache(dependencies.cachedPromptsRoot),
           resolvePrompt: createPromptResolver({
             activeAgent: parentAgentState.getActive(),
-            hostSystemPrompt: ctx.getSystemPrompt?.() ?? '',
+            hostSystemPrompt,
             ...previewPresetSections(ctx),
-            megamindSection: buildMegamindPrompt(subAgents.availableSubAgents, settings.maxConcurrency),
-            definitions: subAgents.availableSubAgents,
+            megamindSection,
+            definitions: debugRoster,
             cwd: ctx.cwd,
             agentDir: dependencies.agentDir,
             model: ctx.model,

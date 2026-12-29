@@ -547,6 +547,31 @@ describe('ConfigLoader', () => {
     expect(result.config.multiverse.presets).toEqual({ global: {} });
   });
 
+  it.each([
+    ['a project true overrides a global false', { enabled: true }, { modelId: 'global', enabled: true }],
+    ['a project model-only patch keeps the global false', { reasoning: 'high' }, { modelId: 'global', enabled: false, reasoning: 'high' }],
+    ['an empty project entry keeps the global false', {}, { modelId: 'global', enabled: false }],
+  ])('layers preset availability: %s', (_name, patch, expected) => {
+    writeFileSync(globalPath, JSON.stringify({ multiverse: { presets: { smart: { visualizer: { modelId: 'global', enabled: false } } } } }));
+    writeFileSync(projectPath, JSON.stringify({ multiverse: { presets: { smart: { visualizer: patch } } } }));
+
+    const result = ConfigLoader.load(createCtx(true, tmpDir), createResolver(globalPath, projectPath));
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.warnings).toEqual([]);
+    expect(result.config.multiverse.presets?.smart?.visualizer).toEqual(expected as object);
+  });
+
+  it('ignores preset availability from an untrusted project', () => {
+    writeFileSync(globalPath, JSON.stringify({ multiverse: { presets: { smart: { visualizer: { enabled: false } } } } }));
+    writeFileSync(projectPath, JSON.stringify({ multiverse: { presets: { smart: { visualizer: { enabled: true } } } } }));
+
+    const result = ConfigLoader.load(createCtx(false, tmpDir), createResolver(globalPath, projectPath));
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.config.multiverse.presets?.smart?.visualizer).toEqual({ enabled: false });
+  });
+
   it('accepts missing preset references and isolates invalid preset blocks', () => {
     writeFileSync(globalPath, JSON.stringify({ tmux_popup: { enabled: true }, multiverse: { defaultPreset: 'missing' } }));
     let result = ConfigLoader.load(createCtx(false, tmpDir), createResolver(globalPath));

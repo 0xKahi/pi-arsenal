@@ -131,7 +131,7 @@ For each interaction, the effective configured model SHALL be formed by applying
 - **THEN** runtime uses the parent model rather than adding a retry of the underlying subagent model
 
 ### Requirement: Preset selection is fixed per spawn call
-Each spawn call SHALL capture its active preset and effective subagent configurations before dispatch. That selection SHALL apply to both create and continue tasks, including tasks queued by concurrency limits. A later preset switch SHALL affect subsequent spawn calls only and SHALL NOT change models or reasoning in already-dispatched batches. Continuations SHALL use the new call's configuration rather than retaining the previous interaction's preset.
+Each spawn call SHALL capture its active preset, effective subagent configurations, and effective subagent availability before dispatch. That selection SHALL apply to both create and continue tasks, including tasks queued by concurrency limits. A later preset switch SHALL affect subsequent spawn calls only and SHALL NOT change models, reasoning, or availability in already-dispatched batches. Continuations SHALL use the new call's configuration rather than retaining the previous interaction's preset.
 
 #### Scenario: New child after switch
 - **WHEN** a parent switches from default to smart and then creates a child
@@ -144,6 +144,10 @@ Each spawn call SHALL capture its active preset and effective subagent configura
 #### Scenario: Switch while batch is pending
 - **WHEN** a batch was dispatched under smart and the user selects another preset while some tasks are running or queued
 - **THEN** all tasks in that batch retain smart's captured configuration and only later spawn calls use the new selection
+
+#### Scenario: Switch disables an agent with queued tasks
+- **WHEN** a batch has queued visualizer tasks and the user switches to a preset that disables visualizer
+- **THEN** those tasks still run, and later spawn calls cannot create or continue visualizer children
 
 ### Requirement: No authoritative file-change record
 The runtime SHALL NOT derive, persist, or report a set of files a child changed as an account of its work, in any interaction result, tool presentation detail, durable manifest, or model-facing content. No per-interaction touch ledger SHALL exist. The runtime MAY observe a child's tool events to drive live batch presentation, recording tool names, summarized tool inputs, and per-call success or failure; it SHALL NOT record tool outputs and SHALL NOT aggregate those observations into a file-change account. A child's own session file remains the complete record of what that child did.

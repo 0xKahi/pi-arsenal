@@ -32,6 +32,24 @@ describe('PresetsTab preview lines', () => {
     expect(lines[1]?.indexOf('model')).toBeLessThan(lines[1]?.indexOf('(provider)') ?? 0);
   });
 
+  it('keeps one row per agent when only one option disables it', () => {
+    const agent = { name: 'visualizer', model: { modelId: 'vision', provider: 'provider', reasoning: 'high' } };
+    const presets = tab([], {
+      options: [
+        { selection: baseline, agents: [agent] },
+        { selection: { kind: 'named', name: 'cheap' }, agents: [{ ...agent, disabled: true }] },
+      ],
+    });
+    const lines = presets.render(400, 10);
+    expect(lines).toHaveLength(4);
+    expect(lines[1]).toContain('vision');
+    expect(lines[3]?.trim()).toBe('[muted]    visualizer: disabled[/muted]');
+    presets.render(400, 3);
+    presets.handleNavigation('last');
+    presets.handleNavigation('step-forward');
+    expect(presets.render(400, 3).join('\n')).toContain('visualizer: disabled');
+  });
+
   it('preserves unresolved inheritance without inventing values', () => {
     const line = tab([{ name: 'fixer', model: {} }]).render(400, 10)[1] ?? '';
     expect(line).toContain('inherits parent model');

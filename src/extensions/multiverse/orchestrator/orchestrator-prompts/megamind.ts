@@ -130,6 +130,8 @@ Task numbers in the boundaries are 1-based and match the order you supplied.
 </spawn_tool_guide>`;
 
 const availableAgentsSection = (roster: readonly SubagentDefinition[]) => {
+  if (!roster.length) return '<subagents>\nNo subagents are available. Execute tasks directly and do not call `spawn`.\n</subagents>';
+
   const content = [
     '<subagents>',
     'Specialized subagents available via the `spawn` tool.',

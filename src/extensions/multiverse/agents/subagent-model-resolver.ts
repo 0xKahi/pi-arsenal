@@ -58,15 +58,23 @@ export class SubAgentModelResolver {
    * Pure and shared by child resolution and the parent (`megamind`) preview and confirmation.
    */
   presetOverride(agent: string, selection: PresetSelection = this.currentSelection()): Partial<ModelConfig> | undefined {
-    const effective = this.normalize(selection);
-    const preset = effective.kind === 'named' ? this.config.presets?.[effective.name] : undefined;
-    const override = preset && Object.hasOwn(preset, agent) ? preset[agent] : undefined;
+    const override = this.presetEntry(agent, selection);
     if (!override) return undefined;
     const fields: Partial<ModelConfig> = {};
     if (override.provider !== undefined) fields.provider = override.provider;
     if (override.modelId !== undefined) fields.modelId = override.modelId;
     if (override.reasoning !== undefined) fields.reasoning = override.reasoning;
     return Object.keys(fields).length > 0 ? fields : undefined;
+  }
+
+  isDisabledByPreset(agent: string, selection: PresetSelection = this.currentSelection()): boolean {
+    return agent !== 'megamind' && this.presetEntry(agent, selection)?.enabled === false;
+  }
+
+  private presetEntry(agent: string, selection: PresetSelection) {
+    const effective = this.normalize(selection);
+    const preset = effective.kind === 'named' ? this.config.presets?.[effective.name] : undefined;
+    return preset && Object.hasOwn(preset, agent) ? preset[agent] : undefined;
   }
 
   private initialSelection(config: MultiverseConfig): PresetSelection {

@@ -9,7 +9,7 @@ export interface MultiverseAgentPresetTabState {
   selection: PresetSelection;
   options: readonly {
     selection: PresetSelection;
-    agents: readonly { name: string; model: Partial<ModelConfig> }[];
+    agents: readonly { name: string; disabled?: boolean; model: Partial<ModelConfig> }[];
     /** Parent switch requested on confirmation; preview only, never applied by the tab. */
     parentOverride?: Partial<ModelConfig>;
   }[];
@@ -228,6 +228,7 @@ export class PresetsTab implements ModalTab {
 
   /** `agent: model ▮▮▮▮▯▯ high (provider)`; unresolved parts state the inheritance instead of inventing values. */
   private agentLine(option: PresetOption, agent: PresetOption['agents'][number]): string {
+    if (agent.disabled) return this.theme.fg('muted', `    ${sanitizeSingleLine(agent.name)}: disabled`);
     const override = option.parentOverride;
     // Children inherit the parent as it would be after confirmation.
     const modelId = agent.model.modelId ?? override?.modelId ?? this.state.parentModel?.id;

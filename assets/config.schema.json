@@ -361,6 +361,10 @@
                     "xhigh",
                     "max"
                   ]
+                },
+                "enabled": {
+                  "description": "Set to false to disable a subagent in this preset. Ignored for `megamind`. Cannot enable agents disabled in `subagents`.",
+                  "type": "boolean"
                 }
               },
               "additionalProperties": false
