@@ -261,6 +261,7 @@ describe('p2p-council tools', () => {
     const config: P2pCouncilConfig = {
       enabled: true,
       layout: 'inline',
+      widget: { default_view: 'full' },
       councilLayout: { layout: 'default', float: { width: 0.7, height: 0.7, layout: 'vertical' } },
       externalHarnesses: [],
       variants: {

@@ -39,7 +39,7 @@ const member = (name: string, harness?: P2pHarness, model = 'model'): P2pRosterE
   status: { kind: 'idle', since: 0 },
 });
 
-function mount(initial: P2pRosterEntry[], host?: unknown) {
+function mount(initial: P2pRosterEntry[], host?: unknown, compact = false) {
   let roster = initial;
   const state = {
     getSelfName: () => 'self',
@@ -52,8 +52,11 @@ function mount(initial: P2pRosterEntry[], host?: unknown) {
   const ui = { setWidget: (_key: string, content: unknown) => calls.push({ content }) } as never;
   const written: string[] = [];
   const requestRender = mock(() => {});
-  P2PWidgetController.renderWidget(ui, state);
-  const factory = calls[0]?.content as (t: unknown, theme: Theme) => { render: (w: number) => string[]; dispose?: () => void };
+  P2PWidgetController.renderWidget(ui, state, compact ? { selection: { view: 'compact' }, blocked: () => false, confirm: mock() } : undefined);
+  const factory = calls[0]?.content as (
+    t: unknown,
+    theme: Theme,
+  ) => { render: (w: number) => string[]; handleMouse: (event: unknown) => void; dispose?: () => void };
   const widget = factory(host ?? { requestRender, terminal: { write: (data: string) => written.push(data) } }, theme);
   return {
     widget,
@@ -72,6 +75,59 @@ const deletions = (lines: string[]) => lines.join('').match(new RegExp(`${ESC}_G
 const idsOf = (lines: string[]) => lines.flatMap(line => [...line.matchAll(/,i=(\d+)[,;]/g)].map(match => match[1]));
 
 describe('status widget harness icons', () => {
+  test('compact icons share a line, wrap, move columns, and clear under overlays', async () => {
+    let overlay = false;
+    const pi = member('self');
+    const claude = member('peer', 'claude');
+    const codex = member('other', 'codex');
+    const { widget, update } = mount([pi, claude, codex], { requestRender: mock(), hasOverlay: () => overlay }, true);
+    expect(widget.render(80).map(plain)).toEqual(['[+] council  self  [pi] +1  [claude] +1  [codex] +1']);
+    await settle();
+    const ready = widget.render(80);
+    expect(ready.map(plain)).toEqual(['[+] council  self     +1     +1     +1']);
+    expect(new Set(idsOf(ready)).size).toBe(3);
+    update([pi, codex]);
+    expect(deletions(widget.render(80))).toHaveLength(2);
+    expect(deletions(widget.render(80))).toHaveLength(0);
+    const wrapped = widget.render(17);
+    expect(wrapped.map(plain)).toEqual(['[+] council  self', '   +1     +1']);
+    expect(deletions(wrapped)).toHaveLength(2);
+    overlay = true;
+    expect(deletions(widget.render(17))).toHaveLength(2);
+    expect(widget.render(17).join('')).not.toContain(IMAGE);
+    overlay = false;
+    expect(widget.render(17)[1]).toContain(ADVANCE);
+    update([pi]);
+    expect(widget.render(80).map(plain)).toEqual(['[+] council  self     +1']);
+  });
+
+  test('switching during a load renders current members and retires full slots on collapse', async () => {
+    const { widget } = mount([member('self'), member('other')], undefined, true);
+    widget.render(80);
+    const toggle = () => widget.handleMouse({ type: 'click', button: 'left', x: 3, y: 0, width: 80 });
+    toggle();
+    widget.render(80);
+    await settle();
+    const full = widget.render(80);
+    expect(new Set(idsOf(full)).size).toBe(2);
+    toggle();
+    expect(deletions(widget.render(80))).toHaveLength(2);
+    const compact = widget.render(80);
+    expect(compact.map(plain)).toEqual(['[+] council  self     +2']);
+    expect(idsOf(full)).not.toContain(idsOf(compact)[0]);
+  });
+
+  test('compact ignores pending loads for removed groups', async () => {
+    const { widget, update, requestRender } = mount([member('peer', 'claude')], undefined, true);
+    widget.render(80);
+    update([member('self')]);
+    requestRender.mockClear();
+    await settle();
+    expect(requestRender).not.toHaveBeenCalled();
+    expect(widget.render(80).map(plain)).toEqual(['[+] council  self  [pi] +1']);
+    widget.dispose?.();
+  });
+
   test('kick aligns after wide names and both icon and badge slots', async () => {
     const { widget } = mount([member('界界'), member('x', 'claude')]);
     for (const icons of [false, true]) {

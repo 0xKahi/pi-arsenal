@@ -46,6 +46,7 @@ describe('ConfigLoader', () => {
     expect(result.config.p2p_council).toEqual({
       enabled: false,
       layout: 'inline',
+      widget: { default_view: 'full' },
       councilLayout: { layout: 'default', float: { width: 0.7, height: 0.7, layout: 'vertical' } },
       externalHarnesses: [],
       variants: { pi: {}, claude: {}, gemini: {}, codex: {} },
@@ -62,6 +63,60 @@ describe('ConfigLoader', () => {
     });
   });
 
+  it.each(['full', 'compact'])('loads global widget view %s without enabling council', default_view => {
+    writeFileSync(globalPath, JSON.stringify({ p2p_council: { widget: { default_view } } }));
+    const result = ConfigLoader.load(createCtx(false, tmpDir), createResolver(globalPath));
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.config.p2p_council.widget.default_view).toBe(default_view);
+    expect(result.config.p2p_council.enabled).toBe(false);
+  });
+
+  it.each([
+    [{}, 'compact'],
+    [{ widget: {} }, 'compact'],
+    [{ widget: { default_view: 'full' } }, 'full'],
+  ] as const)('inherits or overrides global widget view from trusted project %p', (project, expected) => {
+    writeFileSync(globalPath, JSON.stringify({ p2p_council: { widget: { default_view: 'compact' } } }));
+    writeFileSync(projectPath, JSON.stringify({ p2p_council: project }));
+    const result = ConfigLoader.load(createCtx(true, tmpDir), createResolver(globalPath, projectPath));
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.config.p2p_council.widget.default_view).toBe(expected);
+    expect(result.config.p2p_council.enabled).toBe(false);
+  });
+
+  it.each(['full', 'compact'])('loads trusted project-only widget view %s without enabling council', default_view => {
+    writeFileSync(projectPath, JSON.stringify({ p2p_council: { widget: { default_view } } }));
+    const result = ConfigLoader.load(createCtx(true, tmpDir), createResolver(undefined, projectPath));
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.config.p2p_council.widget.default_view).toBe(default_view);
+    expect(result.config.p2p_council.enabled).toBe(false);
+  });
+
+  it.each(['full', 'mini'])('ignores untrusted project widget view %s', default_view => {
+    writeFileSync(globalPath, JSON.stringify({ p2p_council: { widget: { default_view: 'compact' } } }));
+    writeFileSync(projectPath, JSON.stringify({ p2p_council: { widget: { default_view } } }));
+    const result = ConfigLoader.load(createCtx(false, tmpDir), createResolver(globalPath, projectPath));
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.config.p2p_council.widget.default_view).toBe('compact');
+  });
+
+  it.each(['global', 'project'])('rejects invalid %s widget view and identifies its field path', layer => {
+    const filePath = layer === 'global' ? globalPath : projectPath;
+    writeFileSync(filePath, JSON.stringify({ p2p_council: { widget: { default_view: 'mini' } } }));
+    const result = ConfigLoader.load(
+      createCtx(true, tmpDir),
+      layer === 'global' ? createResolver(globalPath) : createResolver(undefined, projectPath),
+    );
+    expect(result.success).toBe(false);
+    if (result.success) return;
+    expect(result.error).toContain(filePath);
+    expect(result.error).toContain('"p2p_council",\n      "widget",\n      "default_view"');
+  });
+
   it('initializes one shared provider for extensions', () => {
     writeFileSync(globalPath, JSON.stringify({ tmux_popup: { enabled: true }, p2p_council: { enabled: true, layout: 'overlay' } }));
     const loader = new ConfigLoader();
@@ -73,6 +128,7 @@ describe('ConfigLoader', () => {
     expect(loader.getP2pCouncil()).toEqual({
       enabled: true,
       layout: 'overlay',
+      widget: { default_view: 'full' },
       councilLayout: { layout: 'default', float: { width: 0.7, height: 0.7, layout: 'vertical' } },
       externalHarnesses: [],
       variants: { pi: {}, claude: {}, gemini: {}, codex: {} },
@@ -116,6 +172,7 @@ describe('ConfigLoader', () => {
     expect(result.config.p2p_council).toEqual({
       enabled: true,
       layout: 'overlay',
+      widget: { default_view: 'full' },
       councilLayout: { layout: 'default', float: { width: 0.7, height: 0.7, layout: 'vertical' } },
       externalHarnesses: [],
       variants: { pi: {}, claude: {}, gemini: {}, codex: {} },
@@ -152,7 +209,8 @@ describe('ConfigLoader', () => {
     for (const trusted of [true, false]) {
       const result = ConfigLoader.load(createCtx(trusted, tmpDir), createResolver(globalPath, projectPath));
       expect(result.success).toBe(true);
-      if (result.success) expect(result.config.p2p_council.councilLayout).toEqual({ layout: 'float', float: { ...float, layout: trusted ? layout : 'vertical' } });
+      if (result.success)
+        expect(result.config.p2p_council.councilLayout).toEqual({ layout: 'float', float: { ...float, layout: trusted ? layout : 'vertical' } });
     }
   });
 
@@ -191,7 +249,10 @@ describe('ConfigLoader', () => {
 
   it('merges trusted project variant maps and replaces entries with the same name', () => {
     const globalVariants = {
-      pi: { fast: { provider: 'openai', modelId: 'fast', multiversePreset: 'member-only' }, shared: { provider: 'openai', modelId: 'old', reasoning: 'low', multiversePreset: 'global-lineup' } },
+      pi: {
+        fast: { provider: 'openai', modelId: 'fast', multiversePreset: 'member-only' },
+        shared: { provider: 'openai', modelId: 'old', reasoning: 'low', multiversePreset: 'global-lineup' },
+      },
       claude: { fast: { effort: 'low' }, shared: { model: 'old', effort: 'high' } },
       gemini: { fast: { effort: 'low' }, shared: { model: 'old', effort: 'high' } },
       codex: { fast: { effort: 'low' }, review: { model: 'old', effort: 'none' } },
@@ -273,6 +334,7 @@ describe('ConfigLoader', () => {
     expect(result.config.p2p_council).toEqual({
       enabled: false,
       layout: 'inline',
+      widget: { default_view: 'full' },
       councilLayout: { layout: 'default', float: { width: 0.7, height: 0.7, layout: 'vertical' } },
       externalHarnesses: [],
       variants: { pi: {}, claude: {}, gemini: {}, codex: {} },

@@ -138,6 +138,10 @@ export class ConfigLoader implements ConfigProvider {
       p2p_council: {
         ...base.p2p_council,
         ...override.p2p_council,
+        widget: {
+          ...base.p2p_council.widget,
+          ...override.p2p_council?.widget,
+        },
         councilLayout: {
           ...base.p2p_council.councilLayout,
           ...override.p2p_council?.councilLayout,

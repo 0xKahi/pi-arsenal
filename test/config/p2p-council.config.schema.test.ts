@@ -1,8 +1,46 @@
 import { describe, expect, it } from 'bun:test';
 import { readFileSync } from 'node:fs';
+import { ConfigPartialSchema, ConfigSchema } from '../../src/schemas/config.schema.ts';
 import { type P2pCouncilConfigPartial, P2pCouncilConfigPartialSchema, P2pCouncilConfigSchema } from '../../src/schemas/p2p-council.config.schema.ts';
 
 describe('P2P Council configuration schema', () => {
+  it('defaults omitted and empty widget settings to full without filling overrides', () => {
+    for (const input of [{}, { widget: {} }]) {
+      expect(P2pCouncilConfigSchema.parse(input).widget).toEqual({ default_view: 'full' });
+      expect(P2pCouncilConfigPartialSchema.parse(input)).toEqual(input);
+    }
+  });
+
+  it.each(['full', 'compact'] as const)('accepts widget default view %s without enabling council', default_view => {
+    const input = { widget: { default_view } };
+    expect(P2pCouncilConfigPartialSchema.parse(input)).toEqual(input);
+    const config = P2pCouncilConfigSchema.parse(input);
+    expect(config.widget.default_view).toBe(default_view);
+    expect(config.enabled).toBe(false);
+  });
+
+  it.each(
+    ['mini', '', 'FULL', 1, false, null, {}, []].map(value => [value]),
+  )('rejects invalid widget default view %p at its full path', default_view => {
+    for (const schema of [ConfigSchema, ConfigPartialSchema]) {
+      const result = schema.safeParse({ p2p_council: { widget: { default_view } } });
+      expect(result.success).toBe(false);
+      expect(result.error?.issues[0]?.path).toEqual(['p2p_council', 'widget', 'default_view']);
+    }
+  });
+
+  it('publishes the optional widget view enum and full defaults', () => {
+    const schema = JSON.parse(readFileSync(new URL('../../assets/config.schema.json', import.meta.url), 'utf8'));
+    const council = schema.properties.p2p_council;
+    const widget = council.properties.widget;
+    expect(council.default.widget).toEqual({ default_view: 'full' });
+    expect(widget.default).toEqual({ default_view: 'full' });
+    expect(widget.properties.default_view.enum).toEqual(['full', 'compact']);
+    expect(widget.properties.default_view.default).toBe('full');
+    expect(council.required ?? []).not.toContain('widget');
+    expect(widget.required ?? []).not.toContain('default_view');
+  });
+
   it('accepts the documented Pi variants and preserves selector omission', () => {
     const docs = readFileSync(new URL('../../docs/p2p-council.md', import.meta.url), 'utf8');
     const example = docs.match(/```json\n([\s\S]*?)\n```/)?.[1];
@@ -34,6 +72,7 @@ describe('P2P Council configuration schema', () => {
     expect(P2pCouncilConfigSchema.parse({})).toEqual({
       enabled: false,
       layout: 'inline',
+      widget: { default_view: 'full' },
       councilLayout: { layout: 'default', float: { width: 0.7, height: 0.7, layout: 'vertical' } },
       externalHarnesses: [],
       variants: { pi: {}, claude: {}, gemini: {}, codex: {} },
@@ -98,10 +137,7 @@ describe('P2P Council configuration schema', () => {
     [{ councilLayout: { layout: 'inline' } }, ['councilLayout', 'layout']],
     [{ councilLayout: { float: { layout: 'diagonal' } } }, ['councilLayout', 'float', 'layout']],
     ...(['width', 'height'] as const).flatMap(field =>
-      [0, -0.1, 1.1, '0.5'].map<[unknown, string[]]>(value => [
-        { councilLayout: { float: { [field]: value } } },
-        ['councilLayout', 'float', field],
-      ]),
+      [0, -0.1, 1.1, '0.5'].map<[unknown, string[]]>(value => [{ councilLayout: { float: { [field]: value } } }, ['councilLayout', 'float', field]]),
     ),
   ] satisfies [unknown, string[]][])('rejects invalid council layout settings: %p', (input, path) => {
     for (const schema of [P2pCouncilConfigSchema, P2pCouncilConfigPartialSchema]) {
@@ -118,7 +154,10 @@ describe('P2P Council configuration schema', () => {
   });
 
   it('accepts Codex opt-in, partial variants and every effort; variants alone do not enable it', () => {
-    const input = { externalHarnesses: ['codex'], variants: { codex: { inherited: {}, m: { model: 'gpt-x' }, e: { effort: 'none' } } } } satisfies P2pCouncilConfigPartial;
+    const input = {
+      externalHarnesses: ['codex'],
+      variants: { codex: { inherited: {}, m: { model: 'gpt-x' }, e: { effort: 'none' } } },
+    } satisfies P2pCouncilConfigPartial;
     expect(P2pCouncilConfigSchema.parse(input).externalHarnesses).toEqual(['codex']);
     expect(P2pCouncilConfigPartialSchema.parse(input)).toEqual(input);
     for (const effort of ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'] as const)
@@ -149,13 +188,20 @@ describe('P2P Council configuration schema', () => {
     expect(P2pCouncilConfigSchema.parse(input)).toEqual({
       enabled: false,
       layout: 'inline',
+      widget: { default_view: 'full' },
       councilLayout: { layout: 'default', float: { width: 0.7, height: 0.7, layout: 'vertical' } },
       variants: { ...input.variants, codex: {} },
       ...(({ variants: _v, ...rest }) => rest)(input),
     });
   });
 
-  it.each(['member-only', 'default', '@lineup', '--lineup', ' lineup '])('preserves nonblank Pi preset selector %p without host lookup', multiversePreset => {
+  it.each([
+    'member-only',
+    'default',
+    '@lineup',
+    '--lineup',
+    ' lineup ',
+  ])('preserves nonblank Pi preset selector %p without host lookup', multiversePreset => {
     const variant = { provider: 'test', modelId: 'model', multiversePreset };
     for (const schema of [P2pCouncilConfigSchema, P2pCouncilConfigPartialSchema]) {
       expect(schema.parse({ variants: { pi: { selected: variant } } }).variants?.pi?.selected).toEqual(variant);

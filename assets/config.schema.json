@@ -55,6 +55,9 @@
       "default": {
         "enabled": false,
         "layout": "inline",
+        "widget": {
+          "default_view": "full"
+        },
         "councilLayout": {
           "layout": "default",
           "float": {
@@ -84,6 +87,22 @@
             "inline",
             "overlay"
           ]
+        },
+        "widget": {
+          "default": {
+            "default_view": "full"
+          },
+          "type": "object",
+          "properties": {
+            "default_view": {
+              "default": "full",
+              "type": "string",
+              "enum": [
+                "full",
+                "compact"
+              ]
+            }
+          }
         },
         "councilLayout": {
           "default": {

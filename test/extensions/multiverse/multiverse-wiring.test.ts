@@ -56,6 +56,7 @@ const setup = (initialEntries: SessionEntry[] = [], persona: 'default' | 'megami
     getP2pCouncil: () => ({
       enabled: false,
       layout: 'inline',
+      widget: { default_view: 'full' },
       councilLayout: { layout: 'default', float: { width: 0.7, height: 0.7, layout: 'vertical' } },
       externalHarnesses: [],
       variants: { pi: {}, claude: {}, gemini: {}, codex: {} },

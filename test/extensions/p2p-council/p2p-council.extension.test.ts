@@ -190,6 +190,7 @@ const config: ConfigProvider = {
   getP2pCouncil: () => ({
     enabled: configEnabled,
     layout: 'inline',
+    widget: { default_view: 'full' },
     councilLayout: { layout: 'default', float: { width: 0.7, height: 0.7, layout: 'vertical' } },
     externalHarnesses: [],
     variants: { pi: {}, claude: {}, gemini: {}, codex: {} },
@@ -208,6 +209,7 @@ function mockConfig(enabled: boolean) {
 }
 
 describe('registerP2pCouncil lazy activation', () => {
+  const selectionKey = Symbol.for('pi-arsenal.p2p-council.widget-selection');
   let cwd: string;
   let registryDir: string;
   let registry: CouncilRegistry;
@@ -239,6 +241,7 @@ describe('registerP2pCouncil lazy activation', () => {
     });
     resolveP2pCouncilService()?.dispose();
     Reflect.deleteProperty(globalThis, Symbol.for('pi-arsenal.p2p-council.auto-join-attempted'));
+    Reflect.deleteProperty(globalThis, selectionKey);
     isolated.restore();
     rmSync(registryDir, { recursive: true, force: true });
   });
@@ -677,6 +680,68 @@ describe('registerP2pCouncil lazy activation', () => {
     expect(requests).toBe(1);
     expect(current()).toBeUndefined();
     expect(widget.render(120).join('')).not.toContain('worker');
+  });
+
+  it('keeps a clicked view on reconnect and reload without changing the configured default', async () => {
+    mockConfig(true);
+    const setWidgetCalls: unknown[] = [];
+    const ctx = makeCtx(cwd, { setWidgetCalls });
+    const settings = config.getP2pCouncil();
+    Object.freeze(settings.widget);
+    const deps = { config: { ...config, getP2pCouncil: () => settings } };
+    const { state } = activateP2pCouncil(makePi().pi, ctx, deps);
+    const mount = () => {
+      const factory = (setWidgetCalls.at(-1) as unknown[])[1] as (
+        tui: unknown,
+        theme: unknown,
+      ) => {
+        render: (width: number) => string[];
+        handleMouse: (event: unknown) => void;
+      };
+      return factory(createFakeVimTui().tui, miniVimTestTheme);
+    };
+    await state.createCouncil('first');
+    const widget = mount();
+    expect(widget.render(100)).toHaveLength(3);
+    widget.handleMouse({ type: 'click', button: 'left', x: 4, y: 0, width: 100 });
+    expect(widget.render(100)).toHaveLength(1);
+    state.disconnect();
+    await state.createCouncil('second');
+    expect(mount().render(100)).toHaveLength(1);
+    activateP2pCouncil(makePi().pi, makeCtx(cwd, { setWidgetCalls }), deps);
+    expect(mount().render(100)).toHaveLength(1);
+    expect(settings.widget.default_view).toBe('full');
+  });
+
+  it('initializes the configured selection when a non-TUI runtime first enters TUI mode', async () => {
+    mockConfig(true);
+    const runtime = makePi();
+    const initial: ConfigProvider = {
+      ...config,
+      getP2pCouncil: () => ({ ...config.getP2pCouncil(), widget: { default_view: 'compact' } }),
+    };
+    const { state } = activateP2pCouncil(runtime.pi, { ...makeCtx(cwd), mode: 'rpc' }, { config: initial });
+    await state.createCouncil('first');
+    expect(Reflect.has(globalThis, selectionKey)).toBe(false);
+    await runtime.emitSessionStart(makeCtx(cwd));
+    expect(Reflect.get(globalThis, selectionKey)).toEqual({ view: 'compact' });
+  });
+
+  it.each(['compact', 'full'] as const)('initializes %s once across reconnect and runtime replacement', async view => {
+    mockConfig(true);
+    const initial: ConfigProvider = {
+      ...config,
+      getP2pCouncil: () => ({ ...config.getP2pCouncil(), widget: { default_view: view } }),
+    };
+    const { state } = activateP2pCouncil(makePi().pi, makeCtx(cwd), { config: initial });
+    const selection = Reflect.get(globalThis, selectionKey);
+    expect(selection).toEqual({ view });
+    await state.createCouncil('first');
+    state.disconnect();
+    await state.createCouncil('second');
+    activateP2pCouncil(makePi().pi, makeCtx(cwd), { config });
+    expect(Reflect.get(globalThis, selectionKey)).toBe(selection);
+    expect(selection.view).toBe(view);
   });
 
   it('registers the widget once per connection and uses the latest pushed context snapshot', async () => {
