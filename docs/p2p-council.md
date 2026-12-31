@@ -56,6 +56,14 @@ Set `p2p_council` in [global or trusted-project configuration](../README.md#conf
 
 - `enabled` defaults to `false`. Enable it in each Pi session that should use the council.
 - `layout` is `"inline"` (default) or `"overlay"` and controls the modal presentation only.
+- `widget.default_view` starts the status widget in `"full"` (default) or `"compact"`. A trusted project can override the global setting.
+
+  To start compact without changing whether the council is enabled:
+
+  ```json
+  { "p2p_council": { "widget": { "default_view": "compact" } } }
+  ```
+
 - `councilLayout.layout` is `"default"` (default) or `"float"` and controls spawned member panes.
 - `councilLayout.float.width` / `councilLayout.float.height` are fractional window dimensions in `(0, 1]`, each defaulting to `0.7`.
 - `councilLayout.float.layout` is `"vertical"` (default), `"horizontal"`, `"snap-left"` or `"snap-right"`. For centered floats, `"vertical"` splits right and `"horizontal"` splits below.
@@ -271,24 +279,35 @@ Inbound Pi messages appear in a rounded `p2p-council` box with a message count, 
 
 ### Status widget
 
+Compact view shows the council, your name and counts by harness, including you but not peekers. It wraps between groups when needed. With text badges, a solo council and a mixed council look like this:
+
+```text
+[+] 25a2ef  architect  [pi] +1
+[+] 25a2ef  architect  [pi] +2  [claude] +1  [gemini] +1  [codex] +1
+```
+
+Only membership changes refresh the compact summary during council activity. Click anywhere from `[+]` through the council name, including the space, to expand the latest roster. Click `[-]` or the council name in the top border to collapse it.
+
+Your choice survives disconnects, switching councils and `/reload` in the same Pi process. It never writes to config. A new process starts from `widget.default_view`.
+
 Click the underlined **kick** at the end of a member row to open an inline confirmation. Clicking alone never closes a pane. Check the name, then press Enter on **Confirm** to remove that member, or choose **Cancel**, press `q`, or press Esc to return to the editor. Dim labels are inactive. Where Pi reports motion, the warning color changes to accent until you move off the label or pause for 750 ms. If the widget is too narrow or clicks aren't available, open `/p2p-council` → connected council → member → **kick**.
 
-When connected in TUI mode, the widget below the editor frames the council name and member count. Each aligned member row shows a status indicator (green = idle, yellow = thinking, accent color = tool use), a colored harness badge, the agent name, and the model ID and context meter when available. The widget adapts to terminal width and updates as members join, leave, or change status, model, or context usage.
+In full view, the widget below the editor frames the council name and member count. Each aligned member row shows a status indicator (green = idle, yellow = thinking, accent color = tool use), a colored harness badge, the agent name, and the model ID and context meter when available. The widget adapts to terminal width and updates as members join, leave, or change status, model, or context usage.
 
 The context meter matches Spawn's eight pressure-colored segments (green up to 20%, yellow up to 50%, red above) with a one-decimal percentage, but the percentage stays cyan at every width. Full width:
 
 ```text
-┏━ review-council ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┏━ [-] review-council ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
  ●  [pi]      rex   gpt-5.6-sol  ctx ▰▱▱▱▱▱▱▱ 17% (100k)
  ●  [claude]  peer  opus-5       ctx ▰▰▱▱▱▱▱▱ 25% (500k)
  ●  [gemini]  adv   gemini-3     ctx ?
 ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━3 members ┛
 ```
 
-As space shrinks, every row drops detail together: first the window, then the `ctx` label, then the bar. Only the percentage remains before the model is truncated and omitted. Unknown usage (unreported tokens or an invalid window) shows `ctx ?`, or just `?` once the label is gone, and is never shown as `0%`. A member with no context snapshot has a blank context field. Compact (36 columns):
+As space shrinks, every row drops detail together: first the window, then the `ctx` label, then the bar. Only the percentage remains before the model is truncated and omitted. Unknown usage (unreported tokens or an invalid window) shows `ctx ?`, or just `?` once the label is gone, and is never shown as `0%`. A member with no context snapshot has a blank context field. Narrow full view (36 columns):
 
 ```text
-┏━ review-council ━━━━━━━━━━━━━━━━━┓
+┏━ [-] review-council ━━━━━━━━━━━━━┓
  ● [pi]     rex  gpt-5.6-sol 17%
  ● [claude] peer opus-5      25%
  ● [gemini] adv  gemini-3    ?
@@ -300,7 +319,7 @@ As space shrinks, every row drops detail together: first the window, then the `c
 When Pi reports Kitty graphics support (for example in Rex), the harness badge in each row is replaced by the Pi, Claude Code, Antigravity or Codex logo (white knot on emerald, with `#10B981` text fallback or plain `[codex]` without color) in a two-column, one-row slot. Icons load lazily, only for harnesses that are visible, and the colored text badge stays until the icon is ready. A failed load keeps the badge. Rows keep their alignment; the icon is simply two cells wide in place of the badge:
 
 ```text
-┏━ review-council ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┏━ [-] review-council ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
  ●  <pi>  rex   gpt-5.6-sol  ctx ▰▱▱▱▱▱▱▱ 17% (100k)
  ●  <cl>  peer  opus-5       ctx ▰▰▱▱▱▱▱▱ 25% (500k)
  ●  <ag>  adv   gemini-3     ctx ?

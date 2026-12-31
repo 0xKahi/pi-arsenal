@@ -41,6 +41,12 @@ interface ResolvedLayout {
 }
 
 const SHINY_CYAN = dye.hex(COMMON_COLORS.shinyCyan);
+const COUNT_COLORS = {
+  pi: dye.hex('#F09082'),
+  claude: dye.hex('#D97757'),
+  gemini: dye.hex('#67B9F4'),
+  codex: dye.hex('#10B981'),
+};
 const MAX_CACHED_WIDTHS = 2;
 const HORIZONTAL_GLYPH = '━';
 
@@ -172,23 +178,45 @@ function border(width: number, left: string, right: string, label: string, align
   return `${left}${alignRight ? `${fill}${fittedLabel}` : `${fittedLabel}${fill}`}${right}`;
 }
 
-interface KickRegion {
+interface WidgetRegion {
   start: number;
   end: number;
-  member: P2pRosterEntry;
+  member?: P2pRosterEntry;
 }
-type KickRegions = Map<number, KickRegion>;
+type WidgetRegions = Map<number, WidgetRegion>;
+
+function toggleLabel(name: string, compact: boolean, theme: Theme, width: number, regions: WidgetRegions, hovered?: number): string {
+  const start = compact ? 0 : 3;
+  const room = safeWidth(width - start - (compact ? 0 : 1));
+  const bracket = hovered === 0 ? 'warning' : 'text';
+  const sign = compact ? theme.fg('toolDiffAdded', '+') : theme.fg('toolDiffRemoved', '-');
+  const prefix = theme.fg(bracket, '[') + sign + theme.fg(bracket, ']');
+  const label = dye.colorize(fit(name, room - 4), { fg: 'green' });
+  const result = room <= 4 ? fit(prefix, room, '') : `${prefix} ${hovered === 0 ? theme.underline(label) : label}`;
+  if (result) regions.set(0, { start, end: start + visibleWidth(result) });
+  return result;
+}
 
 function sameTarget(a: P2pRosterEntry, b: P2pRosterEntry): boolean {
   return a.identity.name === b.identity.name && a.identity.paneId === b.identity.paneId && a.identity.mux === b.identity.mux;
 }
 
+export interface WidgetSelection {
+  view: 'full' | 'compact';
+}
+
 interface WidgetActions {
+  selection?: WidgetSelection;
   blocked: () => boolean;
   confirm: (member: P2pRosterEntry) => void;
 }
 
+function membership(state: P2pCouncilState) {
+  return new Map(state.getRoster().map(({ identity }) => [identity.name, HarnessCatalog.harnessOf(identity)]));
+}
+
 interface WidgetRegistration {
+  members?: ReturnType<typeof membership>;
   state: P2pCouncilState;
   stateVersion: number;
   requestRender?: () => void;
@@ -210,12 +238,20 @@ export class P2PWidgetController {
       return;
     }
     if (current?.state === state) {
+      if (current.members) {
+        const previous = current.members;
+        const next = membership(state);
+        if (previous.size === next.size && [...next].every(([name, harness]) => previous.get(name) === harness)) return;
+        current.members = next;
+      }
       current.stateVersion++;
       current.requestRender?.();
       return;
     }
 
+    const selection = actions?.selection ?? { view: 'full' };
     const registration: WidgetRegistration = { state, stateVersion: 0 };
+    if (selection.view === 'compact') registration.members = membership(state);
     registrations.set(ui, registration);
     try {
       ui.setWidget(
@@ -223,17 +259,17 @@ export class P2PWidgetController {
         (tui, theme) => {
           registration.requestRender = () => tui.requestRender();
           const icons = new HarnessIcons();
-          const linesByWidth = new Map<number, { lines: string[]; placed: IconPass['placed']; regions: KickRegions }>();
+          const linesByWidth = new Map<number, { lines: string[]; placed: IconPass['placed']; wanted: IconPass['wanted']; regions: WidgetRegions }>();
           let renderedVersion = -1;
           let renderedSupported = icons.supported();
           let renderedOverlay = false;
           let pruneSlots = false;
           let disposed = false;
           let colorEnabled = dye.enabled;
-          let displayed: { width: number; regions: KickRegions } | undefined;
+          let displayed: { width: number; wanted: IconPass['wanted']; regions: WidgetRegions } | undefined;
           let hovered: number | undefined;
           let hoverTimer: ReturnType<typeof setTimeout> | undefined;
-          let pressed: KickRegion | undefined;
+          let pressed: WidgetRegion | undefined;
           const blocked = () => tui.hasOverlay?.() || actions?.blocked();
           const resetHover = () => {
             clearTimeout(hoverTimer);
@@ -282,7 +318,17 @@ export class P2PWidgetController {
               if (event.type !== 'click') return;
               const prior = pressed;
               pressed = undefined;
-              if (!hit || (prior && !sameTarget(prior.member, hit.member))) return;
+              if (!hit || (prior && Boolean(prior.member) !== Boolean(hit.member))) return;
+              if (!hit.member) {
+                selection.view = selection.view === 'compact' ? 'full' : 'compact';
+                registration.members = selection.view === 'compact' ? membership(state) : undefined;
+                registration.stateVersion++;
+                displayed = undefined;
+                resetHover();
+                tui.requestRender();
+                return { handled: true, render: false };
+              }
+              if (prior?.member && !sameTarget(prior.member, hit.member)) return;
               const live = state.getRoster()[event.y - 1];
               if (!live || !sameTarget(live, hit.member) || kickAvailability(state, live) !== 'enabled') return;
               resetHover();
@@ -316,10 +362,14 @@ export class P2PWidgetController {
               let cached = linesByWidth.get(bounded);
               if (!cached) {
                 const pass = newIconPass();
-                const regions: KickRegions = new Map();
+                const regions: WidgetRegions = new Map();
                 cached = {
-                  lines: P2PWidgetController.renderLines(state, theme, bounded, icons, pass, regions, hovered),
+                  lines:
+                    selection.view === 'compact'
+                      ? P2PWidgetController.renderCompact(state, theme, bounded, icons, pass, regions, hovered)
+                      : P2PWidgetController.renderLines(state, theme, bounded, icons, pass, regions, hovered),
                   placed: pass.placed,
+                  wanted: pass.wanted,
                   regions,
                 };
                 if (linesByWidth.size >= MAX_CACHED_WIDTHS) {
@@ -329,12 +379,17 @@ export class P2PWidgetController {
                 linesByWidth.set(bounded, cached);
                 icons.request(pass.wanted, harness => {
                   if (disposed || registrations.get(ui) !== registration) return;
+                  if (!displayed?.wanted.has(harness)) {
+                    // A pending load can finish after a resize hid its slot.
+                    linesByWidth.clear();
+                    return;
+                  }
                   if (!state.getRoster().some(entry => HarnessCatalog.harnessOf(entry.identity) === harness)) return;
                   registration.stateVersion++;
                   registration.requestRender?.();
                 });
               }
-              displayed = { width: bounded, regions: cached.regions };
+              displayed = { width: bounded, wanted: cached.wanted, regions: cached.regions };
               // One-shot deletions ride on a copy of the first line; the cached lines stay repeatable.
               // They lead the line: the compositor treats a line holding a Kitty sequence as an image
               // line, and strips sequences from lines an overlay covers, so a leading deletion never
@@ -374,22 +429,69 @@ export class P2PWidgetController {
     }
   }
 
+  private static renderCompact(
+    state: P2pCouncilState,
+    theme: Theme,
+    width: number,
+    icons: HarnessIcons,
+    pass: IconPass,
+    regions: WidgetRegions,
+    hovered?: number,
+  ): string[] {
+    const lines: string[] = [];
+    let used = 0;
+    const wraps = (size: number) => !used || used + 2 + size > width;
+    const append = (group: string, size = visibleWidth(group)) => {
+      if (wraps(size)) {
+        lines.push(group);
+        used = size;
+      } else {
+        lines[lines.length - 1] += `  ${group}`;
+        used += 2 + size;
+      }
+    };
+    append(toggleLabel(state.getCouncilName() ?? '', true, theme, width, regions, hovered));
+    append(dye.colorize(fit(state.getSelfName(), width), { fg: SHINY_CYAN }));
+    const counts = { pi: 0, claude: 0, gemini: 0, codex: 0 };
+    for (const { identity } of state.getRoster()) counts[HarnessCatalog.harnessOf(identity)]++;
+    for (const harness of ['pi', 'claude', 'gemini', 'codex'] as const) {
+      if (!counts[harness]) continue;
+      const count = dye.colorize(`+${counts[harness]}`, { fg: COUNT_COLORS[harness] });
+      const room = width - visibleWidth(count) - 1;
+      if (room >= ICON_COLUMNS && icons.supported()) {
+        if (icons.ready(harness)) {
+          const key = `group:${harness}`;
+          const size = ICON_COLUMNS + 1 + visibleWidth(count);
+          const column = wraps(size) ? 0 : used + 2;
+          const slot = icons.suspended ? ' '.repeat(ICON_COLUMNS) : icons.place(key, harness);
+          append(`${slot} ${count}`, size);
+          if (!icons.suspended) pass.placed.set(key, { harness, row: lines.length - 1, column });
+          continue;
+        }
+        pass.wanted.add(harness);
+      }
+      const badge = fit(HarnessCatalog.badge(harness), room);
+      append(badge ? `${badge} ${count}` : fit(count, width, ''));
+    }
+    return lines;
+  }
+
   static renderLines(
     state: P2pCouncilState,
     theme: Theme,
     width: number,
     icons?: HarnessIcons,
     pass?: IconPass,
-    regions: KickRegions = new Map(),
+    regions: WidgetRegions = new Map(),
     hovered?: number,
   ): string[] {
     const bounded = safeWidth(width);
     const roster = state.getRoster();
-    const councilName = state.getCouncilName() ?? '';
+    const toggle = toggleLabel(state.getCouncilName() ?? '', false, theme, bounded, regions, hovered);
     const count = roster.length;
     const memberLabel = `${count} ${count === 1 ? 'member' : 'members'} `;
     return [
-      border(bounded, borderChar('topLeft'), borderChar('topRight'), `${borderChar('horizontal')} ${dye.colorize(councilName, { fg: 'green' })} `),
+      border(bounded, borderChar('topLeft'), borderChar('topRight'), fit(`${borderChar('horizontal')} ${toggle} `, bounded - 2, '')),
       ...P2PWidgetController.renderRows(state, roster, bounded, theme, regions, icons, pass, hovered),
       border(bounded, borderChar('bottomLeft'), borderChar('bottomRight'), memberLabel, true),
     ];
@@ -400,7 +502,7 @@ export class P2PWidgetController {
     roster: P2pRosterEntry[],
     width: number,
     theme: Theme,
-    regions: KickRegions,
+    regions: WidgetRegions,
     icons?: HarnessIcons,
     pass?: IconPass,
     hovered?: number,
@@ -446,8 +548,9 @@ export class P2PWidgetController {
       if (kind && icons && pass && layout.harnessWidth >= ICON_COLUMNS && room >= 0) {
         // Fit the text after the slot first; the image is inserted afterwards and never truncated.
         const tail = `${repeatToWidth(' ', layout.harnessWidth - ICON_COLUMNS)}${rest.length ? gap : ''}${rest.join(gap)}`;
-        pass.placed.set(entry.identity.name, { harness: kind, row: index });
-        return `${head}${icons.place(entry.identity.name, kind)}${fit(tail, room, '')}`;
+        const key = `member:${entry.identity.name}`;
+        pass.placed.set(key, { harness: kind, row: index, column: visibleWidth(head) });
+        return `${head}${icons.place(key, kind)}${fit(tail, room, '')}`;
       }
       const fields = [dot];
       if (layout.harnessWidth > 0) fields.push(pad(badges[index] ?? '', layout.harnessWidth));

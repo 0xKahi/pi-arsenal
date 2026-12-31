@@ -14,7 +14,7 @@ import { createP2pChatTool } from './tools/p2p-chat.tool.ts';
 import { createP2pCouncilAddTool, createP2pCouncilKickTool, createP2pCouncilTool, P2pCouncilToolName } from './tools/p2p-council.tool.ts';
 import { createP2pCouncilCreateTool } from './tools/p2p-council-create.tool.ts';
 import { createLegacyP2pLsTool, createP2pLsTool } from './tools/p2p-ls.tool.ts';
-import { P2PWidgetController } from './widget/status-widget-controller.ts';
+import { P2PWidgetController, type WidgetSelection } from './widget/status-widget-controller.ts';
 
 const AUTO_JOIN_FLAGS = {
   council: 'Council name to auto-join on startup',
@@ -28,9 +28,11 @@ const AUTO_JOIN_FLAGS = {
 
 // Extension modules can be reloaded, but CLI auto-join should not retry in the same process.
 const AUTO_JOIN_ATTEMPTED = Symbol.for('pi-arsenal.p2p-council.auto-join-attempted');
+const WIDGET_SELECTION = Symbol.for('pi-arsenal.p2p-council.widget-selection');
 const CONFIG_PROVIDERS = Symbol.for('pi-arsenal.p2p-council.config-providers');
 const processState = globalThis as typeof globalThis & {
   [AUTO_JOIN_ATTEMPTED]?: boolean;
+  [WIDGET_SELECTION]?: WidgetSelection;
   [CONFIG_PROVIDERS]?: WeakMap<P2pCouncilState, ConfigProvider>;
 };
 // A hosted service survives /reload, but its config provider is replaced with the runtime.
@@ -193,13 +195,16 @@ export function activateP2pCouncil(
     },
     onChange: () => {
       try {
-        if (latestCtx.mode === 'tui')
+        if (latestCtx.mode === 'tui') {
+          processState[WIDGET_SELECTION] ??= { view: deps.config.getP2pCouncil().widget.default_view };
           P2PWidgetController.renderWidget(latestCtx.ui, state, {
+            selection: processState[WIDGET_SELECTION],
             blocked: () => modalOpen,
             confirm: member => {
               void withModal(() => openWidgetConfirmation(latestCtx, state, member)).catch(error => runtime.notify(String(error), 'error'));
             },
           });
+        }
       } catch {
         // UI unavailable - nothing to update.
       }

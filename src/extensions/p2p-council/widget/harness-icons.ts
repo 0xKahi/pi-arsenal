@@ -6,9 +6,9 @@ export { ICON_COLUMNS };
 
 type IconLoader = (harness: HarnessIconKind) => Promise<{ default: string }>;
 
-/** Icons placed (member name -> harness) and still-missing icons wanted by one layout pass. */
+/** Icons placed (slot key -> position and harness) and still-missing icons wanted by one layout pass. */
 export interface IconPass {
-  placed: Map<string, { harness: HarnessIconKind; row: number }>;
+  placed: Map<string, { harness: HarnessIconKind; row: number; column?: number }>;
   wanted: Set<HarnessIconKind>;
 }
 
@@ -37,7 +37,7 @@ export class HarnessIcons {
     HarnessIcons.inflight.clear();
   }
 
-  private readonly slots = new Map<string, { slot: KittyImageSlot; harness: HarnessIconKind; row?: number }>();
+  private readonly slots = new Map<string, { slot: KittyImageSlot; harness: HarnessIconKind; row?: number; column?: number }>();
   /** Slots reassigned to another harness; their one-shot deletion is emitted by the next reconcile. */
   private readonly retired: KittyImageSlot[] = [];
   private readonly failed = new Set<HarnessIconKind>();
@@ -108,17 +108,18 @@ export class HarnessIcons {
 
   /**
    * Commits the slots shown by this frame and returns the one-shot deletion for slots that were
-   * retired, moved to another row or are no longer shown. With `prune`, slots absent from
+   * retired, moved to another position or are no longer shown. With `prune`, slots absent from
    * `placed` are also forgotten. Runs on every render, including cache hits.
    */
-  reconcile(placed: ReadonlyMap<string, { harness: HarnessIconKind; row: number }>, prune: boolean): string {
+  reconcile(placed: IconPass['placed'], prune: boolean): string {
     let deletion = '';
     for (const slot of this.retired.splice(0)) deletion += slot.clearInline();
     for (const [name, entry] of this.slots) {
       const shown = placed.get(name);
       if (shown !== undefined) {
-        if (entry.row !== undefined && entry.row !== shown.row) deletion += entry.slot.clearInline();
+        if (entry.row !== undefined && (entry.row !== shown.row || entry.column !== shown.column)) deletion += entry.slot.clearInline();
         entry.row = shown.row;
+        entry.column = shown.column;
         this.place(name, shown.harness);
         continue;
       }

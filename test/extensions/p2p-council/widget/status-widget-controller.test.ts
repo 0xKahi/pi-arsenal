@@ -56,6 +56,7 @@ function mountWidget(call: { content: unknown }, requestRender = () => {}) {
   ) => {
     render: (width: number) => string[];
     invalidate: () => void;
+    handleMouse: (event: unknown) => void;
   };
   return factory({ requestRender }, theme);
 }
@@ -146,6 +147,76 @@ describe('status widget controller', () => {
     expect(calls[2]?.content).not.toBe(first.content);
     expect(renderCall(calls[2]!, 80)[0]).toContain('widget-reconnected');
     roster.mockRestore();
+  });
+
+  test('compact skips activity, duplicate and reordered snapshots before painting or rebuilding', async () => {
+    const state = spawn('architect');
+    await state.createCouncil('25a2ef');
+    const { ui, calls, requestRender } = makeUiSpy();
+    const self = state.getRoster()[0]!;
+    const peer = { ...self, isSelf: false, identity: { name: 'other', harness: 'claude' as const } };
+    let roster = [self, peer];
+    state.getRoster = () => roster;
+    const builds = spyOn(state, 'getCouncilName');
+    P2PWidgetController.renderWidget(ui, state, { selection: { view: 'compact' }, blocked: () => false, confirm: mock() });
+    const widget = mountWidget(calls[0]!, requestRender);
+    const first = widget.render(80);
+    builds.mockClear();
+    const update = () => P2PWidgetController.renderWidget(ui, state);
+    update();
+    roster = [
+      peer,
+      { ...self, identity: { ...self.identity, model: 'new', context: { tokens: 22, contextWindow: 100 } }, status: { kind: 'thinking', since: 1 } },
+    ];
+    update();
+    expect(widget.render(80)).toBe(first);
+    expect(builds).not.toHaveBeenCalled();
+    expect(requestRender).not.toHaveBeenCalled();
+    roster = [self];
+    update();
+    expect(widget.render(80).map(dye.strip)).toEqual(['[+] 25a2ef  architect  [pi] +1']);
+    roster.push(peer);
+    update();
+    expect(widget.render(80).map(dye.strip)).toEqual(['[+] 25a2ef  architect  [pi] +1  [claude] +1']);
+    expect(requestRender).toHaveBeenCalledTimes(2);
+    expect(builds).toHaveBeenCalledTimes(2);
+  });
+
+  test('compact counts include self but not peekers, wrap by group and use solid count colors', async () => {
+    const state = spawn('architect');
+    await state.createCouncil('25a2ef');
+    const { ui, calls } = makeUiSpy();
+    P2PWidgetController.renderWidget(ui, state, { selection: { view: 'compact' }, blocked: () => false, confirm: mock() });
+    const widget = mountWidget(calls[0]!);
+    await spawn('visitor').peek(registry.read('25a2ef')!);
+    expect(widget.render(80).map(dye.strip)).toEqual(['[+] 25a2ef  architect  [pi] +1']);
+    const self = state.getRoster()[0]!;
+    const peers = (['codex', 'gemini', 'pi', 'claude'] as const).map(harness => ({
+      ...self,
+      isSelf: false,
+      identity: { name: harness, harness },
+    }));
+    spyOn(state, 'getRoster').mockReturnValue([self, ...peers]);
+    const enabled = dye.enabled;
+    dye.setEnabled(true);
+    try {
+      widget.invalidate();
+      const mixed = widget.render(80);
+      const name = dye.colorize('architect', { fg: dye.hex(COMMON_COLORS.shinyCyan) });
+      expect(mixed[0]).toContain(name);
+      expect(P2PWidgetController.renderLines(state, theme, 80)[1]).toContain(name);
+      expect(mixed.map(dye.strip)).toEqual(['[+] 25a2ef  architect  [pi] +2  [claude] +1  [gemini] +1  [codex] +1']);
+      for (const color of ['#F09082', '#D97757', '#67B9F4', '#10B981']) {
+        expect(mixed[0]).toContain(dye.colorize(color === '#F09082' ? '+2' : '+1', { fg: dye.hex(color) }));
+      }
+      spyOn(state, 'getSelfName').mockReturnValue('界界界');
+      expect(widget.render(18).map(dye.strip)).toEqual(['[+] 25a2ef  界界界', '[pi] +2', '[claude] +1', '[gemini] +1', '[codex] +1']);
+      for (let width = 0; width < 18; width++) {
+        for (const line of widget.render(width)) expect(visibleWidth(line)).toBeLessThanOrEqual(width);
+      }
+    } finally {
+      dye.setEnabled(enabled);
+    }
   });
 
   test('renders mixed harness badges and aligns columns by display width', () => {
@@ -265,6 +336,97 @@ describe('status widget controller', () => {
         expect(dye.strip(lines[2]!)).not.toMatch(/k(?:i(?:c(?:k)?)?)?$/);
       }
     }
+  });
+
+  test('expansion reads live details, full updates repaint and collapse retires kick targets', async () => {
+    const state = spawn('architect');
+    await state.createCouncil('25a2ef');
+    const self = state.getRoster()[0]!;
+    const peer = { ...self, isSelf: false, identity: { name: 'worker', lineage: ['architect'], model: 'old' } };
+    state.getRoster = () => [self, peer];
+    const { ui, calls, requestRender } = makeUiSpy();
+    const confirm = mock();
+    P2PWidgetController.renderWidget(ui, state, { selection: { view: 'compact' }, blocked: () => false, confirm });
+    const widget = mountWidget(calls[0]!, requestRender);
+    const click = (x: number, y = 0) => widget.handleMouse({ type: 'click', button: 'left', x, y, width: 100 });
+    widget.render(100);
+    peer.identity.model = 'latest';
+    P2PWidgetController.renderWidget(ui, state);
+    expect(requestRender).not.toHaveBeenCalled();
+    click(3);
+    expect(widget.render(100)[2]).toContain('latest');
+    peer.identity.model = 'live';
+    P2PWidgetController.renderWidget(ui, state);
+    const row = widget.render(100)[2]!;
+    expect(row).toContain('live');
+    const x = visibleWidth(row.split('kick')[0]!);
+    click(x, 2);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    click(7);
+    click(x, 2);
+    expect(widget.render(100)).toHaveLength(1);
+    click(x, 2);
+    expect(confirm).toHaveBeenCalledTimes(1);
+  });
+
+  test('toggle uses visible cells, current geometry and hover styling in both views', async () => {
+    const state = spawn('architect');
+    await state.createCouncil('25a2ef');
+    const { ui, calls, requestRender } = makeUiSpy();
+    const selection = { view: 'compact' as 'compact' | 'full' };
+    let overlay = false;
+    P2PWidgetController.renderWidget(ui, state, { selection, blocked: () => false, confirm: mock() });
+    const factory = calls[0]!.content as (
+      tui: unknown,
+      theme: Theme,
+    ) => {
+      render: (width: number) => string[];
+      handleMouse: (event: unknown) => void;
+      invalidate: () => void;
+    };
+    const colors = { warning: 33, text: 37, toolDiffAdded: 32, toolDiffRemoved: 31 };
+    const styled = {
+      ...theme,
+      fg: (key: keyof typeof colors, t: string) => `\x1b[${colors[key]}m${t}\x1b[0m`,
+      underline: (t: string) => `\x1b[4m${t}\x1b[24m`,
+    } as Theme;
+    const widget = factory({ requestRender, hasOverlay: () => overlay }, styled);
+    const top = (width = 80) => widget.render(width)[0]!;
+    const send = (x: number, type = 'click', width = 80) => widget.handleMouse({ type, x, y: 0, width, button: 'left' });
+    for (const x of [3, 0, 1, 2, 9]) {
+      expect(top()).toContain(styled.fg('toolDiffAdded', '+'));
+      send(x);
+      send(x);
+      expect(dye.strip(top())).toStartWith('┏━ [-] 25a2ef ━');
+      expect(top()).toContain(styled.fg('toolDiffRemoved', '-'));
+      send(3 + x);
+      expect(selection.view).toBe('compact');
+    }
+    expect(top()).toContain(styled.fg('text', '['));
+    send(3, 'move');
+    expect(top()).toContain(styled.fg('warning', ']'));
+    expect(top()).toContain(styled.underline(dye.colorize('25a2ef', { fg: 'green' })));
+    expect(top()).toContain(styled.fg('toolDiffAdded', '+'));
+    await Bun.sleep(800);
+    expect(top()).toContain(styled.fg('text', ']'));
+    send(10);
+    overlay = true;
+    send(0);
+    overlay = false;
+    widget.invalidate();
+    send(0);
+    spyOn(state, 'getCouncilName').mockReturnValue('界界');
+    top(8);
+    send(0);
+    send(8, 'click', 8);
+    expect(selection.view).toBe('compact');
+    send(7, 'click', 8);
+    expect(selection.view).toBe('full');
+    top();
+    send(3, 'move');
+    expect(top()).toContain(styled.fg('warning', '['));
+    send(2, 'move');
+    expect(top()).toContain(styled.fg('text', '['));
   });
 
   test('mouse targets only current enabled cells; resets hover on movement, expiry and invalidation', async () => {
